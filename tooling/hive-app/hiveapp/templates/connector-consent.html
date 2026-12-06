@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block title %}Connect to Hive{% endblock %}
+{% block body %}
+<main class="signin panel">
+  <h1>Connect to Hive</h1>
+  <p>{{ client_name }} ({{ redirect_host }}) is asking to use Hive as you.</p>
+  <p>Only continue if you started connecting this assistant. You will sign in with your company next.</p>
+  <form action="/oauth/authorize" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button type="submit" class="primary">Continue to company sign-in</button>
+  </form>
+</main>
+{% endblock %}

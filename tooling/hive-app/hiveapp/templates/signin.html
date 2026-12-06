@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Sign in{% endblock %}
+{% block body %}
+<div class="signin-layout">
+  <header class="topbar">{{ brand() }} {{ theme() }}</header>
+  <main class="signin panel">
+    <span class="empty-icon">{{ icon('hive', 28) }}</span>
+    <p class="eyebrow">Hive Intelligence</p>
+    <h1>Sign in to Hive</h1>
+    <p>Use your organization’s account to open your Hive workspace.</p>
+    {% if message %}<p class="form-error" role="alert">{{ message }}</p>{% endif %}
+    <a class="primary" href="/auth/sign-in">Continue with single sign-on</a>
+  </main>
+</div>
+{% endblock %}

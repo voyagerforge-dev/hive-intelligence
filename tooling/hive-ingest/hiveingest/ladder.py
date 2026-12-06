@@ -1,0 +1,420 @@
+"""The escalation ladder: code, then Jev, then Claude, then a person.
+
+Each decision starts with the cheapest actor that can make it well, and goes up only when that
+actor is unsure or two actors disagree. Each step is kept on the decision with its actor, so the
+ledger shows who decided what. A person sees four kinds of item only (`PERSON_KINDS`). Anything
+else that reaches the top of the ladder is a bug, and the gate refuses it.
+
+Jev's answer to a Choice is read against two floors on the probability of its chosen option. A
+Noul, a yes or no question, is read the same way: the side with the higher probability is the
+choice.
+
+  - at `act` or above, Jev decides;
+  - from `lean` up to `act`, Jev takes a side but Claude decides, and a different answer from
+    Claude is a disagreement that a person settles;
+  - below `lean`, Jev takes no side, and Claude decides alone.
+
+A sheet question comes from an extraction, which calls no model. It stays open until `decide`
+puts it to Jev. One that no model may see goes straight to a person, as an unhandled file does.
+
+Claude is the session that runs the tools. Nothing here calls Claude.
+"""
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+
+from hivegen.systemone import (
+    VALIDATED_MODEL_ID,
+    SystemOne,
+    SystemOneTransient,
+    choice_question,
+    noul_question,
+    parse_choice,
+    parse_noul,
+    parse_response,
+)
+
+from hiveingest.registry import CATCH_ALL, CLAIMED, EXCLUDED, UNHANDLED, is_credential
+
+CODE, JEV, CLAUDE, PERSON = "code", "jev", "claude", "person"
+# Not a rung: a routing file settled the file before the ladder. Nothing shows who wrote that
+# file, so it is never `PERSON`, which only an answer to the person queue records.
+PIN = "pin"
+ACTORS = (CODE, PIN, JEV, CLAUDE, PERSON)
+
+OPEN, WAITING_CLAUDE, WAITING_PERSON, DECIDED = "open", "waiting-claude", "waiting-person", "decided"
+
+DISAGREEMENT, FAILED_CHECK = "disagreement", "failed-check"
+CARD_OVERRIDE, UNHANDLED_FILE = "card-override", "unhandled-file"
+PERSON_KINDS = (DISAGREEMENT, FAILED_CHECK, CARD_OVERRIDE, UNHANDLED_FILE)
+
+# The decision kinds: which handler takes a file; whether a picture is decoration, whether an edge
+# of a diagram is right, whether a transcribed text is right, and a check that failed; whether a
+# passage of a record is bloat, and a person's correction that restores an element from a
+# left-out list; which row of a sheet names its columns, and whether a row of a mapping sheet is a
+# title or a field; and where an element of a record belongs in a corpus.
+HANDLER, PICTURE, EDGE, TEXT, CHECK = "handler", "picture", "edge", "text", "check"
+BLOAT, RESTORE, PLACEMENT = "bloat", "restore", "placement"
+HEADER_ROW, TITLE_ROW = "header-row", "title-row"
+# The choices on a placement that are not a card id.
+NEW_CONCEPT, DUPLICATE = "new concept", "duplicate, skip"
+# The choices on a passage of the grey zone.
+KEEP, REMOVE = "keep", "remove"
+# Choices that are not a handler name.
+NONE, EXCLUDE, NEEDS_HANDLER, RESCAN = "none", "exclude", "needs-handler", "rescan"
+
+# The one model these floors are set for. Another model needs its own calibration run.
+MODEL = VALIDATED_MODEL_ID
+_QUESTION_ID = "choice"
+
+
+class LadderError(ValueError):
+    """A request the ladder refuses. Nothing changed."""
+
+
+class LadderStopped(RuntimeError):
+    """The ladder cannot go on, for example after a permanent Jev error."""
+
+
+class LadderBug(RuntimeError):
+    """Something reached the top of the ladder that must not."""
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    act: float
+    lean: float
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.lean <= self.act <= 1.0:
+            raise LadderError(
+                f"a floor is out of range: need 0 <= lean ({self.lean}) <= act ({self.act}) <= 1")
+
+
+# Set from calibration runs of spreadsheet routing questions on `MODEL`, started
+# at Jev's documented points for a Choice (docs.typesafe.ai, "confidence": 0.67 and 0.93). Against
+# labels written before the answers were seen, no answer at 0.93 or above was wrong, and no clear
+# mismatch scored above 0.75. A probability can move by 0.19 between runs. The reference page of
+# hive-ingest holds the table.
+THRESHOLDS = Thresholds(act=0.93, lean=0.80)
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+@dataclass
+class Decision:
+    """One question, the steps it took up the ladder, and where it stands.
+
+    `choice` and `actor` are the standing verdict. `escalation` says why it waits.
+    """
+
+    id: str
+    kind: str
+    subjects: list[str]
+    options: dict[str, str]
+    disagreement_options: list[str]
+    status: str = OPEN
+    choice: str | None = None
+    actor: str | None = None
+    why: str = ""
+    escalation: str = ""
+    person_kind: str | None = None
+    person_options: list[str] = field(default_factory=list)
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    # What the item is about, in words, when its subjects are ids; and the file to look at,
+    # when it is not the first subject.
+    about: str = ""
+    view: str = ""
+    # A decision on elements of records, whose subjects are the files of those records: the
+    # elements that its answer decides, the sort of grey zone of each and the passage it is
+    # about.
+    elements: list[str] = field(default_factory=list)
+    rules: dict[str, str] = field(default_factory=dict)
+    question: dict[str, str] = field(default_factory=dict)
+    # What the decision is about when its subjects, which are files, do not say it: a picture,
+    # an edge of a diagram or the key of a passage.
+    ref: str = ""
+    # A placement: the element, what code found in the corpus, and the change that Claude wrote.
+    placement: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def new(cls, number: str, kind: str, subjects: Sequence[str], options: dict[str, str],
+            disagreement_options: Sequence[str] | None = None) -> Decision:
+        return cls(number, kind, list(subjects), dict(options),
+                   list(disagreement_options or options))
+
+    def record(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def step(self, actor: str, outcome: str, **detail: Any) -> None:
+        self.steps.append({"actor": actor, "outcome": outcome, "at": _now(), **detail})
+
+    def decide(self, actor: str, choice: str, why: str) -> None:
+        self.status, self.actor, self.choice, self.why = DECIDED, actor, choice, why
+        # A handler decision of "none" leaves a file that no handler takes.
+        if self.kind == HANDLER and choice == NONE:
+            self.to_person(UNHANDLED_FILE, [EXCLUDE, NEEDS_HANDLER],
+                           f"{actor} says that no candidate handler takes it: {why}")
+
+    def to_claude(self, why: str) -> None:
+        self.status, self.escalation = WAITING_CLAUDE, why
+
+    def to_person(self, person_kind: str, options: Sequence[str], why: str) -> None:
+        if person_kind not in PERSON_KINDS:
+            raise LadderBug(
+                f"decision {self.id}: {person_kind!r} reached a person. A person sees only "
+                f"{', '.join(PERSON_KINDS)}.")
+        self.status, self.person_kind, self.escalation = WAITING_PERSON, person_kind, why
+        self.person_options = list(options)
+
+    @property
+    def excerpt(self) -> dict[str, Any] | None:
+        """What of the file was put to Jev. None when nothing of it was."""
+        return next((s["state"] for s in reversed(self.steps) if "state" in s), None)
+
+    def jev_side(self) -> dict[str, Any] | None:
+        """The Jev step that took a side without being sure enough to decide, if any."""
+        return next((s for s in reversed(self.steps)
+                     if s["actor"] == JEV and s["outcome"] == "leaned"), None)
+
+    def ask_jev(self, client: SystemOne, state: dict[str, Any], instructions: str,
+                floors: Thresholds) -> None:
+        """Put the Choice to Jev. A permanent error propagates: the caller stops the run."""
+        question = choice_question(instructions, self.options)
+        asked: dict[str, Any] = {"model": MODEL, "question": question, "state": state}
+        try:
+            raw = client.ask(state, {_QUESTION_ID: question}, model=MODEL)
+        except SystemOneTransient as error:
+            why = f"Jev failed with a transient error: {error}"[:300]
+            self.step(JEV, "failed", why=why, transient=True, **asked)
+            self.to_claude(why)
+            return
+        response = parse_response(raw)
+        parsed = (parse_choice(response.answers.get(_QUESTION_ID), options=self.options)
+                  if response else None)
+        if response is None or parsed is None:
+            why = "Jev gave no usable answer"
+            self.step(JEV, "failed", why=why, **asked)
+            self.to_claude(why)
+            return
+        asked["model"] = response.model or MODEL
+        choice, probabilities, confidence = parsed
+        self.read_jev(choice, probabilities, confidence, asked, floors)
+
+    def read_jev(self, choice: str, probabilities: dict[str, float], confidence: float,
+                 asked: dict[str, Any], floors: Thresholds) -> None:
+        """Read an answer of Jev against the floors."""
+        probability = probabilities[choice]
+        asked.update(answer=choice, probabilities=probabilities, confidence=confidence,
+                     floors=asdict(floors))
+        why = f"probability {probability:.2f}"
+        if probability >= floors.act:
+            self.step(JEV, "decided", why=why, **asked)
+            self.decide(JEV, choice, why)
+            return
+        self.step(JEV, "leaned" if probability >= floors.lean else "abstained", why=why, **asked)
+        self.to_claude("Jev was not sure")
+
+    def claude_claims(self, choice: str, reason: str) -> None:
+        """Claude said this before anyone asked: Jev now checks it."""
+        self.step(CLAUDE, "claimed", answer=choice, why=reason)
+
+    def claim(self) -> dict[str, Any] | None:
+        return next((s for s in reversed(self.steps) if s["outcome"] == "claimed"), None)
+
+    def claude_disputes(self, choice: str, reason: str) -> None:
+        """Claude, looking for itself, contradicts what was decided."""
+        self.step(CLAUDE, "disagreed", answer=choice, why=reason)
+        self.to_person(DISAGREEMENT, self.disagreement_options,
+                       f"Claude disagrees with {self.actor}")
+        self.actor = self.choice = None
+
+    def jev_read(self, parsed: tuple[str, dict[str, float], float] | None, asked: dict[str, Any],
+                 floors: Thresholds, abstain: str, alone: Collection[str]) -> None:
+        """Take Jev's answer to a question in which `abstain` means that it cannot tell. Jev
+        decides alone only a choice in `alone`. Against a claim of Claude, a side of Jev for
+        another choice is a disagreement."""
+        claim = self.claim()
+        if parsed is None:
+            self.step(JEV, "failed", why="Jev gave no usable answer", **asked)
+            self._unchecked(claim, "Jev gave no usable answer")
+            return
+        choice, probabilities, confidence = parsed
+        probability = probabilities[choice]
+        asked = {**asked, "answer": choice, "probabilities": probabilities,
+                 "confidence": confidence, "floors": asdict(floors)}
+        why = f"probability {probability:.2f}"
+        side = choice != abstain and probability >= floors.lean
+        sure = side and probability >= floors.act
+        if claim is None:
+            if sure and choice in alone:
+                self.step(JEV, "decided", why=why, **asked)
+                self.decide(JEV, choice, why)
+                return
+            self.step(JEV, "leaned" if side else "abstained", why=why, **asked)
+            self.to_claude("Jev was not sure" if choice != abstain else "Jev cannot tell")
+            return
+        if side and choice != claim["answer"]:
+            self.step(JEV, "leaned", why=why, **asked)
+            self.to_person(DISAGREEMENT, self.disagreement_options, "Jev and Claude disagree")
+        elif sure:
+            self.step(JEV, "decided", why=why, **asked)
+            self.decide(JEV, choice, why)
+        else:
+            self.step(JEV, "abstained", why=why, **asked)
+            self.decide(CLAUDE, str(claim["answer"]), str(claim["why"]))
+
+    def _unchecked(self, claim: dict[str, Any] | None, why: str) -> None:
+        if claim is None:
+            self.to_claude(why)
+        else:
+            self.decide(CLAUDE, str(claim["answer"]), str(claim["why"]))
+
+    def claude_answers(self, choice: str, reason: str) -> None:
+        side = self.jev_side()
+        if side is not None and side["answer"] != choice:
+            self.step(CLAUDE, "disagreed", answer=choice, why=reason)
+            self.to_person(DISAGREEMENT, self.disagreement_options, "Jev and Claude disagree")
+            return
+        self.step(CLAUDE, "decided", answer=choice, why=reason)
+        self.decide(CLAUDE, choice, reason)
+
+    def person_answers(self, choice: str, reason: str) -> None:
+        self.step(PERSON, "decided", answer=choice, why=reason)
+        self.status, self.actor, self.choice, self.why = DECIDED, PERSON, choice, reason
+
+
+def ask_jev_together(client: SystemOne, state: dict[str, Any],
+                     questions: Sequence[tuple[Decision, str]], floors: Thresholds,
+                     abstain: tuple[str, str], alone: Collection[str]) -> None:
+    """One request with a Choice for each decision, over one shared state. `abstain` is the
+    (name, description) of the option that means Jev cannot tell; the options of a decision are
+    what Claude and a person choose from. A permanent error propagates."""
+    asked = {d.id: choice_question(instructions, {**d.options, abstain[0]: abstain[1]})
+             for d, instructions in questions}
+    try:
+        raw = client.ask(state, asked, model=MODEL)
+    except SystemOneTransient as error:
+        why = f"Jev failed with a transient error: {error}"[:300]
+        for decision, _ in questions:
+            decision.step(JEV, "failed", why=why, transient=True, model=MODEL,
+                          question=asked[decision.id], state=state)
+            decision._unchecked(decision.claim(), why)
+        return
+    response = parse_response(raw)
+    for decision, _ in questions:
+        options = asked[decision.id]["criteria"]
+        parsed = (parse_choice(response.answers.get(decision.id), options=options)
+                  if response else None)
+        detail = {"model": (response.model if response else None) or MODEL,
+                  "question": asked[decision.id], "state": state}
+        decision.jev_read(parsed, detail, floors, abstain[0], alone)
+
+
+def ask_jev_nouls(client: SystemOne, state: dict[str, Any],
+                  asked: Sequence[tuple[Decision, dict[str, str]]], criteria: tuple[str, str],
+                  options: tuple[str, str], floors: Thresholds) -> int:
+    """One request with a Noul for each decision, over one shared state. Each pair holds the
+    instructions of its question: the question and what it is about. `options` are the choices
+    that a yes and a no stand for. A response that does not answer exactly these questions is
+    no answer at all. Returns the number of questions that failed with a transient error. A
+    permanent error propagates."""
+    questions = {d.id: noul_question(about, *criteria) for d, about in asked}
+
+    def failed(why: str, **detail: Any) -> None:
+        for decision, about in asked:
+            decision.step(JEV, "failed", why=why, model=MODEL, question=questions[decision.id],
+                          state=_excerpt(about), **detail)
+            decision.to_claude(why)
+
+    try:
+        raw = client.ask(state, questions, model=MODEL)
+    except SystemOneTransient as error:
+        failed(f"Jev failed with a transient error: {error}"[:300], transient=True)
+        return len(asked)
+    response = parse_response(raw, questions)
+    if response is None:
+        failed("Jev gave no usable answer")
+        return 0
+    yes, no = options
+    for decision, about in asked:
+        value = parse_noul(response.answers[decision.id])
+        assert value is not None  # `parse_response` checked every answer
+        probabilities = {yes: value, no: 1.0 - value}
+        choice = max(probabilities, key=probabilities.__getitem__)
+        decision.read_jev(choice, probabilities, probabilities[choice],
+                          {"model": response.model or MODEL, "question": questions[decision.id],
+                           "state": _excerpt(about)}, floors)
+    return 0
+
+
+def _excerpt(about: dict[str, str]) -> dict[str, str]:
+    """What of a file a Noul sent, which Claude is shown too."""
+    return {k: v for k, v in about.items() if k != "question"}
+
+
+def apply(entries: Sequence[dict[str, object]], decisions: Sequence[Decision]) -> None:
+    """Write the standing verdict of each handler decision into the ledger entries of its files.
+
+    What extraction found after a verdict stands: a claim does not undo a failed extraction, and
+    no verdict undoes a credential exclusion. A verdict that takes a file from its handler ends the
+    retries of a failed extraction. Applying the decisions twice changes nothing more.
+    """
+    by_path = {str(entry["path"]): entry for entry in entries}
+    for decision in decisions:
+        if decision.kind != HANDLER:
+            continue
+        for path in decision.subjects:
+            entry = by_path.get(path)
+            if entry is None:
+                raise LadderBug(f"decision {decision.id} names a file the ledger does not hold")
+            entry["decision"] = decision.id
+            choice = decision.choice
+            if choice is None or choice == RESCAN or is_credential(entry):
+                continue
+            if choice == EXCLUDE:
+                entry.update(state=EXCLUDED, handler=None,
+                             reason=f"excluded by a person: {decision.why}")
+            elif choice == NEEDS_HANDLER:
+                entry.update(state=UNHANDLED, handler=CATCH_ALL,
+                             reason=f"a person asks for a handler: {decision.why}")
+            elif choice == NONE:
+                entry.update(state=UNHANDLED, handler=CATCH_ALL,
+                             reason=f"no handler takes it ({decision.actor}: {decision.why})")
+            elif entry.get("failed_handler"):
+                continue
+            else:
+                entry.update(state=CLAIMED, handler=choice, reason=None)
+            if entry["state"] != CLAIMED:
+                entry.pop("failed_handler", None)
+            entry["decided_by"] = decision.actor
+
+
+def last_number(decisions: Sequence[Decision]) -> int:
+    """The highest number of a stored decision, or 0. A run that stopped can leave a gap below
+    it, so the count of the decisions can be lower."""
+    return max((int(d.id.partition("-")[2]) for d in decisions), default=0)
+
+
+def verify(decisions: Sequence[Decision]) -> None:
+    """The gate on the ladder: each decision stands somewhere, and a person sees four kinds.
+
+    A sheet question that an extraction raised stays open until `decide` takes it up."""
+    problems: list[str] = []
+    for decision in decisions:
+        open_question = decision.status == OPEN and decision.kind in (HEADER_ROW, TITLE_ROW)
+        if not open_question and decision.status not in (WAITING_CLAUDE, WAITING_PERSON, DECIDED):
+            problems.append(f"{decision.id}: no known status ({decision.status!r})")
+        if decision.status == WAITING_PERSON and decision.person_kind not in PERSON_KINDS:
+            problems.append(
+                f"{decision.id}: {decision.person_kind!r} is in the person queue. It holds only "
+                f"{', '.join(PERSON_KINDS)}.")
+        if decision.status == DECIDED and decision.actor not in ACTORS:
+            problems.append(f"{decision.id}: decided by no known actor ({decision.actor!r})")
+    if problems:
+        raise LadderBug("the ladder does not add up:\n  " + "\n  ".join(problems[:20]))

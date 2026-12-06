@@ -1,0 +1,123 @@
+# Roadmap
+
+Where Hive is, where it is going, and what it is deliberately not doing. This is a living
+document: it is updated by maintainers as work lands and as the world answers back. It is
+**not** a promise - an item here means the maintainers want it and believe it is the right next
+step, not that there is a date on it.
+
+## Where Hive is
+
+The engine (latest tag `0.9.0`, with the ingest, API specification, record serving and deprecation
+work below on `main` ahead of the next release):
+
+- **One engine, one version**: [the released distributions](docs/architecture/engine-distribution.md#what-is-released)
+  are published to PyPI from a pushed `v*` tag only. Nine packages live in `tooling/` and ship
+  together (`hive-apispec` and `hive-ingest` join PyPI with their first release).
+- **Local assistant ingest and exact records**: [`hive-ingest`](docs/reference/hive-ingest.md)
+  accounts for every file of a folder in a ledger, excludes credential files (including inside
+  archives and Office packages), masks secrets inside text, settles open routing and judgment
+  questions on an escalation ladder with Jev, builds Docling document records (preserving DOCX
+  tracked changes as CriticMarkup and removing bloat with a removal list), builds native
+  spreadsheet mapping and table records, builds diagram records with picture recovery, builds API
+  records through [`hive-apispec`](docs/reference/hive-apispec.md), maps corpus gaps, and proposes
+  where record elements belong.
+- **Cards and records served deterministically**: exact/keyword/tag/facet/graph card selection,
+  `find_records` / `get_record` over source records, `hivegen-citation-lint` for record citations,
+  privacy projection, hard constraints and writes all live in code and remain authoritative.
+- **One supported write and review route**: the
+  [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant) handles drafts,
+  review, email digests, encrypted backups and publication. `hive-author`, `hive-zendesk` and
+  `hive-gen`'s model stages (taxonomy, assignment, distillation) are deprecated; `hive-prep` stays
+  for scripted runs and legacy Office files (`.doc`, `.xls`, `.ppt`).
+- **An optional, off-by-default System One layer** behind a model-neutral judgment contract, with a
+  built-in compatibility posture and a calibration gate for any other model. It reorders a
+  deterministic candidate union on reads; client-scoped card text is refused structurally and
+  queries send only denylist-redacted text.
+- **A corpus is a separate repository**, and this repository is the engine only.
+
+## Active directions
+
+These are the pieces the maintainers are working on or intend to work on next. Each is stated as
+the problem it solves, so a reader can tell when it is done.
+
+### Generalise the skills' vocabulary
+
+The skills under `skills/` are worked examples written for the support practice Hive was first
+built for: the procedures are general, the nouns are not. Making the vocabulary configurable (or
+moving the worked examples out and the general procedure in) so a new deployment does not have to
+fork the directory is open work - see [skills/README.md](skills/README.md).
+
+### Calibrate the semantic layer's thresholds
+
+The System One thresholds ship as conservative placeholders. Calibrating them on held-out,
+in-domain data - and publishing the methodology so another operator can do the same - is what
+turns the layer from a measured option into a documented one. The methodology for the relevance
+floor now ships as `python -m hiveserve.calibrate` (see
+[calibrating the semantic layer](docs/guides/calibrating-the-semantic-layer.md)). Jev
+(`jev-1.13.0`) carries the built-in compatibility posture, not a calibration: no System One
+model's retrieval quality or relevance floor has been calibrated yet. The harness has measured a
+floor only for a local stand-in model on public data (SciFact), which says nothing about Jev. What
+remains is running it with Jev on held-out in-domain questions, and the same for the sufficiency
+and confidence floors. Related, and gated on it:
+
+### Wire the consequential seams
+
+`sufficient` (evidence check) and `judge_consequential` (write advice) are implemented and tested
+but not yet called by any serving tool; no live write is gated by the semantic layer today.
+Wiring them into the serving tools is a later phase, once the thresholds are calibrated.
+
+### Remove `hive-zendesk` in a later release
+
+See the [deprecation and replacement workflow](docs/reference/hive-zendesk.md).
+Done when `tooling/hive-zendesk` and its entries in `tools/released-packages.sh`,
+`.github/workflows/release.yml`, and `tools/smoke-installed.py` are removed in a subsequent release.
+
+### Remove `hive-author` in a later release
+
+`hive-author` is deprecated. The only supported write route is the
+[Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant): assistants file
+drafts, corrections and contributions through it, and reviewers approve them. See the
+[deprecation notice](docs/reference/hive-author.md).
+Done when `tooling/hive-author` and its entries in `tools/released-packages.sh`,
+`.github/workflows/release.yml`, and `tools/smoke-installed.py` are removed in a subsequent release.
+
+### Remove `hive-gen`'s model stages in a later release
+
+Taxonomy, assignment and distillation are deprecated: ingest goes through
+[`hive-ingest` on the assistant route](docs/reference/hive-ingest.md#use-it-from-an-assistant) and
+publishes through the [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant).
+`hive-prep` is not deprecated yet and stays as the tool library for scripted runs and legacy Office
+files (`.doc`, `.xls`, `.ppt`) until `hive-ingest` reads them.
+Done when the [deprecated entry points](docs/reference/hive-gen.md#deprecated-model-stages) are
+removed in a subsequent release, with the facet, conformance, citation-lint and index passes still
+shipping.
+
+### Make the quick start faster still
+
+Getting from clone to a running server in about five minutes is documented; reducing the one
+external moving part (a throwaway Postgres for the work ledger) would make first contact cheaper.
+This is constrained by the serving trust boundary, where the ledger's absence is refused loudly on
+purpose - the refusal is the feature.
+
+## Deliberately not planned
+
+Naming what the project is *not* doing stops the roadmap from drifting into a wish list:
+
+- **No vector index and no embedding model at serving time.** Deterministic recall is the
+  product's reason for existing; if a corpus warrants semantic retrieval, the corpus is plain
+  markdown and the operator embeds it into their own index alongside Hive.
+- **No hosted or managed service.** Hive is an engine you run yourself; the repository ships no
+  deployment and the roadmap adds none.
+- **No corpus hosting.** A corpus belongs to whoever curated it and lives in its own repository.
+- **No built-in answer generation.** The agent is the reasoning loop; Hive decides what it may
+  reason over.
+- **No new distribution channels.** PyPI, wheels, Trusted Publishing - the publication path is a
+  settled decision ([docs/architecture/engine-distribution.md](docs/architecture/engine-distribution.md)),
+  and a further channel would have to earn its way past the reasons that one was chosen.
+
+## How to change this document
+
+It is an ordinary file with an ordinary review path: propose a change in a pull request and say
+what changed your mind. The bar is that each line stays *checkable* - a reader can tell from the
+repository alone whether the item is done, in progress, or dropped, and a dropped item gets a line
+saying so rather than being silently deleted.

@@ -1,0 +1,143 @@
+"""The diagram judgments that `decide` puts on the ladder: whether a picture is decoration, and
+whether an edge that code or Claude read, or a text that Claude transcribed, is right.
+
+Jev judges from the text of the files only. It never sees a picture.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+from itertools import groupby
+
+from hivegen.systemone import SystemOne, SystemOnePermanent
+
+from hiveingest.diagram.publish import publish
+from hiveingest.diagram.resolve import (
+    CONTENT_CHOICE,
+    DECORATION_CHOICE,
+    EDGE_OPTIONS,
+    HOLDS,
+    PICTURE_OPTIONS,
+    SECRET_WHY,
+    TEXT_OPTIONS,
+    WAIT_DECIDE,
+    Picture,
+    Question,
+)
+from hiveingest.excerpt import STATE_BYTES, bounded
+from hiveingest.jobs import JobStore
+from hiveingest.ladder import (
+    CLAUDE,
+    CODE,
+    EDGE,
+    JEV,
+    PICTURE,
+    TEXT,
+    Decision,
+    LadderStopped,
+    Thresholds,
+    ask_jev_together,
+    last_number,
+)
+from hiveingest.names import shown
+
+_SILENT_PICTURE = ("silent", "The texts do not say enough to tell.")
+_SILENT_CLAIM = ("silent", "The texts say nothing for or against it.")
+_OPTIONS = {EDGE: EDGE_OPTIONS, TEXT: TEXT_OPTIONS}
+_PICTURE_INSTRUCTIONS = (
+    "Is the picture of this state decoration or content? Judge by its caption, the text around "
+    "it and the text in it. You do not see the picture.")
+# Questions of one page or picture that go in one request.
+_TOGETHER = 20
+
+
+class _Run:
+    def __init__(self, store: JobStore, job_id: str, jev: Callable[[], SystemOne],
+                 floors: Thresholds):
+        self.store, self.job_id, self.floors = store, job_id, floors
+        self._jev = jev
+        self.number = last_number(store.load(job_id).decisions)
+        self.asked = self.transient = 0
+
+    def decision(self, kind: str, subjects: list[str], options: dict[str, str], ref: str,
+                 about: str, view: str) -> Decision:
+        self.number += 1
+        made = Decision.new(f"d-{self.number:04d}", kind, subjects, options)
+        made.ref, made.about = ref, about
+        made.view = str(self.store.directory / self.job_id / view) if view else ""
+        return made
+
+    def ask(self, state: dict, questions: list[tuple[Decision, str]],
+            abstain: tuple[str, str], alone: tuple[str, ...]) -> None:
+        try:
+            ask_jev_together(self._jev(), bounded(state, STATE_BYTES), questions, self.floors,
+                             abstain, alone)
+        except SystemOnePermanent as error:
+            raise LadderStopped(
+                f"Jev refused a question about {shown(questions[0][0].subjects[0])}: {error}. "
+                "This is a permanent error, so the run stopped. The decisions made before it "
+                "are saved. Correct the Hive Jev key or the request, then run decide again."
+            ) from None
+        for decision, _ in questions:
+            self.asked += decision.steps[-1]["actor"] == JEV
+            self.transient += bool(decision.steps[-1].get("transient"))
+            self.store.save_decision(self.job_id, decision)
+
+    def picture(self, picture: Picture) -> None:
+        decision = self.decision(
+            PICTURE, picture.paths, PICTURE_OPTIONS, picture.sha256,
+            f"is the picture {picture.id} decoration or content", picture.view or "")
+        evidence = picture.evidence()
+        assert evidence is not None, "a picture that no text speaks of does not wait for decide"
+        if picture.secret:
+            decision.step(CODE, "escalated", why=SECRET_WHY)
+            decision.to_claude(SECRET_WHY)
+            self.store.save_decision(self.job_id, decision)
+            return
+        decision.step(CODE, "escalated", why="no code rule settles it")
+        self.ask(evidence, [(decision, _PICTURE_INSTRUCTIONS)], _SILENT_PICTURE,
+                 (DECORATION_CHOICE, CONTENT_CHOICE))
+
+    def claims(self, questions: list[Question]) -> None:
+        """The edges of one page, or the edges and texts of one transcription."""
+        made: list[tuple[Decision, str]] = []
+        for question in questions:
+            decision = self.decision(question.kind, question.subjects, _OPTIONS[question.kind],
+                                     question.ref, question.about, question.view)
+            if question.claim is not None:
+                decision.claude_claims(HOLDS, question.claim)
+            if question.secret:
+                decision.step(CODE, "escalated", why=SECRET_WHY)
+                if question.claim is None:
+                    decision.to_claude(SECRET_WHY)
+                else:
+                    decision.decide(CLAUDE, HOLDS, question.claim)
+                self.store.save_decision(self.job_id, decision)
+                continue
+            made.append((decision, question.instructions))
+        for start in range(0, len(made), _TOGETHER):
+            self.ask(questions[0].evidence, made[start:start + _TOGETHER], _SILENT_CLAIM,
+                     (HOLDS,))
+
+
+def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
+          floors: Thresholds) -> dict[str, int]:
+    """Ask every open diagram question of a job. The caller holds the lock of the job.
+
+    Each decision is saved as it is made, so a run that stops resumes where it was.
+    """
+    resolved = publish(store, job_id)
+    if resolved is None:
+        return {"jev_asked": 0, "jev_transient_errors": 0}
+    run = _Run(store, job_id, jev, floors)
+    try:
+        for picture in resolved.pictures.values():
+            if (picture.state == WAIT_DECIDE and picture.decision is None
+                    and picture.transcription is None):
+                run.picture(picture)
+        resolved = publish(store, job_id)
+        assert resolved is not None
+        for _, group in groupby(resolved.questions, key=lambda q: q.group):
+            run.claims(list(group))
+    finally:
+        publish(store, job_id)
+    return {"jev_asked": run.asked, "jev_transient_errors": run.transient}

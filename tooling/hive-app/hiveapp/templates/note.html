@@ -1,0 +1,32 @@
+{% extends 'shell.html' %}
+{% from 'review_parts.html' import author, timestamp %}
+{% block title %}{{ note.title }}{% endblock %}
+{% block content %}
+{% set prefix = '/projects/' ~ note.project_slug %}
+<div class="page-heading">
+  <p class="breadcrumb"><a href="{{ prefix }}/notes">Notes</a> / Card</p>
+  <p class="eyebrow">{{ state }}{% if note.status == 'draft' %} · Level {{ note.review_level }}{% endif %}</p>
+  <h1>{{ note.title }}</h1>
+  <p>Filed by {{ author(note, show_contributors, prefix) }}</p>
+  {% if note.status == 'draft' %}<p><strong>Decide in your assistant.</strong></p>{% endif %}
+  {% if note.decline_reason %}<p>Decline reason: {{ note.decline_reason | decline_label }}</p>{% endif %}
+</div>
+<pre class="panel card-file" aria-label="Hive card file">{{ note.body }}</pre>
+<section class="panel settings-panel" aria-labelledby="approval-trail-title">
+  <h2 id="approval-trail-title">Approval trail</h2>
+  <ol class="project-list">
+    {% for role in note.approval_route %}
+    {% set level = loop.index %}
+    <li><strong>Level {{ level }}: {{ role.name }}</strong>
+      {% for decision in note.approval_trail if decision.level == level %}
+      <p>{{ decision.display_name }} · {{ decision.action | replace('_', ' ') | capitalize }} ({{ decision.status }}) · {{ timestamp(decision.decided_at) }}</p>
+      {% if decision.undone_at %}<p>Undone at {{ timestamp(decision.undone_at) }}</p>{% endif %}
+      {% else %}<p>No decision recorded.</p>{% endfor %}
+      {% for request in note.clarifications if request.level == level %}
+      <p>Clarification requested from {{ request.asked | map(attribute='card_content_display_name') | join(', ') }} · {{ timestamp(request.asked_at) }}</p>
+      {% endfor %}
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endblock %}

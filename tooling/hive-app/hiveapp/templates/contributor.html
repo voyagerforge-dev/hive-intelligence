@@ -1,0 +1,30 @@
+{% extends 'shell.html' %}
+{% from 'review_parts.html' import period, timestamp %}
+{% block title %}{{ person.name }} / Contributors{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="breadcrumb"><a href="{{ prefix }}/overview">Overview</a> / <a href="{{ prefix }}/overview/contributors?days={{ days }}">Contributors</a></p>
+  <h1>{{ person.name }}</h1>
+  <p>{{ person.projects | sort | join(' · ') }}</p>
+</div>
+{{ period(prefix ~ '/overview/contributors/' ~ person.key, days) }}
+<div class="report-grid">
+  <div class="panel metric"><span>In the Hive</span><strong>{{ person.approved }}</strong></div>
+  <div class="panel metric"><span>Declined</span><strong>{{ person.declined }}</strong></div>
+  <div class="panel metric"><span>Waiting</span><strong>{{ person.waiting }}</strong></div>
+</div>
+<section class="report-section" aria-labelledby="filed-title">
+  <h2 id="filed-title">Filed cards</h2>
+  <p class="report-caption">All visible cards, newest first. The period above applies to the counts.</p>
+  <ul class="notes">
+    {% for card in cards %}
+    <li class="panel note">
+      <p class="eyebrow">{{ card.project_name }} · {{ card_states[card.status] }}</p>
+      <h3><a class="text-link" href="/memos/{{ card.id }}">{{ card.title }}</a></h3>
+      <p>Filed {{ timestamp(card.created_at) }}{% if card.decided_at %} · Decided {{ timestamp(card.decided_at) }}{% endif %}</p>
+      {% if card.decline_reason %}<p>Decline reason: {{ card.decline_reason | decline_label }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

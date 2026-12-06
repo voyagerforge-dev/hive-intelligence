@@ -1,0 +1,93 @@
+[project]
+name = "vf-hive-ingest"
+version = "0.9.0"
+description = "Ingest tools over local MCP: file inventory, credential check, decision ladder, document, diagram, mapping and table records, and ledgers"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+readme = "README.md"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Documentation",
+]
+# vf-hive-gen owns the System One contract that the Jev rung speaks, and the correction and
+# memory card shapes of the person queue. It is pinned exactly, like hive-serve's pin: the
+# released packages ship as one engine at one version. openpyxl reads the rows of a workbook
+# that the handler routing decision shows to Jev, and it reads a workbook a second time to check
+# its mapping or table record.
+# olefile reads the directory of a compound file (legacy Office, MS Project and encrypted
+# Office files). msoffcrypto-tool and pypdf tell a password-protected file from one that opens
+# with a default password; cryptography is what pypdf needs for AES. `mcp` is the local stdio
+# server; its range matches the one hive-serve pins. vf-hive-apispec is what the api handler hands
+# its files to; it is pinned exactly because the released packages ship as one engine at one
+# version (tools/set-release-version.sh writes it).
+# `httpx` talks to docling-serve, and PyYAML writes the records and reads a kubeconfig.
+# markdown-it-py reads a Markdown source for the check of its record. lxml reads a workbook for
+# its record, and it rewrites the tracked changes of a Word file and keeps every namespace prefix
+# of the rest. Pillow compares the pictures of a source with the ones Docling returned, and writes
+# a picture Claude can open. Docling itself, with torch, is not a dependency: it runs on a server,
+# or in the `local-docling` extra.
+dependencies = [
+    "vf-hive-gen==0.9.0",
+    "vf-hive-apispec==0.9.0",
+    "cryptography>=43",
+    "httpx>=0.28",
+    "lxml>=5",
+    "markdown-it-py>=3",
+    "mcp>=1.30,<2",
+    "msoffcrypto-tool>=6",
+    "olefile>=0.47",
+    "openpyxl>=3.1",
+    "pillow>=11",
+    "pypdf>=6",
+    "pyyaml>=6",
+]
+
+[project.urls]
+Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"
+Documentation = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md"
+Source = "https://github.com/voyagerforge-dev/hive-intelligence"
+Issues = "https://github.com/voyagerforge-dev/hive-intelligence/issues"
+"Release notes" = "https://github.com/voyagerforge-dev/hive-intelligence/releases"
+
+[project.scripts]
+hiveingest = "hiveingest.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "ruff>=0.7"]
+# Docling on this machine, for when no docling-serve answers. This is the release the
+# document records were measured with.
+local-docling = ["docling==2.156.0"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+# Type-checking is opt-in per package in CI; this section is how hive-ingest opts in.
+# `ignore_missing_imports` covers olefile and msoffcrypto, which ship neither stubs nor a
+# py.typed marker.
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+
+# Local development resolves the engine packages from the sibling directories; the published wheel
+# resolves them at the exact versions pinned above.
+[tool.uv.sources]
+vf-hive-apispec = { path = "../hive-apispec", editable = true }
+vf-hive-gen = { path = "../hive-gen", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["hiveingest"]

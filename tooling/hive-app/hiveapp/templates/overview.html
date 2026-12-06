@@ -1,0 +1,88 @@
+{% extends 'shell.html' %}
+{% block title %}Overview{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">{{ current.name if current else 'Workspace' }} / Review</p>
+  <h1>Overview</h1>
+  <p>See what needs a decision and what has reached the Hive.</p>
+</div>
+{% include 'digest_alarm.html' %}
+{% if backup_alarm %}
+<section class="panel settings-panel" aria-labelledby="backup-alarm-title">
+  <h2 id="backup-alarm-title">Database backup</h2>
+  <p class="form-error" role="alert">No encrypted backup from the past 26 hours was found. Check the backup directory and the scheduler for <code>hiveapp backup</code>.</p>
+</section>
+{% endif %}
+<div class="report-grid" aria-label="Review at a glance">
+  <a class="panel metric" href="{{ prefix }}/notes"><span>Decisions that wait</span><strong>{{ summary.waiting }}</strong><span>Open the Notes list</span></a>
+  <a class="panel metric" href="{{ prefix }}/notes"><span>Oldest card that waits</span><strong>{{ summary.oldest_age | duration }}</strong><span>{% if summary.oldest_level %}At level {{ summary.oldest_level }}{% else %}Nothing is waiting{% endif %}</span></a>
+  <a class="panel metric" href="{{ prefix }}/overview/decisions?slowest=true"><span>Time for one decision</span><strong>{{ typical | duration }}</strong><span>7-day median · {{ interrupted }} interrupted</span></a>
+  <a class="panel metric" href="{{ prefix }}/notes?clarification=true"><span>Waiting for clarification</span><strong>{{ summary.waiting_for_clarification.count }}</strong><span>Oldest request: {{ summary.waiting_for_clarification.oldest_age | duration }}</span></a>
+</div>
+<section class="panel report-panel" aria-labelledby="levels">
+  <h2 id="levels">Review by level</h2>
+  <p>Current queue and median times for the last 7 days. Wait times start when a card enters that level.</p>
+  {% for item in levels %}
+  <div class="report-row">
+    <h3><a class="text-link" href="{{ prefix }}/notes?level={{ item.level }}">Level {{ item.level }}</a></h3>
+    <dl class="report-facts">
+      <div><dt>Waiting</dt><dd>{{ item.waiting }}</dd></div>
+      <div><dt>Oldest card</dt><dd>{{ item.oldest_age | duration }}</dd></div>
+      <div><dt>Total wait</dt><dd>{{ item.wait_seconds | default(none) | duration }}</dd></div>
+      <div><dt>Without clarification</dt><dd>{{ item.unpaused_seconds | default(none) | duration }}</dd></div>
+      <div><dt>Until first pull</dt><dd>{{ item.reach_seconds | default(none) | duration }}</dd></div>
+      <div><dt>After first pull</dt><dd>{{ item.after_reach_seconds | default(none) | duration }}</dd></div>
+      <div><dt>Decision time</dt><dd>{{ item.seconds | default(none) | duration }}</dd></div>
+    </dl>
+  </div>
+  {% else %}<p>No review activity by level yet.</p>{% endfor %}
+</section>
+<section class="panel report-panel" aria-labelledby="reach-title">
+  <h2 id="reach-title">Reviewers reached</h2>
+  {% if reach %}
+  <p>{{ reach.day.strftime('%A, %d %B') }} (UTC) · Seen reviewers who had at least one task that day.</p>
+  <dl class="report-facts">
+    <div><dt>Assistant pull</dt><dd>{{ reach.pulled }}</dd></div>
+    <div><dt>Email digest only</dt><dd>{{ reach.digest_only }}</dd></div>
+    <div><dt>Not reached</dt><dd>{{ reach.unreached }}</dd></div>
+  </dl>
+  <p>Counts use assistant pulls and email sends, not reading activity. A reviewer who was emailed and did not pull counts as digest only.</p>
+  {% else %}<p>Not counted on weekends.</p>{% endif %}
+</section>
+<div class="report-grid reports">
+  <section class="panel report-panel" aria-labelledby="daily-title">
+    <h2 id="daily-title">Decided each day</h2>
+    <p>Applied approvals and declines at each level over the last 7 days (UTC).</p>
+    <table class="report-table">
+      <thead><tr><th scope="col">Day</th><th scope="col">Approved</th><th scope="col">Declined</th></tr></thead>
+      <tbody>{% for day, counts in daily | dictsort(reverse=true) %}
+        <tr><th scope="row"><a class="text-link" href="{{ prefix }}/overview/decisions?day={{ day.isoformat() }}">{{ day.strftime('%d %b') }}</a></th><td>{{ counts[0] }}</td><td>{{ counts[1] }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+    <p><a class="text-link" href="{{ prefix }}/overview/decisions">View all decisions</a></p>
+  </section>
+  <div>
+    <section class="panel report-panel" aria-labelledby="cards-title">
+      <h2 id="cards-title">Current cards</h2>
+      <ul class="project-list">
+        {% for project in current_cards %}
+        <li class="count-row"><a class="text-link" href="/projects/{{ project.slug }}/knowledge">{{ project.name }}</a><strong>{{ project.current_cards }}</strong></li>
+        {% else %}<li>No projects are visible to you.</li>{% endfor %}
+      </ul>
+    </section>
+    <section class="panel report-panel" aria-labelledby="requests-title">
+      <h2 id="requests-title">Clarification requests</h2>
+      <p>{{ requests.total }} in 7 days · {{ requests.decided }} reached a decision.</p>
+      <p>Median time to decision: {{ requests.seconds | duration }}</p>
+      <p><a class="text-link" href="{{ prefix }}/notes?clarification=true">See notes waiting for clarification</a></p>
+    </section>
+  </div>
+</div>
+{% if show_contributors %}
+<section class="panel report-panel" aria-labelledby="contributors-title">
+  <h2 id="contributors-title">Who is contributing?</h2>
+  <p>See whose cards reached the Hive and which are still waiting or were declined.</p>
+  <p><a class="text-link" href="{{ prefix }}/overview/contributors">View contributors</a></p>
+</section>
+{% endif %}
+{% endblock %}

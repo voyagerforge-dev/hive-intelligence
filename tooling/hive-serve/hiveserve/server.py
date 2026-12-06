@@ -1,0 +1,102 @@
+"""Entrypoint: `hiveserve serve --stdio` (MCP over stdio) or `--http` (REST + mounted MCP)."""
+from __future__ import annotations
+
+import argparse
+from contextlib import asynccontextmanager
+
+from hiveserve import ledger
+from hiveserve.app import build_rest_router
+from hiveserve.config import get_settings
+from hiveserve.mcp_app import FULL, RETRIEVAL, build_mcp, tool_profile
+from hiveserve.metrics import PrometheusHTTPMiddleware, register_content_collector
+from hiveserve.semantic import SemanticLayer
+
+
+def _choose_transport(http_flag: bool, stdio_flag: bool, settings) -> str:
+    if http_flag:
+        return "http"
+    if stdio_flag:
+        return "stdio"
+    return settings.transport
+
+
+def _conn_factory(settings):
+    """The ledger connection factory, or None under the retrieval tool profile.
+
+    The retrieval profile registers no tool that touches the ledger and opens no connection
+    for anything else, so it needs no LEDGER_DSN and does not read one that is set. A process
+    that never builds a factory cannot write the ledger, whatever a caller asks of it. The
+    profile is checked first, so a mistyped TOOL_PROFILE is what an operator is told about,
+    not the LEDGER_DSN they meant to drop.
+
+    Otherwise fails here rather than at the first tool call. The SQLite version built a path and
+    created the file if it was missing, so a deployment pointed at the wrong directory
+    came up healthy and served an empty ledger to whoever asked. There is no equivalent
+    accident with a DSN: either it is set and reachable, or this refuses to start.
+
+    It refuses with `SystemExit`, which is what `require_dir` raises for `CONCEPTS_DIR`
+    and what prints the message without a traceback. An unset setting is a configuration
+    mistake whose message already says which setting and why; carrying it out as an
+    ordinary exception buried that sentence under fifteen frames of uvicorn and psycopg
+    internals, which add nothing a reader can act on and make a one-setting mistake read
+    as a crash. `getting-started.md` documents the single line.
+    """
+    if tool_profile(settings) == RETRIEVAL:
+        return None
+    if not settings.ledger_dsn:
+        raise SystemExit(
+            f"LEDGER_DSN is not set, and the active TOOL_PROFILE is '{FULL}', which registers "
+            f"the ledger and memory tools that write. TOOL_PROFILE={RETRIEVAL} registers the "
+            f"seven read-only retrieval tools and needs no ledger. The ledger is Postgres since "
+            f"2026-08-19; there is no file fallback, because falling back is how an empty "
+            f"ledger gets served as if it were the real one."
+        )
+    dsn = settings.ledger_dsn
+    return lambda: ledger.session(dsn)
+
+
+def build_http_app(settings):
+    from fastapi import FastAPI
+
+    # One semantic layer shared by both doors, so the REST and MCP consumers see one ranking
+    # behind one cache and one circuit breaker rather than two that trip independently. None
+    # with no key configured, which both doors read as "keyless".
+    semantic = SemanticLayer.from_settings(settings)
+    conn_factory = _conn_factory(settings)
+    mcp = build_mcp(settings, conn_factory, semantic=semantic)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with mcp.session_manager.run():
+            yield
+
+    app = FastAPI(title="OKF Serving Layer", lifespan=lifespan)
+    app.include_router(build_rest_router(settings, semantic=semantic))
+    app.mount("/", mcp.streamable_http_app())
+    try:
+        register_content_collector(settings.concepts_dir, settings.clients_dir, conn_factory)
+    except ValueError:
+        pass  # already registered (e.g. a second build_http_app in the same process/test run)
+    return PrometheusHTTPMiddleware(app)
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(prog="hiveserve")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    serve = sub.add_parser("serve")
+    grp = serve.add_mutually_exclusive_group()
+    grp.add_argument("--stdio", action="store_true")
+    grp.add_argument("--http", action="store_true")
+    args = parser.parse_args(argv)
+    settings = get_settings()
+    transport = _choose_transport(args.http, args.stdio, settings)
+    if transport == "http":
+        import uvicorn
+
+        uvicorn.run(build_http_app(settings), host=settings.host, port=settings.port)
+    else:
+        build_mcp(settings, _conn_factory(settings)).run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

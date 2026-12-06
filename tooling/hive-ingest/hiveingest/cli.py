@@ -1,0 +1,242 @@
+"""The `hiveingest` command: the operations of the MCP tools for scripted runs, and the two that
+only a person runs: `settle` answers an item of the person queue, and `restore` brings back a
+left-out element."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from importlib.metadata import version
+from pathlib import Path
+
+from hiveapispec.model import SpecError
+from hiveapispec.run import RunError
+
+from hiveingest import queues
+from hiveingest.apispec import ApiSpecError, run_apispec
+from hiveingest.bloat.restore import restore
+from hiveingest.diagram.extract import DiagramError, extract_diagrams, list_diagram_elements
+from hiveingest.diagram.transcribe import (
+    PENDING_LIMIT,
+    TranscriptionError,
+    pending_pictures,
+    transcribe_pictures,
+)
+from hiveingest.docling import ConverterUnavailable, DoclingReader, DoclingServe
+from hiveingest.document.extract import extract_documents
+from hiveingest.extraction import ExtractError, list_elements
+from hiveingest.jev import connect
+from hiveingest.jobs import JobError, JobStore
+from hiveingest.ladder import LadderBug, LadderError, LadderStopped
+from hiveingest.ledger import LedgerGateError
+from hiveingest.pins import RoutingError
+from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
+from hiveingest.placement.changes import pending_changes, write_changes
+from hiveingest.placement.corpus import PlacementError
+from hiveingest.placement.gaps import find_gaps
+from hiveingest.placement.place import place_record
+from hiveingest.registry import ClaimConflictError
+from hiveingest.routing import decide
+from hiveingest.scan import ScanError, scan_folder
+from hiveingest.sheets.extract import extract_sheets
+from hiveingest.summary import coverage
+
+REFUSALS = (JobError, LedgerGateError, RoutingError, ClaimConflictError, ScanError,
+            LadderError, LadderStopped, LadderBug, ConverterUnavailable, ExtractError,
+            DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError, PlacementError)
+
+
+def default_jobs_dir() -> Path:
+    state = os.environ.get("XDG_STATE_HOME", "")
+    base = Path(state) if os.path.isabs(state) else Path.home() / ".local" / "state"
+    return base / "hive-ingest" / "jobs"
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="hiveingest", description=__doc__)
+    parser.add_argument("--version", action="version",
+                        version=f"hiveingest {version('vf-hive-ingest')}")
+    parser.add_argument("--jobs-dir", default=None,
+                        help=f"directory that holds ingest jobs (default {default_jobs_dir()})")
+    parser.add_argument("--docling-url", default="",
+                        help="URL of docling-serve; without it, or when it fails, the local "
+                             "Docling converts")
+    parser.add_argument("--docling-api-key-file",
+                        help="file that holds the API key of docling-serve")
+    commands = parser.add_subparsers(dest="command", required=True)
+    scan = commands.add_parser("scan", help="inventory every file of a folder into a new job")
+    scan.add_argument("folder")
+    scan.add_argument("--routing", help="routing file that replaces the folder's own")
+    report = commands.add_parser("coverage", help="the summary of a job; fails if it has a hole")
+    report.add_argument("job")
+    extract = commands.add_parser("extract", help="make document records from the files of a job")
+    extract.add_argument("job")
+    extract.add_argument("paths", nargs="*", help="ledger paths; without any, every waiting file")
+    extract.add_argument("--namespace", help="client or product that starts every document id")
+    sheets = commands.add_parser(
+        "extract-sheets", help="make mapping records and table records from the spreadsheets")
+    sheets.add_argument("job")
+    sheets.add_argument("paths", nargs="*", help="ledger paths; without any, every waiting file")
+    sheets.add_argument("--namespace", help="client or product that starts every record id")
+    elements = commands.add_parser("elements", help="a page of the elements of one record")
+    elements.add_argument("job")
+    elements.add_argument("document")
+    elements.add_argument("--state", help="'recorded', 'left out' or 'gap'")
+    elements.add_argument("--offset", type=int, default=0)
+    elements.add_argument("--limit", type=int, default=20)
+    diagrams = commands.add_parser("diagrams", help="read the drawings and pictures of a job")
+    diagrams.add_argument("job")
+    diagrams.add_argument("paths", nargs="*", help="ledger paths; without any, every new file")
+    diagrams.add_argument("--namespace", help="client or product that starts every record id")
+    shapes = commands.add_parser("diagram-elements", help="a page of the shapes and pictures")
+    shapes.add_argument("job")
+    shapes.add_argument("--state", help="'recorded', 'left out' or 'gap'")
+    shapes.add_argument("--offset", type=int, default=0)
+    shapes.add_argument("--limit", type=int, default=20)
+    pictures = commands.add_parser("pictures", help="the pictures that wait for transcription")
+    pictures.add_argument("job")
+    pictures.add_argument("--limit", type=int, default=PENDING_LIMIT)
+    transcribe = commands.add_parser("transcribe", help="give what was read in waiting pictures")
+    transcribe.add_argument("job")
+    transcribe.add_argument("file", help="JSON file with a list of transcriptions")
+    ladder = commands.add_parser(
+        "decide", help="settle the open questions of a job with code, then Jev")
+    ladder.add_argument("job")
+    waiting = commands.add_parser("pending", help="the decisions that wait for Claude")
+    waiting.add_argument("job")
+    waiting.add_argument("--limit", type=int, default=queues.PENDING_LIMIT)
+    queue = commands.add_parser("queue", help="the items that wait for a person")
+    queue.add_argument("job")
+    for name, text in (("answer", "give Claude's answer to a waiting decision"),
+                       ("settle", "record a person's answer to an item of the person queue")):
+        given = commands.add_parser(name, help=text)
+        given.add_argument("job")
+        given.add_argument("decision")
+        given.add_argument("choice")
+        given.add_argument("--reason", required=True)
+    back = commands.add_parser(
+        "restore", help="a person restores a left-out element of a record with a correction")
+    back.add_argument("job")
+    back.add_argument("element", help="id of the element")
+    back.add_argument("--reason", required=True, help="why it belongs in the record")
+    api = commands.add_parser(
+        "apispec", help="build API records from the files the api handler claimed in a job")
+    api.add_argument("job")
+    api.add_argument("--out", required=True, help="folder that receives the db/ record tier")
+    api.add_argument("--product", required=True, help="product the specifications belong to")
+    api.add_argument("--id-prefix", help="record id of --out below concepts/ (default "
+                                         "<product>/api)")
+    api.add_argument("--plugin", help="Python file with the rules of one corpus")
+    gaps = commands.add_parser("gaps", help="the gap map of a corpus, with no model")
+    gaps.add_argument("corpus", help="root folder of the corpus")
+    gaps.add_argument("--scope", help="a client or a product; without it, the whole corpus")
+    gaps.add_argument("--eval-reports", help="folder of eval reports (default .data/eval of "
+                                             "the corpus)")
+    place = commands.add_parser("place", help="place elements of records in a corpus")
+    place.add_argument("job")
+    place.add_argument("elements", nargs="+", help="ids of rows, sections, figures, tables or "
+                                                   "sheets")
+    place.add_argument("--corpus", required=True, help="root folder of the corpus")
+    place.add_argument("--scope", required=True, help="the client or product to place in")
+    changes = commands.add_parser("changes", help="the placements that wait for a change")
+    changes.add_argument("job")
+    changes.add_argument("--limit", type=int, default=CHANGES_LIMIT)
+    write = commands.add_parser("write", help="give the changes of placements")
+    write.add_argument("job")
+    write.add_argument("file", help="JSON file with a list of changes")
+    commands.add_parser("serve", help="run the MCP server over stdio")
+    return parser
+
+
+def _reader(url: str, key_file: str | None) -> DoclingReader:
+    key = None
+    if key_file:
+        try:
+            key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError) as error:
+            raise ConverterUnavailable(
+                f"--docling-api-key-file {key_file!r} cannot be read: {error}") from error
+        if not key:
+            raise ConverterUnavailable(f"--docling-api-key-file {key_file!r} is empty")
+    return DoclingReader(DoclingServe(url.strip(), key) if url.strip() else None)
+
+
+def _listed(file: str, what: str, refusal: type[ValueError]) -> list[dict]:
+    try:
+        given = json.loads(Path(file).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise refusal(f"{file}: not a JSON file that can be read: {error}") from error
+    if not isinstance(given, list) or not all(isinstance(item, dict) for item in given):
+        raise refusal(f"{file}: must hold a list of {what}")
+    return given
+
+
+def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
+    if args.command == "scan":
+        return scan_folder(args.folder, store, args.routing)
+    if args.command == "extract":
+        reader = _reader(args.docling_url, args.docling_api_key_file)
+        return extract_documents(store, args.job, reader, args.namespace, args.paths or None)
+    if args.command == "extract-sheets":
+        return extract_sheets(store, args.job, args.namespace, args.paths or None)
+    if args.command == "elements":
+        return list_elements(
+            store, args.job, args.document, args.state, args.offset, args.limit)
+    if args.command == "diagrams":
+        return extract_diagrams(store, args.job, args.namespace, args.paths or None)
+    if args.command == "diagram-elements":
+        return list_diagram_elements(store, args.job, args.state, args.offset, args.limit)
+    if args.command == "pictures":
+        return pending_pictures(store, args.job, args.limit)
+    if args.command == "transcribe":
+        reader = _reader(args.docling_url, args.docling_api_key_file)
+        given = _listed(args.file, "transcriptions", TranscriptionError)
+        return transcribe_pictures(store, args.job, reader, given)
+    if args.command == "coverage":
+        return coverage(store, args.job)
+    if args.command == "apispec":
+        return run_apispec(store, args.job, args.out, args.product, args.id_prefix, args.plugin)
+    if args.command == "decide":
+        return decide(store, args.job, connect)
+    if args.command == "pending":
+        return queues.pending(store, args.job, args.limit)
+    if args.command == "queue":
+        return queues.person_queue(store, args.job)
+    if args.command == "answer":
+        return queues.answer(
+            store, args.job,
+            [{"id": args.decision, "choice": args.choice, "reason": args.reason}])
+    if args.command == "gaps":
+        return find_gaps(args.corpus, args.scope, args.eval_reports)
+    if args.command == "place":
+        return place_record(store, args.job, args.corpus, args.scope, args.elements, connect)
+    if args.command == "changes":
+        return pending_changes(store, args.job, args.limit)
+    if args.command == "write":
+        return write_changes(store, args.job, _listed(args.file, "changes", PlacementError))
+    if args.command == "restore":
+        return restore(store, args.job, args.element, args.reason)
+    return queues.settle(store, args.job, args.decision, args.choice, args.reason)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        store = JobStore(default_jobs_dir() if args.jobs_dir is None else args.jobs_dir)
+        if args.command == "serve":
+            from hiveingest.server import build_server
+
+            reader = _reader(args.docling_url, args.docling_api_key_file)
+            build_server(store, reader).run("stdio")
+            return 0
+        summary = _run(args, store)
+    except (*REFUSALS, OSError) as refusal:
+        print(f"error: {refusal}", file=sys.stderr)
+        return 1
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

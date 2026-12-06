@@ -1,0 +1,1 @@
+{"id": "beta/doc/gadget-design@v1#t1.r1", "table": "t1", "row": 1, "section": "sprocket-queue", "fields": {"Part": "sprocket", "Queue name": "BETA_SPROCKET_QUEUE", "Handler": "StoreBetaSprocket"}, "cells": ["sprocket", "BETA_SPROCKET_QUEUE", "StoreBetaSprocket"]}

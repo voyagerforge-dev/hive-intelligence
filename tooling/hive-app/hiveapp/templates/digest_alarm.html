@@ -1,0 +1,6 @@
+{% if digest_alarm %}
+<section class="panel settings-panel" aria-labelledby="digest-alarm-title">
+  <h2 id="digest-alarm-title">Daily email</h2>
+  <p class="form-error" role="alert">The digest command has not run in the past 24 hours. Check the scheduler for <code>hiveapp send-digests</code>.</p>
+</section>
+{% endif %}

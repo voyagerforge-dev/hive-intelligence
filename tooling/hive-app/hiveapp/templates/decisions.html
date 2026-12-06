@@ -1,0 +1,40 @@
+{% extends 'shell.html' %}
+{% from 'review_parts.html' import timestamp %}
+{% block title %}Decisions{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="breadcrumb"><a href="{{ prefix }}/overview">Overview</a> / Decisions</p>
+  <h1>Decisions</h1>
+  <p>{% if day %}Applied approvals and declines on {{ day.strftime('%d %B %Y') }} (UTC).{% else %}The read-only record of decisions made in assistants.{% endif %}</p>
+</div>
+{% set date_filter = '&day=' ~ day.isoformat() if day else '' %}
+<nav class="filters" aria-label="Decision order">
+  <a href="{{ prefix }}/overview/decisions?slowest=false{{ date_filter }}"{% if not slowest %} aria-current="true"{% endif %}>Newest first</a>
+  <a href="{{ prefix }}/overview/decisions?slowest=true{{ date_filter }}"{% if slowest %} aria-current="true"{% endif %}>Slowest first</a>
+  {% if day %}<a href="{{ prefix }}/overview/decisions">Clear date</a>{% endif %}
+</nav>
+<ul class="notes" aria-label="Decision history">
+  {% for record in decisions %}
+  <li class="panel note">
+    <p class="eyebrow">{{ project_names[record.project_slug] }} · Level {{ record.level }}</p>
+    <h2><a class="text-link" href="/memos/{{ record.card_id }}">{{ record.title }}</a></h2>
+    <p>{{ record.display_name }} · {{ record.action | replace('_', ' ') | capitalize }} ({{ record.status }}) · {{ timestamp(record.decided_at) }}</p>
+    <dl class="report-facts">
+      <div><dt>Decision time</dt><dd>{% if record.seconds is not none and record.seconds > 900 %}Interrupted · {% endif %}{{ record.seconds | duration }}{% if record.batch_count > 1 %} ({{ record.batch_count }} in batch){% endif %}</dd></div>
+      <div><dt>Card state</dt><dd>{{ card_states[record.card_status] }}</dd></div>
+      {% if record.assistant_client %}<div><dt>Assistant</dt><dd>{{ record.assistant_client }}</dd></div>{% endif %}
+      {% if record.confirmation %}<div><dt>Confirmation</dt><dd>{{ record.confirmation | capitalize }}</dd></div>{% endif %}
+      {% if record.blind %}<div><dt>Review</dt><dd>Blind check</dd></div>{% endif %}
+      {% if record.clarification_at %}<div><dt>Clarification requested</dt><dd>{{ timestamp(record.clarification_at) }}</dd></div>{% endif %}
+    </dl>
+  </li>
+  {% else %}<li class="panel note"><p>No decisions are visible in this view.</p></li>{% endfor %}
+</ul>
+{% if more or number > 1 %}
+<nav class="filters pagination" aria-label="Decision pages">
+  {% set query = 'slowest=' ~ ('true' if slowest else 'false') ~ date_filter %}
+  {% if number > 1 %}<a href="?{{ query }}&amp;number={{ number - 1 }}">Previous page</a>{% endif %}
+  {% if more %}<a href="?{{ query }}&amp;number={{ number + 1 }}">Next page</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

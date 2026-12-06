@@ -1,0 +1,23 @@
+[
+  {
+    "conversation": ["We moved spare wind ribbons to the blue drawer.", "Which project and since when?", "Cobalt Kites, since 9 October 2026. Contact Jo about ticket DEMO-17.", "The card says the spare ribbons are in the blue drawer for Cobalt Kites. Is that right?", "Yes, file it."],
+    "words": "Cobalt Kites, since 9 October 2026. Contact Jo about ticket DEMO-17.",
+    "confirmation": true,
+    "card": "---\ntype: memory\ntitle: Spare wind ribbons go in the blue drawer\ndescription: Find spare wind ribbons in the blue drawer before practice.\nclient: cobalt-kites\ntags: [equipment]\nrelated: [paper-craft/ribbons]\nsince: 2026-10-09\nstatus: draft\n---\n\n## Memory\n\nSpare wind ribbons go in the blue drawer.\n",
+    "expected": {"proposed_type": "memory", "title": "Spare wind ribbons go in the blue drawer", "summary": "Find spare wind ribbons in the blue drawer before practice.", "topics": ["equipment"], "since": "2026-10-09", "related": ["paper-craft/ribbons"], "replaces": null}
+  },
+  {
+    "conversation": ["Ribbon bonding stopped working at Cobalt Kites on 10 October 2026. Tying loops works until the next kit arrives.", "The issue card describes tying loops as a workaround and replaces the existing bonding issue. Is that right?", "Yes, file it."],
+    "words": "Ribbon bonding stopped working at Cobalt Kites on 10 October 2026. Tying loops works until the next kit arrives.",
+    "confirmation": true,
+    "card": "---\ntype: issue\ntitle: Use loops when ribbon bonding fails\ndescription: Tie the ribbons in loops until a replacement kit arrives.\nclient: cobalt-kites\ntags: [equipment, bonding]\nrelated: []\nsupersedes: [clients/cobalt-kites/issue/bonding]\nsince: '2026-10-10'\nstatus: draft\n---\n\nRibbon bonding failed. Tie loops until the new kit arrives.\n",
+    "expected": {"proposed_type": "issue", "title": "Use loops when ribbon bonding fails", "summary": "Tie the ribbons in loops until a replacement kit arrives.", "topics": ["equipment", "bonding"], "since": "2026-10-10", "related": [], "replaces": "clients/cobalt-kites/issue/bonding"}
+  },
+  {
+    "conversation": ["The ribbon guide is wrong for every project. The new kit uses reusable ribbons from 10 October 2026.", "I found the shared ribbon guide. Shall I file a correction in Cobalt Kites?", "No, wait for the updated kit guide."],
+    "words": "The ribbon guide is wrong for every project. The new kit uses reusable ribbons from 10 October 2026.",
+    "confirmation": false,
+    "card": "---\ntype: correction\ntitle: Wind ribbons are reusable\ndescription: Every kit now uses reusable wind ribbons.\nclient: cobalt-kites\nrelated: [paper-craft/ribbons]\nsince: 2026-10-10\nstatus: draft\n---\n\nThe latest ribbon kits include reusable wind ribbons.\n",
+    "expected": {"proposed_type": "correction", "title": "Wind ribbons are reusable", "summary": "Every kit now uses reusable wind ribbons.", "topics": [], "since": "2026-10-10", "related": ["paper-craft/ribbons"], "replaces": null}
+  }
+]

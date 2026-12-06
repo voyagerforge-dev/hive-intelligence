@@ -1,0 +1,75 @@
+[project]
+name = "vf-hive-serve"
+version = "0.9.0"
+description = "Serve + test OKF concept cards as agent context (no RAG)"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+readme = "README.md"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Framework :: FastAPI",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Software Development :: Documentation",
+]
+# vf-hive-gen is pinned exactly, not floored: the released packages ship as one
+# engine at one version (tools/set-release-version.sh writes it), and an unconstrained
+# dependency would let a consumer pinning this version resolve a different hive-gen
+# behind it.
+dependencies = ["vf-hive-gen==0.9.0", "pydantic>=2.9", "pydantic-settings>=2.5", "PyYAML>=6.0", "mcp==1.30.0", "fastapi>=0.135", "uvicorn>=0.30", "prometheus_client>=0.20", "psycopg[binary]>=3.2"]
+
+[project.urls]
+Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"
+Documentation = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-serve.md"
+Source = "https://github.com/voyagerforge-dev/hive-intelligence"
+Issues = "https://github.com/voyagerforge-dev/hive-intelligence/issues"
+"Release notes" = "https://github.com/voyagerforge-dev/hive-intelligence/releases"
+
+[project.scripts]
+hiveserve = "hiveserve.server:main"
+
+[project.optional-dependencies]
+# The semantic layer (Jev) speaks HTTP through httpx. It is declared here as an explicit
+# extra rather than relied on transitively, even though vf-hive-gen already pulls httpx: the
+# layer is a first-class, if key-gated, capability of this package. The base install stays
+# dependency-light and the keyless deterministic door needs nothing from this extra.
+semantic = ["httpx>=0.27"]
+dev = ["pytest>=8.3", "ruff>=0.7", "httpx>=0.27"]
+
+# Local development resolves hive-gen from the sibling directory; the published wheel
+# resolves it from wherever the release went, at the exact version pinned above. Note that
+# `uv.lock` records the path override INSTEAD of that `==` specifier, so `uv sync` will not
+# notice if the two versions drift apart. `tools/build-release.sh` is what refuses on that,
+# and it reads the built wheel's own metadata rather than either file.
+[tool.uv.sources]
+vf-hive-gen = { path = "../hive-gen", editable = true }
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["hiveserve"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+ignore = ["E702"]  # deliberate compact statement style (a; b on one line)
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["E402"]  # tests import modules after fixture/setup blocks
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true

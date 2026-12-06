@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}Unsubscribe from Hive email{% endblock %}
+{% block body %}
+<main class="signin-layout">
+  <section class="signin panel" aria-labelledby="unsubscribe-title">
+    {{ brand() }}
+    {% if unsubscribed %}
+    <h1 id="unsubscribe-title">Digest turned off</h1>
+    <p>You can turn it back on in Notes under Your daily email.</p>
+    <a class="text-link" href="/notes#daily-email">Open Notes</a>
+    {% elif valid %}
+    <h1 id="unsubscribe-title">Unsubscribe from Hive email</h1>
+    <p>This turns off your daily review digest. It does not change your access to Hive.</p>
+    <form method="post">
+      <button class="primary" type="submit" name="List-Unsubscribe" value="One-Click">Turn off daily email</button>
+    </form>
+    {% else %}
+    <h1 id="unsubscribe-title">Unsubscribe link is not valid</h1>
+    <p>Sign in to Notes to change your daily email settings.</p>
+    <a class="text-link" href="/notes#daily-email">Open Notes</a>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

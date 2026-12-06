@@ -1,0 +1,225 @@
+name: CI
+
+# Runs on EVERY PR so the required `ci-ok` check always reports. A path-filtered workflow
+# does NOT report on non-matching PRs, which would wedge docs-only and OKF card (.md) PRs on
+# the required check (they'd wait forever for a run that never happens). The expensive service
+# matrix is instead skipped inside detect-services when the PR changed no CI-relevant files,
+# so card/docs PRs still cost only the ~10s detect + ci-ok jobs.
+#
+# It also runs on every push to `main`, which is what makes a CI badge honest: a badge reads
+# the latest run on the default branch, and with `pull_request` alone there has never been
+# one. The job set is identical; only what the matrix is derived from differs. A merge is a
+# new commit that no pull request tested (the PR tested a merge preview), and the packages
+# are cross-installed, so a main run does NOT filter by changed paths - it lints, type-checks
+# and tests every package. That is one full run per merge, and it is the whole point: a green
+# badge has to mean main is green, not that main's last commit touched nothing interesting.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A new push to the same PR cancels the in-flight run instead of stacking runners.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege, stated explicitly rather than inherited from the repository default, which
+# differs between repositories and changes when one is made public. Nothing here writes: the
+# jobs check out, install, lint, type-check, test and build a container. `release.yml` states
+# the same floor for the same reason.
+permissions:
+  contents: read
+
+jobs:
+  detect-services:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.find.outputs.services }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # need the base commit to diff the PR's changed files
+      - id: find
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # Path → package matrix is owned by tools/ci_detect_services.py (single classifier).
+          # Package-local CI-relevant paths (*.py, tests/, pyproject.toml, Dockerfile, uv.lock)
+          # select exactly that tooling package; this workflow file and other CI-relevant paths
+          # outside a package root select the full matrix; docs/card-only PRs emit [] - which
+          # ci-ok treats as success - while the workflow still RAN so required ci-ok always
+          # reports (no wedge on .md-only PRs).
+          #
+          # A push to main always runs the full matrix (--all). The badge this feeds must mean
+          # "main is green", and an empty matrix reports success without having tested anything
+          # - indistinguishable from a real pass. There is also no base to diff against that
+          # means what BASE_SHA means on a PR.
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            echo "Push to main - running the full matrix, whatever changed."
+            services=$(python3 tools/ci_detect_services.py --all)
+          else
+            services=$(
+              git diff --name-only "$BASE_SHA"...HEAD \
+                | python3 tools/ci_detect_services.py
+            )
+          fi
+          if [ -z "$services" ]; then services="[]"; fi
+          if [ "$services" = "[]" ]; then
+            echo "No CI-relevant package paths changed - skipping the service matrix."
+          fi
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "Detected: $services"
+
+  test:
+    needs: detect-services
+    if: needs.detect-services.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        svc: ${{ fromJSON(needs.detect-services.outputs.services) }}
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      # Install linters at the job level so `ruff`/`mypy` exist regardless of whether a
+      # given service lists them in its own [dev] extras. Each service still supplies its
+      # own ruff/mypy CONFIG via pyproject.toml (line-length, ignores, target-version).
+      # Ruff is pinned to a MINOR range, not left open. A new minor turns on new default
+      # rules, and on 2026-07-29 ruff 0.16 did exactly that: 90 pre-existing violations
+      # appeared across every service at once and the whole matrix went red on a PR that had
+      # touched one comment. Patches inside 0.16 are fine; moving to 0.17 is a deliberate
+      # change that comes with fixing whatever it newly finds.
+      - name: Install lint/type tooling
+        run: pip install "ruff>=0.16,<0.17" "mypy>=1.10"
+      # hive-serve/hive-author depend on the in-repo `hivegen` via [tool.uv.sources]. Plain pip
+      # does not read that table and would otherwise pull a SAME-NAMED package from PyPI
+      # (which exists and is not ours), so install any local path source first (editable) to
+      # pin the in-repo package before the service resolves its dependencies.
+      - name: Install local path dependencies (tool.uv.sources)
+        working-directory: ${{ matrix.svc }}
+        run: |
+          python - <<'PY'
+          import subprocess, sys, tomllib
+          data = tomllib.load(open("pyproject.toml", "rb"))
+          for name, spec in data.get("tool", {}).get("uv", {}).get("sources", {}).items():
+              if isinstance(spec, dict) and spec.get("path"):
+                  print(f"installing in-repo source {name} from {spec['path']}")
+                  subprocess.check_call([sys.executable, "-m", "pip", "install", "-e", spec["path"]])
+          PY
+      - name: Install service + dev deps
+        working-directory: ${{ matrix.svc }}
+        run: pip install -e ".[dev]"
+      # `ruff check .` is layout-agnostic - services use either src/ or a named package
+      # dir (hivegen/, hiveserve/, …). Ruff reads the nearest pyproject for config/excludes.
+      - name: Lint (ruff)
+        working-directory: ${{ matrix.svc }}
+        run: ruff check .
+      # Type-checking is OPT-IN: this runs for a service that mentions mypy in its own
+      # pyproject.toml (a [tool.mypy] section and/or a mypy dev dep) and is skipped for one
+      # that does not, so a service added tomorrow is not failed on config it never wrote.
+      # All services under tooling/ declare `[tool.mypy]`, so this step type-checks
+      # every one of them; `grep -qi mypy` below stays the authority on who opts in.
+      # The skip is a `::warning::`, not a bare `echo`: hive-zendesk and hive-dbparse
+      # declared no mypy and went unchecked precisely because a skip line buried in a
+      # green step's log reads like nothing happened.
+      - name: Type check (mypy - opt-in)
+        working-directory: ${{ matrix.svc }}
+        env:
+          SVC: ${{ matrix.svc }}
+        run: |
+          if grep -qi 'mypy' pyproject.toml; then
+            if [ -d src ]; then tgt=src
+            else tgt=$(find . -maxdepth 2 -name __init__.py -printf '%h\n' \
+                       | sed 's#^\./##' | grep -vE '^(tests|deploy)' | sort -u | head -1); fi
+            [ -z "$tgt" ] && tgt=.
+            echo "mypy $tgt"; mypy "$tgt"
+          else
+            echo "::warning::$SVC declares no mypy config - NOT type-checked."
+          fi
+      - name: Install PostgreSQL client tools for the Hive app restore drill
+        if: matrix.svc == 'tooling/hive-app'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-18
+      - name: Tests (pytest)
+        working-directory: ${{ matrix.svc }}
+        env:
+          SVC_NAME: ${{ matrix.svc }}
+          BEARER_TOKEN: "test-token-padded-to-thirty-two-chars"
+        run: |
+          if [ -d tests ]; then pytest -v; else echo "no tests/ - skipping."; fi
+      # Not every service ships a container (most Hive tooling packages are libraries).
+      - name: Verify Dockerfile builds (only if present)
+        working-directory: ${{ matrix.svc }}
+        env:
+          SVC: ${{ matrix.svc }}
+        run: |
+          if [ -f Dockerfile ]; then docker build -t "${SVC##*/}:ci" .; else echo "no Dockerfile - skipping build."; fi
+
+  # Repository-surface checks: docs/README/root-page links, version pins against the engine
+  # version, the released set against tooling/, issue-form distribution lists, Mermaid
+  # fence structure and house style, and per-package metadata. Cheap (plain stdlib + one pytest
+  # install), always-on so docs-only PRs still exercise them, and included in ci-ok below. This
+  # is what keeps the surfaces a first-class repository has to stay honest without a bespoke
+  # docs framework; tools/check-docs.py owns the rules and this job just runs the check plus the
+  # regression tests that lock its failure modes (tools/test_check_docs.py,
+  # test_restyle_diagrams.py, test_ci_detect_services.py), so a checker change that reopens a
+  # fixed bug fails here instead of silently going green.
+  #
+  # The last step is the render pass the static check cannot replace: tools/render-diagrams.py
+  # draws every Mermaid block with mermaid-cli (pinned to the major GitHub renders with) and
+  # fails one that does not parse or comes out wider than the style guide's 1100px, which is
+  # the point at which GitHub scales its labels below legibility. It drives mermaid-cli through
+  # npx, so the job needs Node; puppeteer is pointed at the Chrome the runner already ships
+  # rather than downloading its own.
+  docs-check:
+    runs-on: ubuntu-latest
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+      PUPPETEER_EXECUTABLE_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependency
+        run: pip install pytest
+      - name: Repository-surface checks
+        run: python3 tools/check-docs.py
+      - name: Repository-check regression tests
+        run: python3 -m pytest tools/test_check_docs.py tools/test_restyle_diagrams.py tools/test_ci_detect_services.py -q
+      - name: Render every diagram and enforce the width rule
+        run: python3 tools/render-diagrams.py
+
+  # Single aggregate status for branch protection. Requiring this one context - instead of
+  # every dynamic `test (<svc>)` matrix leg - keeps the required-check list stable as services
+  # are added or removed. `always()` so it still reports when a matrix leg fails; a skipped
+  # matrix (detect-services found no services) is treated as OK, and docs-check always ran.
+  ci-ok:
+    needs: [detect-services, test, docs-check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require detect-services + test matrix + docs checks to have passed
+        run: |
+          echo "detect-services: ${{ needs.detect-services.result }}"
+          echo "test matrix:     ${{ needs.test.result }}"
+          echo "docs-check:      ${{ needs.docs-check.result }}"
+          if [ "${{ needs.detect-services.result }}" != "success" ]; then
+            echo "::error::detect-services did not succeed"; exit 1
+          fi
+          case "${{ needs.test.result }}" in
+            success|skipped) echo "matrix OK" ;;
+            *) echo "::error::test matrix did not succeed"; exit 1 ;;
+          esac
+          if [ "${{ needs.docs-check.result }}" != "success" ]; then
+            echo "::error::repository-surface checks did not succeed"; exit 1
+          fi

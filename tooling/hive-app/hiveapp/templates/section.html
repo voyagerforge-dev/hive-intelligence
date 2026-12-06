@@ -1,0 +1,14 @@
+{% extends 'shell.html' %}
+{% block title %}{{ info[0] }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">{{ 'Project section' if current else 'Workspace section' }}</p>
+  <h1>{{ info[0] }}</h1>
+  <p>{{ info[1] }}</p>
+</div>
+<section class="empty panel" aria-labelledby="empty-title">
+  <span class="empty-icon">{{ icon(section, 25) }}</span>
+  <h2 id="empty-title">{{ info[2] }}</h2>
+  <p>{{ info[3] }}</p>
+</section>
+{% endblock %}
