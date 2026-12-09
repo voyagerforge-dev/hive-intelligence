@@ -1121,7 +1121,8 @@ fails. A non-secret failed check waits in `pending_decisions` for a second fresh
 `pending_decisions` lists the flagged labels of the check in its `excerpt`, and
 `flagged_labels_not_listed` counts the flagged labels that did not fit and so were not shown.
 Claude answers `confirm` and passes `confirmed`, the list of flagged labels that its look at the
-picture confirms; an answer of `confirm` without `confirmed` is refused. The check is accepted only if `confirmed` names every flagged label.
+picture confirms; an answer of `confirm` without `confirmed` is refused. The check is accepted only
+if `confirmed` names every flagged label.
 Otherwise, including when Claude answers `unconfirmed` or could not see every label, the check
 stays open in the person queue as a `failed-check`. A failed check whose labels are withheld as
 credential-like never goes to Claude, because its labels cannot be shown: it goes straight to the
