@@ -62,12 +62,19 @@ def queue_counts(decisions: Sequence[ladder.Decision]) -> dict[str, object]:
             "kinds": {kind: waiting[kind] for kind in ladder.PERSON_KINDS}}
 
 
+def rule_counts(decisions: Sequence[ladder.Decision]) -> dict[str, object]:
+    settled = Counter(d.rule for d in decisions if d.status == ladder.DECIDED and d.rule)
+    return {"count": sum(settled.values()),
+            "rules": {rule: settled[rule] for rule in ladder.STANDING_RULES}}
+
+
 def ladder_counts(job: Job) -> dict[str, object]:
     return {
         "decisions": len(job.decisions),
         "waiting_for_jev": sum(1 for d in job.decisions if d.status == ladder.OPEN),
         "waiting_for_claude": sum(1 for d in job.decisions if d.status == ladder.WAITING_CLAUDE),
         "person_queue": queue_counts(job.decisions),
+        "settled_by_rule": rule_counts(job.decisions),
     }
 
 

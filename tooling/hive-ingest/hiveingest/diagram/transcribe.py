@@ -14,11 +14,9 @@ from hiveingest import records as records_store
 from hiveingest.diagram.labels import unfound
 from hiveingest.diagram.publish import current, publish
 from hiveingest.diagram.resolve import (
-    ACCEPT,
     CONTENT_CHOICE,
     DECORATION_CHOICE,
     PICTURE_OPTIONS,
-    REJECT,
     SECRET_WHY,
     WAIT_TRANSCRIPTION,
     Picture,
@@ -30,12 +28,17 @@ from hiveingest.excerpt import bounded
 from hiveingest.extraction import RUNNING
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
+    ACCEPT,
     CHECK,
+    CHECK_SECOND_LOOK_OPTIONS,
+    CLAUDE,
     CODE,
     DECIDED,
     FAILED_CHECK,
     PERSON,
     PICTURE,
+    REJECT,
+    RULE_WITHHELD_PICTURE,
     WAITING_CLAUDE,
     Decision,
     last_number,
@@ -202,15 +205,17 @@ def _file_texts(job: Job, picture: Picture) -> list[str]:
 
 
 class _Taking:
-    def __init__(self, store: JobStore, job_id: str):
+    def __init__(self, store: JobStore, job_id: str, disagreement_rules: bool = True):
         self.store, self.job_id = store, job_id
+        self.disagreement_rules = disagreement_rules
         job = store.load(job_id)
         self.number = last_number(job.decisions)
 
     def decision(self, kind: str, picture: Picture, options: dict[str, str], ref: str,
-                 about: str) -> Decision:
+                 about: str, disagreement_options: Sequence[str] | None = None) -> Decision:
         self.number += 1
-        made = Decision.new(f"d-{self.number:04d}", kind, picture.paths, options)
+        made = Decision.new(f"d-{self.number:04d}", kind, picture.paths, options,
+                            disagreement_options)
         made.ref, made.about = ref, about
         made.view = str(self.store.directory / self.job_id / str(picture.view))
         return made
@@ -221,30 +226,45 @@ class _Taking:
         if decision is None:
             decision = self.decision(PICTURE, picture, PICTURE_OPTIONS, picture.sha256,
                                      f"is the picture {picture.id} decoration or content")
-            decision.claude_answers(choice, reason)
+            decision.claude_answers(choice, reason, disagreement_rules=self.disagreement_rules)
         elif decision.status == WAITING_CLAUDE:
-            decision.claude_answers(choice, reason)
+            decision.claude_answers(choice, reason, disagreement_rules=self.disagreement_rules)
         elif decision.status == DECIDED and decision.choice != choice:
-            decision.claude_disputes(choice, reason)
+            if decision.actor == CODE and decision.rule == RULE_WITHHELD_PICTURE:
+                decision.rule = ""
+                decision.step(CLAUDE, "decided", answer=choice, why=reason)
+                decision.decide(CLAUDE, choice, reason)
+            else:
+                decision.claude_disputes(choice, reason,
+                                         disagreement_rules=self.disagreement_rules)
         else:
             return
         self.store.save_decision(self.job_id, decision)
 
     def check(self, picture: Picture, number: int, missing: Sequence[str], secret: bool) -> None:
-        decision = self.decision(CHECK, picture, {}, f"{picture.sha256}:{number}",
-                                 f"the transcription of the picture {picture.id}")
         listed = ", ".join(repr(label) for label in missing[:10])
         more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
         if secret:
             listed, more = f"{len(missing)} labels, withheld: they may hold credentials", ""
         why = f"labels that Claude read are nowhere in the files nor in OCR: {listed}{more}"
-        decision.step(CODE, "escalated", why=why, check="labels found in the files")
-        decision.to_person(FAILED_CHECK, [ACCEPT, REJECT], why)
+        if self.disagreement_rules and not secret:
+            decision = self.decision(
+                CHECK, picture, CHECK_SECOND_LOOK_OPTIONS, f"{picture.sha256}:{number}",
+                f"the transcription of the picture {picture.id}", [ACCEPT, REJECT])
+            decision.step(CODE, "escalated", why=why, check="labels found in the files",
+                          state={"flagged_labels": list(missing)})
+            decision.to_claude(why)
+        else:
+            decision = self.decision(CHECK, picture, {}, f"{picture.sha256}:{number}",
+                                     f"the transcription of the picture {picture.id}")
+            decision.step(CODE, "escalated", why=why, check="labels found in the files")
+            decision.to_person(FAILED_CHECK, [ACCEPT, REJECT], why)
         self.store.save_decision(self.job_id, decision)
 
 
 def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
-                        items: Sequence[Mapping[str, Any]]) -> dict[str, object]:
+                        items: Sequence[Mapping[str, Any]],
+                        disagreement_rules: bool = True) -> dict[str, object]:
     """Take what the session read in pictures. All items are checked first: one bad item
     applies none."""
     if not items:
@@ -262,7 +282,7 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
             reader.require()
         # All pictures are read by OCR before anything is recorded.
         ocr = {p.id: _ocr(job, p, reader) for p, _ in content}
-        taking = _Taking(store, job_id)
+        taking = _Taking(store, job_id, disagreement_rules=disagreement_rules)
         numbers = len(state.transcriptions()) + len(state.unmasked())
         for picture, given in checked:
             # What Claude and OCR read loses its secrets before anything keeps or compares it.

@@ -31,7 +31,10 @@ from hiveingest.ladder import (
     EDGE,
     JEV,
     PICTURE,
+    RULE_WITHHELD_EDGE,
+    RULE_WITHHELD_PICTURE,
     TEXT,
+    WRONG,
     Decision,
     LadderStopped,
     Thresholds,
@@ -52,8 +55,9 @@ _TOGETHER = 20
 
 class _Run:
     def __init__(self, store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-                 floors: Thresholds):
+                 floors: Thresholds, disagreement_rules: bool = True):
         self.store, self.job_id, self.floors = store, job_id, floors
+        self.disagreement_rules = disagreement_rules
         self._jev = jev
         self.number = last_number(store.load(job_id).decisions)
         self.asked = self.transient = 0
@@ -70,7 +74,7 @@ class _Run:
             abstain: tuple[str, str], alone: tuple[str, ...]) -> None:
         try:
             ask_jev_together(self._jev(), bounded(state, STATE_BYTES), questions, self.floors,
-                             abstain, alone)
+                             abstain, alone, disagreement_rules=self.disagreement_rules)
         except SystemOnePermanent as error:
             raise LadderStopped(
                 f"Jev refused a question about {shown(questions[0][0].subjects[0])}: {error}. "
@@ -78,8 +82,9 @@ class _Run:
                 "are saved. Correct the Hive Jev key or the request, then run decide again."
             ) from None
         for decision, _ in questions:
-            self.asked += decision.steps[-1]["actor"] == JEV
-            self.transient += bool(decision.steps[-1].get("transient"))
+            self.asked += any(s["actor"] == JEV for s in decision.steps)
+            self.transient += any(s["actor"] == JEV and bool(s.get("transient"))
+                                  for s in decision.steps)
             self.store.save_decision(self.job_id, decision)
 
     def picture(self, picture: Picture) -> None:
@@ -90,7 +95,10 @@ class _Run:
         assert evidence is not None, "a picture that no text speaks of does not wait for decide"
         if picture.secret:
             decision.step(CODE, "escalated", why=SECRET_WHY)
-            decision.to_claude(SECRET_WHY)
+            if self.disagreement_rules:
+                decision.settle_by_rule(RULE_WITHHELD_PICTURE, CONTENT_CHOICE, "not verified")
+            else:
+                decision.to_claude(SECRET_WHY)
             self.store.save_decision(self.job_id, decision)
             return
         decision.step(CODE, "escalated", why="no code rule settles it")
@@ -108,7 +116,10 @@ class _Run:
             if question.secret:
                 decision.step(CODE, "escalated", why=SECRET_WHY)
                 if question.claim is None:
-                    decision.to_claude(SECRET_WHY)
+                    if self.disagreement_rules and question.kind == EDGE:
+                        decision.settle_by_rule(RULE_WITHHELD_EDGE, WRONG, "not verified")
+                    else:
+                        decision.to_claude(SECRET_WHY)
                 else:
                     decision.decide(CLAUDE, HOLDS, question.claim)
                 self.store.save_decision(self.job_id, decision)
@@ -120,7 +131,7 @@ class _Run:
 
 
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-          floors: Thresholds) -> dict[str, int]:
+          floors: Thresholds, disagreement_rules: bool = True) -> dict[str, int]:
     """Ask every open diagram question of a job. The caller holds the lock of the job.
 
     Each decision is saved as it is made, so a run that stops resumes where it was.
@@ -128,7 +139,7 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     resolved = publish(store, job_id)
     if resolved is None:
         return {"jev_asked": 0, "jev_transient_errors": 0}
-    run = _Run(store, job_id, jev, floors)
+    run = _Run(store, job_id, jev, floors, disagreement_rules=disagreement_rules)
     try:
         for picture in resolved.pictures.values():
             if (picture.state == WAIT_DECIDE and picture.decision is None

@@ -18,6 +18,7 @@ from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     BLOAT,
     CARD_OVERRIDE,
+    CHECK,
     CODE,
     EXCLUDE,
     FAILED_CHECK,
@@ -117,12 +118,23 @@ def _check(decision: Decision, choice: object, reason: object,
     return str(choice), message(" ".join(reason.split()))[:1000]
 
 
+def _check_confirmed(decision: Decision, value: object) -> list[str] | None:
+    if value is None:
+        return None
+    if decision.kind != CHECK:
+        raise LadderError(f"decision {decision.id}: 'confirmed' applies only to a picture check")
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise LadderError(f"decision {decision.id}: 'confirmed' must be a list of labels")
+    return [message(" ".join(item.split())) for item in value]
+
+
 def answer(store: JobStore, job_id: str,
-           answers: Sequence[Mapping[str, object]]) -> dict[str, object]:
+           answers: Sequence[Mapping[str, object]],
+           disagreement_rules: bool = True) -> dict[str, object]:
     """Take Claude's answers. All of them are checked first: one bad answer applies none."""
     with store.locked(job_id):
         job = store.load(job_id)
-        checked: dict[str, tuple[Decision, str, str]] = {}
+        checked: dict[str, tuple[Decision, str, str, list[str] | None]] = {}
         for given in answers:
             decision = _find(job, given.get("id"), WAITING_CLAUDE, "Claude")
             if decision.kind == PICTURE:
@@ -133,21 +145,27 @@ def answer(store: JobStore, job_id: str,
                 raise LadderError(f"decision {decision.id} is answered twice")
             choice, reason = _check(
                 decision, given.get("choice"), given.get("reason"), list(decision.options))
-            checked[decision.id] = (decision, choice, reason)
-        for decision, choice, reason in checked.values():
-            decision.claude_answers(choice, reason)
+            confirmed = _check_confirmed(decision, given.get("confirmed"))
+            checked[decision.id] = (decision, choice, reason, confirmed)
+        for decision, choice, reason, confirmed in checked.values():
+            if decision.kind == CHECK:
+                decision.claude_checks(
+                    choice, reason, confirmed, disagreement_rules=disagreement_rules)
+            else:
+                decision.claude_answers(choice, reason, disagreement_rules=disagreement_rules)
             if decision.kind == PLACEMENT:
                 placement.check_duplicate(decision)
             store.save_decision(job_id, decision)
         placement.publish(store, job_id)
-        publish(store, job_id)
-        if any(d.kind == BLOAT for d, _, _ in checked.values()):
+        diagrams = publish(store, job_id)
+        if any(d.kind == BLOAT for d, _, _, _ in checked.values()):
             clean(store.load(job_id))
         store.publish(job_id)
         counts = ladder_counts(store.load(job_id))
-    to_person = sum(1 for d, _, _ in checked.values() if d.status == WAITING_PERSON)
+    to_person = sum(1 for d, _, _, _ in checked.values() if d.status == WAITING_PERSON)
     return {"job": job_id, "answered": len(checked), "decided": len(checked) - to_person,
-            "sent_to_person": to_person, **counts}
+            "sent_to_person": to_person, **counts,
+            **({"next": "decide"} if diagrams and diagrams.questions else {})}
 
 
 def person_queue(store: JobStore, job_id: str) -> dict[str, object]:

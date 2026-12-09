@@ -310,7 +310,10 @@ empty value. `scan` refuses an empty folder path.
 a file: the optional local Docling converts. A value that is not an `http` or `https` URL is
 refused. `--docling-api-key-file` names a file that holds the API key of that server. A file that
 cannot be read, or that is empty, is refused. See [Docling](hive-ingest.md#docling). hive-ingest
-does not read hive-prep's `DOCLING_BASE`.
+does not read hive-prep's `DOCLING_BASE`. `--no-disagreement-rules` turns off the
+[standing disagreement rules](hive-ingest.md#standing-disagreement-rules) (on by default) and sends
+every disagreement, failed picture check and withheld diagram question to the person queue or
+Claude as before.
 
 ## Settings that have no default on purpose
 

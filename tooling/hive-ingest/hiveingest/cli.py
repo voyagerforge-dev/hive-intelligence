@@ -64,6 +64,10 @@ def _parser() -> argparse.ArgumentParser:
                              "Docling converts")
     parser.add_argument("--docling-api-key-file",
                         help="file that holds the API key of docling-serve")
+    parser.add_argument("--no-disagreement-rules", action="store_true",
+                        help="turn off the standing disagreement rules and send every "
+                             "disagreement, failed picture check and withheld diagram question "
+                             "to the person queue or Claude as before")
     commands = parser.add_subparsers(dest="command", required=True)
     scan = commands.add_parser("scan", help="inventory every file of a folder into a new job")
     scan.add_argument("folder")
@@ -115,6 +119,10 @@ def _parser() -> argparse.ArgumentParser:
         given.add_argument("decision")
         given.add_argument("choice")
         given.add_argument("--reason", required=True)
+        if name == "answer":
+            given.add_argument(
+                "--confirmed", action="append", default=None,
+                help="flagged label confirmed by a second look at a picture check (repeatable)")
     back = commands.add_parser(
         "restore", help="a person restores a left-out element of a record with a correction")
     back.add_argument("job")
@@ -173,6 +181,7 @@ def _listed(file: str, what: str, refusal: type[ValueError]) -> list[dict]:
 
 
 def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
+    rules = not args.no_disagreement_rules
     if args.command == "scan":
         return scan_folder(args.folder, store, args.routing)
     if args.command == "extract":
@@ -192,21 +201,23 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "transcribe":
         reader = _reader(args.docling_url, args.docling_api_key_file)
         given = _listed(args.file, "transcriptions", TranscriptionError)
-        return transcribe_pictures(store, args.job, reader, given)
+        return transcribe_pictures(store, args.job, reader, given, disagreement_rules=rules)
     if args.command == "coverage":
         return coverage(store, args.job)
     if args.command == "apispec":
         return run_apispec(store, args.job, args.out, args.product, args.id_prefix, args.plugin)
     if args.command == "decide":
-        return decide(store, args.job, connect)
+        return decide(store, args.job, connect, disagreement_rules=rules)
     if args.command == "pending":
         return queues.pending(store, args.job, args.limit)
     if args.command == "queue":
         return queues.person_queue(store, args.job)
     if args.command == "answer":
-        return queues.answer(
-            store, args.job,
-            [{"id": args.decision, "choice": args.choice, "reason": args.reason}])
+        payload: dict[str, object] = {
+            "id": args.decision, "choice": args.choice, "reason": args.reason}
+        if args.confirmed is not None:
+            payload["confirmed"] = args.confirmed
+        return queues.answer(store, args.job, [payload], disagreement_rules=rules)
     if args.command == "gaps":
         return find_gaps(args.corpus, args.scope, args.eval_reports)
     if args.command == "place":
@@ -228,7 +239,8 @@ def main(argv: list[str] | None = None) -> int:
             from hiveingest.server import build_server
 
             reader = _reader(args.docling_url, args.docling_api_key_file)
-            build_server(store, reader).run("stdio")
+            build_server(
+                store, reader, disagreement_rules=not args.no_disagreement_rules).run("stdio")
             return 0
         summary = _run(args, store)
     except (*REFUSALS, OSError) as refusal:

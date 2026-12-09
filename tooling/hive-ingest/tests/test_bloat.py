@@ -469,7 +469,8 @@ def test_a_disagreement_waits_for_a_person_and_their_answer_applies(store, tmp_p
     job = single(store, tmp_path, SIGN_OFF)
     judged(store, job, Nouls(lambda _: 0.25))
     (waiting,) = queues.pending(store, job)["decisions"]
-    queues.answer(store, job, [{"id": waiting["id"], "choice": "keep", "reason": "it matters"}])
+    queues.answer(store, job, [{"id": waiting["id"], "choice": "keep", "reason": "it matters"}],
+                  disagreement_rules=False)
     assert SIGN_OFF in text_of(store, job) and removed(store, job) == []
     (item,) = queues.person_queue(store, job)["items"]
     assert (item["kind"], item["options"]) == ("disagreement", ["keep", "remove"])

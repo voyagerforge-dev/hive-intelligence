@@ -63,8 +63,38 @@ HEADER_ROW, TITLE_ROW = "header-row", "title-row"
 NEW_CONCEPT, DUPLICATE = "new concept", "duplicate, skip"
 # The choices on a passage of the grey zone.
 KEEP, REMOVE = "keep", "remove"
+# The choices on diagram pictures, edges, texts and label checks.
+DECORATION_CHOICE, CONTENT_CHOICE = "decoration", "content"
+HOLDS, WRONG = "holds", "wrong"
+ACCEPT, REJECT = "accept", "reject"
+CHECK_CONFIRM, CHECK_UNCONFIRMED = "confirm", "unconfirmed"
+CHECK_SECOND_LOOK_OPTIONS = {
+    CHECK_CONFIRM: "A second fresh look at the picture confirms every flagged label.",
+    CHECK_UNCONFIRMED: "At least one flagged label is not confirmed; leave open for a person.",
+}
 # Choices that are not a handler name.
 NONE, EXCLUDE, NEEDS_HANDLER, RESCAN = "none", "exclude", "needs-handler", "rescan"
+
+# Standing rules that settle recurring disagreements, withheld diagram questions and confirmed
+# second looks without sending them to a person.
+RULE_BLOAT_JEV_REMOVE = "bloat-jev-remove-claude-keep"
+RULE_BLOAT_JEV_KEEP = "bloat-jev-keep-claude-remove"
+RULE_EDGE_DOUBTED = "edge-jev-wrong-claude-holds"
+RULE_WITHHELD_EDGE = "withheld-edge"
+RULE_PICTURE_CHECK_SECOND_LOOK = "picture-check-second-look"
+RULE_PICTURE_CLAUDE_WINS = "picture-decoration-content"
+RULE_TEXT_JEV_DOUBT = "text-jev-doubt"
+RULE_WITHHELD_PICTURE = "withheld-picture"
+STANDING_RULES = (
+    RULE_BLOAT_JEV_REMOVE,
+    RULE_BLOAT_JEV_KEEP,
+    RULE_EDGE_DOUBTED,
+    RULE_WITHHELD_EDGE,
+    RULE_PICTURE_CHECK_SECOND_LOOK,
+    RULE_PICTURE_CLAUDE_WINS,
+    RULE_TEXT_JEV_DOUBT,
+    RULE_WITHHELD_PICTURE,
+)
 
 # The one model these floors are set for. Another model needs its own calibration run.
 MODEL = VALIDATED_MODEL_ID
@@ -141,6 +171,8 @@ class Decision:
     ref: str = ""
     # A placement: the element, what code found in the corpus, and the change that Claude wrote.
     placement: dict[str, Any] = field(default_factory=dict)
+    # The standing rule that settled the decision automatically, if any.
+    rule: str = ""
 
     @classmethod
     def new(cls, number: str, kind: str, subjects: Sequence[str], options: dict[str, str],
@@ -160,6 +192,47 @@ class Decision:
         if self.kind == HANDLER and choice == NONE:
             self.to_person(UNHANDLED_FILE, [EXCLUDE, NEEDS_HANDLER],
                            f"{actor} says that no candidate handler takes it: {why}")
+
+    def settle_by_rule(self, rule: str, choice: str, why: str) -> None:
+        if rule not in STANDING_RULES:
+            raise LadderBug(f"decision {self.id}: unknown standing rule {rule!r}")
+        self.rule = rule
+        self.step(CODE, "settled", rule=rule, answer=choice, why=why)
+        self.decide(CODE, choice, why)
+
+    def _settle_disagreement(self, jev_choice: str, jev_why: str,
+                             claude_choice: str, claude_why: str) -> bool:
+        """Apply a standing disagreement rule if one matches. Returns whether it settled."""
+        if self.kind == BLOAT and jev_choice == REMOVE and claude_choice == KEEP:
+            self.settle_by_rule(
+                RULE_BLOAT_JEV_REMOVE, KEEP,
+                f"{claude_why} (standing rule: bloat disagreement settles keep)")
+            return True
+        if self.kind == BLOAT and jev_choice == KEEP and claude_choice == REMOVE:
+            self.settle_by_rule(
+                RULE_BLOAT_JEV_KEEP, KEEP,
+                f"Jev leaned keep ({jev_why}); standing rule settles keep despite Claude remove "
+                f"({claude_why})")
+            return True
+        if self.kind == EDGE and jev_choice == WRONG and claude_choice == HOLDS:
+            self.settle_by_rule(
+                RULE_EDGE_DOUBTED, HOLDS,
+                f"{claude_why}; doubted by Jev ({jev_why})")
+            return True
+        if self.kind == TEXT and jev_choice == WRONG and claude_choice == HOLDS:
+            self.settle_by_rule(
+                RULE_TEXT_JEV_DOUBT, HOLDS,
+                f"{claude_why}; doubted by Jev ({jev_why})")
+            return True
+        if (self.kind == PICTURE
+                and jev_choice in (DECORATION_CHOICE, CONTENT_CHOICE)
+                and claude_choice in (DECORATION_CHOICE, CONTENT_CHOICE)
+                and jev_choice != claude_choice):
+            self.settle_by_rule(
+                RULE_PICTURE_CLAUDE_WINS, claude_choice,
+                f"{claude_why} (standing rule: Claude's picture judgment stands over Jev)")
+            return True
+        return False
 
     def to_claude(self, why: str) -> None:
         self.status, self.escalation = WAITING_CLAUDE, why
@@ -227,15 +300,21 @@ class Decision:
     def claim(self) -> dict[str, Any] | None:
         return next((s for s in reversed(self.steps) if s["outcome"] == "claimed"), None)
 
-    def claude_disputes(self, choice: str, reason: str) -> None:
+    def claude_disputes(self, choice: str, reason: str, *,
+                        disagreement_rules: bool = True) -> None:
         """Claude, looking for itself, contradicts what was decided."""
+        prior_actor, prior_choice, prior_why = self.actor, self.choice, self.why
         self.step(CLAUDE, "disagreed", answer=choice, why=reason)
+        if (disagreement_rules and prior_actor == JEV and prior_choice is not None
+                and self._settle_disagreement(prior_choice, prior_why, choice, reason)):
+            return
         self.to_person(DISAGREEMENT, self.disagreement_options,
-                       f"Claude disagrees with {self.actor}")
+                       f"Claude disagrees with {prior_actor}")
         self.actor = self.choice = None
 
     def jev_read(self, parsed: tuple[str, dict[str, float], float] | None, asked: dict[str, Any],
-                 floors: Thresholds, abstain: str, alone: Collection[str]) -> None:
+                 floors: Thresholds, abstain: str, alone: Collection[str], *,
+                 disagreement_rules: bool = True) -> None:
         """Take Jev's answer to a question in which `abstain` means that it cannot tell. Jev
         decides alone only a choice in `alone`. Against a claim of Claude, a side of Jev for
         another choice is a disagreement."""
@@ -261,6 +340,10 @@ class Decision:
             return
         if side and choice != claim["answer"]:
             self.step(JEV, "leaned", why=why, **asked)
+            if (disagreement_rules
+                    and self._settle_disagreement(
+                        choice, why, str(claim["answer"]), str(claim["why"]))):
+                return
             self.to_person(DISAGREEMENT, self.disagreement_options, "Jev and Claude disagree")
         elif sure:
             self.step(JEV, "decided", why=why, **asked)
@@ -275,14 +358,55 @@ class Decision:
         else:
             self.decide(CLAUDE, str(claim["answer"]), str(claim["why"]))
 
-    def claude_answers(self, choice: str, reason: str) -> None:
+    def claude_answers(self, choice: str, reason: str, *,
+                       disagreement_rules: bool = True) -> None:
         side = self.jev_side()
         if side is not None and side["answer"] != choice:
             self.step(CLAUDE, "disagreed", answer=choice, why=reason)
+            if (disagreement_rules
+                    and self._settle_disagreement(
+                        str(side["answer"]), str(side.get("why", "")), choice, reason)):
+                return
             self.to_person(DISAGREEMENT, self.disagreement_options, "Jev and Claude disagree")
             return
         self.step(CLAUDE, "decided", answer=choice, why=reason)
         self.decide(CLAUDE, choice, reason)
+
+    def claude_checks(self, choice: str, reason: str,
+                      confirmed: Sequence[str] | None = None, *,
+                      disagreement_rules: bool = True) -> None:
+        """Take Claude's second fresh look at a failed picture label check.
+
+        Accepted only when standing rules are enabled, Claude chooses `confirm`, and every
+        flagged label is confirmed. Otherwise the check stays open in the person queue.
+        """
+        flagged = [str(label) for label in (self.excerpt or {}).get("flagged_labels", [])]
+        if confirmed is not None:
+            seen = {" ".join(label.split()) for label in confirmed}
+            matched = [label for label in flagged if " ".join(label.split()) in seen]
+            missing = [label for label in flagged if " ".join(label.split()) not in seen]
+        elif choice == CHECK_CONFIRM:
+            matched, missing = list(flagged), []
+        else:
+            matched, missing = [], list(flagged)
+        if disagreement_rules and choice == CHECK_CONFIRM and flagged and not missing:
+            self.step(CLAUDE, "confirmed", answer=CHECK_CONFIRM, confirmed=matched, why=reason)
+            self.settle_by_rule(
+                RULE_PICTURE_CHECK_SECOND_LOOK, ACCEPT,
+                f"{reason} (second look confirmed all {len(flagged)} flagged label(s))")
+            return
+        detail: dict[str, Any] = {"answer": CHECK_UNCONFIRMED, "why": reason}
+        if confirmed is not None:
+            detail.update(confirmed=matched, unconfirmed=missing)
+        self.step(CLAUDE, "checked", **detail)
+        if confirmed is not None:
+            note = (f"{self.escalation}; second look confirmed {len(matched)} of "
+                    f"{len(flagged)} flagged labels")
+        elif not disagreement_rules:
+            note = self.escalation
+        else:
+            note = f"{self.escalation}; second look did not confirm every flagged label"
+        self.to_person(FAILED_CHECK, [ACCEPT, REJECT], note)
 
     def person_answers(self, choice: str, reason: str) -> None:
         self.step(PERSON, "decided", answer=choice, why=reason)
@@ -291,7 +415,8 @@ class Decision:
 
 def ask_jev_together(client: SystemOne, state: dict[str, Any],
                      questions: Sequence[tuple[Decision, str]], floors: Thresholds,
-                     abstain: tuple[str, str], alone: Collection[str]) -> None:
+                     abstain: tuple[str, str], alone: Collection[str], *,
+                     disagreement_rules: bool = True) -> None:
     """One request with a Choice for each decision, over one shared state. `abstain` is the
     (name, description) of the option that means Jev cannot tell; the options of a decision are
     what Claude and a person choose from. A permanent error propagates."""
@@ -313,7 +438,8 @@ def ask_jev_together(client: SystemOne, state: dict[str, Any],
                   if response else None)
         detail = {"model": (response.model if response else None) or MODEL,
                   "question": asked[decision.id], "state": state}
-        decision.jev_read(parsed, detail, floors, abstain[0], alone)
+        decision.jev_read(parsed, detail, floors, abstain[0], alone,
+                          disagreement_rules=disagreement_rules)
 
 
 def ask_jev_nouls(client: SystemOne, state: dict[str, Any],
@@ -416,5 +542,7 @@ def verify(decisions: Sequence[Decision]) -> None:
                 f"{', '.join(PERSON_KINDS)}.")
         if decision.status == DECIDED and decision.actor not in ACTORS:
             problems.append(f"{decision.id}: decided by no known actor ({decision.actor!r})")
+        if decision.rule and decision.rule not in STANDING_RULES:
+            problems.append(f"{decision.id}: settled by unknown standing rule ({decision.rule!r})")
     if problems:
         raise LadderBug("the ladder does not add up:\n  " + "\n  ".join(problems[:20]))

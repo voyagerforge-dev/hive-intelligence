@@ -28,23 +28,27 @@ from hiveingest.jobs import Job
 from hiveingest.ladder import (
     CLAUDE,
     CODE,
+    CONTENT_CHOICE,
     DECIDED,
+    DECORATION_CHOICE,
     EDGE,
+    HOLDS,
+    REJECT,
+    RULE_EDGE_DOUBTED,
     TEXT,
     WAITING_CLAUDE,
     WAITING_PERSON,
+    WRONG,
     Decision,
 )
 from hiveingest.ledger import GAP, LEFT_OUT, MASKED, RECORDED
 from hiveingest.names import shown
 
-DECORATION_CHOICE, CONTENT_CHOICE = "decoration", "content"
 PICTURE_OPTIONS = {
     DECORATION_CHOICE: "A logo, an icon, a banner, a photograph or another ornament: it holds "
                        "nothing that the document says.",
     CONTENT_CHOICE: "A diagram, a screenshot, a table or another picture that holds information.",
 }
-HOLDS, WRONG = "holds", "wrong"
 EDGE_OPTIONS = {
     HOLDS: "The edge is right: its two ends, its direction and its label fit the drawing.",
     WRONG: "The edge is wrong: it joins other ends, points another way, or does not exist.",
@@ -53,22 +57,26 @@ TEXT_OPTIONS = {
     HOLDS: "The text is right: the picture shows it as it was read.",
     WRONG: "The text is wrong: it is misread, or the picture does not show it.",
 }
-ACCEPT, REJECT = "accept", "reject"
 
 # What became of a picture.
 DECORATION, TRANSCRIPT, LABELS = "decoration", "transcribed", "labels only"
 PREVIEW, UNREAD = "read from its drawing", "not read"
 WAIT_DECIDE = "waiting for decide"
 WAIT_TRANSCRIPTION = "waiting for transcription"
+WAIT_SECOND_LOOK = "waiting for second look"
 WAIT_PERSON = "waiting for a person"
 PICTURE_STATES = (DECORATION, TRANSCRIPT, LABELS, PREVIEW, UNREAD, WAIT_DECIDE,
-                  WAIT_TRANSCRIPTION, WAIT_PERSON)
+                  WAIT_TRANSCRIPTION, WAIT_SECOND_LOOK, WAIT_PERSON)
 _WAITING = {
     WAIT_DECIDE: "waits for decide: whether it is content is not judged yet",
     WAIT_TRANSCRIPTION: "waits for transcription",
+    WAIT_SECOND_LOOK: "waits for a second look",
     WAIT_PERSON: "waits for a person",
 }
 _PENDING_CHECK = "pending: a label check of its transcription failed and waits for a person"
+_PENDING_SECOND_LOOK = (
+    "pending: a label check of its transcription failed and waits for a second look"
+)
 _PENDING_PICTURE = "pending: its transcription waits for a person to settle what the picture is"
 _PENDING_DISPUTE = "pending: Jev and Claude disagree on its transcription, which waits for a person"
 _PENDING_JEV = "pending: Jev has not checked its transcription yet: run decide"
@@ -278,6 +286,8 @@ def _verdict(picture: Picture, decisions: Mapping[str, Decision],
         picture.transcription, picture.check = latest, check
         if check is not None and check.status == WAITING_PERSON:
             picture.state = WAIT_PERSON
+        elif check is not None and check.status == WAITING_CLAUDE:
+            picture.state = WAIT_SECOND_LOOK
         else:
             picture.state, picture.actor, picture.reason = TRANSCRIPT, CLAUDE, latest["reason"]
             return
@@ -297,8 +307,14 @@ def _review(derivation: str, decision: Decision | None) -> dict[str, Any]:
         return {"state": REVIEW_CLAUDE}
     if decision.status == WAITING_PERSON:
         return {"state": REVIEW_PERSON}
-    return {"state": CONFIRMED if decision.choice == HOLDS else REJECTED,
-            "actor": decision.actor, "why": decision.why}
+    result: dict[str, Any] = {
+        "state": CONFIRMED if decision.choice == HOLDS else REJECTED,
+        "actor": decision.actor, "why": decision.why}
+    if decision.rule:
+        result["rule"] = decision.rule
+    if decision.rule == RULE_EDGE_DOUBTED:
+        result["doubted_by_jev"] = True
+    return result
 
 
 def _spoken(source: str, target: str, arrow: str, label: str) -> str:
@@ -383,6 +399,8 @@ def _drawing(drawing: Mapping[str, Any], decisions: Mapping[str, Decision],
                 why = rejected[shape["key"]]
                 element.update(state=LEFT_OUT, actor=why["actor"],
                                reason=f"the edge is rejected: {why['why']}")
+                if "rule" in why:
+                    element["rule"] = why["rule"]
             _unique(elements, element)
     if metafile:
         read = ("labels only: code does not read the lines of a metafile, so no edge is known"
@@ -471,7 +489,7 @@ def _transcribed_record(picture: Picture, namespace: str, decisions: Mapping[str
     names = {n["id"]: n["label"] for n in transcription["nodes"]}
     ids = {key: f"n{number}" for number, key in enumerate(names, 1)}
     reused = (picture.reused or {}).get("reviews", {})
-    labels_wait = picture.state == WAIT_PERSON
+    labels_wait = picture.state in (WAIT_PERSON, WAIT_SECOND_LOOK)
     evidence = {**(picture.evidence() or {"picture": {"format": picture.format}}),
                 **({"read_by_ocr": list(ocr)} if ocr else {})}
     reviews: list[dict[str, Any]] = []
@@ -509,7 +527,12 @@ def _transcribed_record(picture: Picture, namespace: str, decisions: Mapping[str
             for number, cells in enumerate(transcription["rows"], 1)]
     states = {review["state"] for review in reviews}
     if labels_wait:
-        picture.reason = _PENDING_CHECK if picture.check else _PENDING_PICTURE
+        if picture.check is not None:
+            picture.reason = (_PENDING_SECOND_LOOK
+                              if picture.check.status == WAITING_CLAUDE
+                              else _PENDING_CHECK)
+        else:
+            picture.reason = _PENDING_PICTURE
     elif REVIEW_PERSON in states:
         picture.state, picture.reason = WAIT_PERSON, _PENDING_DISPUTE
     elif not states <= set(SETTLED):
@@ -517,7 +540,8 @@ def _transcribed_record(picture: Picture, namespace: str, decisions: Mapping[str
     if picture.reused:
         review = picture.reused["review"]
     elif picture.check is not None:
-        review = {"state": CONFIRMED, "actor": picture.check.actor, "why": picture.check.why}
+        review = {"state": CONFIRMED, "actor": picture.check.actor, "why": picture.check.why,
+                  **({"rule": picture.check.rule} if picture.check.rule else {})}
     else:
         review = {"state": CONFIRMED, "actor": CODE, "why": "every label is found in the files"}
     record = {
@@ -572,9 +596,12 @@ def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
         state_of = {DECORATION: LEFT_OUT, TRANSCRIPT: RECORDED, LABELS: RECORDED,
                     PREVIEW: RECORDED}.get(picture.state, GAP)
         reason = {LEFT_OUT: f"decoration: {picture.reason}", GAP: picture.reason}.get(state_of)
+        rule = ((picture.check.rule if picture.check and picture.check.rule else None)
+                or (picture.decision.rule if picture.decision and picture.decision.rule else None))
         _unique(ledger, {
             "id": picture.id, "kind": "picture", "state": state_of, "reason": reason,
             "actor": picture.actor if state_of == LEFT_OUT else None,
+            **({"rule": rule} if rule else {}),
             "sha256": picture.sha256, "path": picture.paths[0], "places": len(picture.places),
             "record": picture.record})
     return Resolved(pictures, records, ledger, questions, drawings)
@@ -588,7 +615,7 @@ def picture_counts(resolved: Resolved) -> dict[str, object]:
         "places": sum(len(p.places) for p in pictures),
         "outcomes": dict(sorted(outcomes.items())),
         "waiting": {"decide": outcomes[WAIT_DECIDE], "transcription": outcomes[WAIT_TRANSCRIPTION],
-                    "person": outcomes[WAIT_PERSON]},
+                    "second_look": outcomes[WAIT_SECOND_LOOK], "person": outcomes[WAIT_PERSON]},
     }
 
 

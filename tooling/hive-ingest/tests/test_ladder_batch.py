@@ -26,9 +26,10 @@ def edge(number: int = 1) -> Decision:
     return Decision.new(f"d-{number:04d}", EDGE, [f"r#e{number}"], dict(OPTIONS))
 
 
-def ask(decisions, jev, alone=("holds",)):
+def ask(decisions, jev, alone=("holds",), disagreement_rules=True):
     questions = [(d, f"Is edge {d.subjects[0]} right?") for d in decisions]
-    ask_jev_together(jev, {"evidence": "text"}, questions, FLOORS, SILENT, alone)
+    ask_jev_together(jev, {"evidence": "text"}, questions, FLOORS, SILENT, alone,
+                     disagreement_rules=disagreement_rules)
 
 
 @pytest.mark.parametrize(("answer", "status", "actor", "leaned"), [
@@ -61,7 +62,7 @@ def test_each_question_of_one_request_goes_its_own_way(answer, status, actor, le
 def test_what_claude_said_stands_unless_jev_takes_the_other_side(answer, status, actor):
     decision = edge()
     decision.claude_claims("holds", "read from the picture")
-    ask([decision], b.BatchJev(lambda question, state: answer))
+    ask([decision], b.BatchJev(lambda question, state: answer), disagreement_rules=False)
     assert (decision.status, decision.actor) == (status, actor)
     if status == WAITING_PERSON:
         assert decision.person_kind == DISAGREEMENT
