@@ -13,6 +13,7 @@ from hivegen.systemone import SystemOnePermanent
 from hiveingest import queues
 from hiveingest.bloat.restore import restore
 from hiveingest.diagram.extract import extract_diagrams, list_diagram_elements
+from hiveingest.diagram.state import DiagramState, OcrReading
 from hiveingest.diagram.transcribe import (
     TranscriptionError,
     pending_pictures,
@@ -1228,3 +1229,153 @@ def test_a_diagram_question_never_replaces_a_decision_of_a_stopped_run(
     decisions = store.load(job).decisions
     assert any(d.kind == "picture" for d in decisions)
     assert next(d for d in decisions if d.id == kept.id).record() == kept.record()
+
+
+def test_ocr_keeps_table_grid_with_positions_spans_and_headers(store, root, fake, world):
+    ocr = Doc()
+    ocr.text("Part Matrix")
+    full_cells = [
+        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "row_span": 1, "col_span": 2,
+         "column_header": True, "row_header": False, "row_section": False, "text": "Part"},
+        {"start_row_offset_idx": 0, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
+         "column_header": True, "row_header": False, "row_section": False, "text": "Finish"},
+        {"start_row_offset_idx": 1, "start_col_offset_idx": 0, "row_span": 2, "col_span": 1,
+         "column_header": False, "row_header": True, "row_section": False, "text": "Drive"},
+        {"start_row_offset_idx": 1, "start_col_offset_idx": 1, "row_span": 1, "col_span": 1,
+         "column_header": False, "row_header": False, "row_section": False, "text": "Sprocket"},
+        {"start_row_offset_idx": 1, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
+         "column_header": False, "row_header": False, "row_section": False, "text": "Teal"},
+        {"start_row_offset_idx": 2, "start_col_offset_idx": 1, "row_span": 1, "col_span": 1,
+         "column_header": False, "row_header": False, "row_section": True, "text": "Gear"},
+        {"start_row_offset_idx": 2, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
+         "column_header": False, "row_header": False, "row_section": False, "text": "Brass"},
+    ]
+    minimal_cells = [
+        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "text": "Code"},
+        {"start_row_offset_idx": 0, "start_col_offset_idx": 1, "text": "W-12"},
+    ]
+    document = ocr.json()
+    document["tables"] = [
+        {"label": "table", "data": {"num_rows": 3, "num_cols": 3, "table_cells": full_cells}},
+        {"label": "table", "data": {"table_cells": minimal_cells}},
+    ]
+    world.documents[SCREEN] = document
+    world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
+    job, _ = run(store, root, fake)
+    decide(store, job, judge("content"))
+    transcribe_pictures(store, job, reader(fake), [{
+        "id": the_picture(store, job), "kind": "table", "reason": "a parts matrix",
+        "rows": [["Part", "Finish"], ["Sprocket", "Teal"], ["Gear", "Brass"]],
+    }])
+    assert queues.person_queue(store, job)["count"] == 0
+
+    sha = hashlib.sha256(SCREEN).hexdigest()
+    state = DiagramState(store.directory / job)
+    saved = json.loads((state.directory / "ocr" / f"{sha}.json").read_text(encoding="utf-8"))
+    expected_texts = ["Part Matrix", "Part", "Finish", "Drive", "Sprocket", "Teal", "Gear",
+                      "Brass", "Code", "W-12"]
+    assert saved["texts"] == expected_texts
+    assert saved["tables"] == [
+        {
+            "num_rows": 3,
+            "num_cols": 3,
+            "cells": [
+                {"row": 0, "col": 0, "row_span": 1, "col_span": 2,
+                 "column_header": True, "row_header": False, "row_section": False, "text": "Part"},
+                {"row": 0, "col": 2, "row_span": 1, "col_span": 1,
+                 "column_header": True, "row_header": False, "row_section": False,
+                 "text": "Finish"},
+                {"row": 1, "col": 0, "row_span": 2, "col_span": 1,
+                 "column_header": False, "row_header": True, "row_section": False,
+                 "text": "Drive"},
+                {"row": 1, "col": 1, "row_span": 1, "col_span": 1,
+                 "column_header": False, "row_header": False, "row_section": False,
+                 "text": "Sprocket"},
+                {"row": 1, "col": 2, "row_span": 1, "col_span": 1,
+                 "column_header": False, "row_header": False, "row_section": False,
+                 "text": "Teal"},
+                {"row": 2, "col": 1, "row_span": 1, "col_span": 1,
+                 "column_header": False, "row_header": False, "row_section": True, "text": "Gear"},
+                {"row": 2, "col": 2, "row_span": 1, "col_span": 1,
+                 "column_header": False, "row_header": False, "row_section": False,
+                 "text": "Brass"},
+            ],
+        },
+        {
+            # No invented num_rows, num_cols, spans or header flags.
+            "cells": [
+                {"row": 0, "col": 0, "text": "Code"},
+                {"row": 0, "col": 1, "text": "W-12"},
+            ],
+        },
+    ]
+    assert state.ocr(sha) == expected_texts
+    assert state.ocr_reading(sha) == OcrReading(texts=expected_texts, tables=saved["tables"])
+
+    jev = says("holds")
+    decide(store, job, jev)
+    ((jev_state, _),) = jev.asked
+    assert jev_state["read_by_ocr"] == expected_texts
+
+
+def test_ocr_without_tables_stays_a_plain_list_and_old_flat_readings_still_load(
+        store, root, fake, world):
+    world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
+    job, _ = run(store, root, fake)
+    decide(store, job, judge("content"))
+    transcribe_pictures(store, job, reader(fake), [
+        {"id": the_picture(store, job), "kind": "screenshot", "reason": "a dialog",
+         "labels": ["Widget screen", "Save"]}])
+    sha = hashlib.sha256(SCREEN).hexdigest()
+    state = DiagramState(store.directory / job)
+    ocr_file = state.directory / "ocr" / f"{sha}.json"
+    assert json.loads(ocr_file.read_text(encoding="utf-8")) == OCR[SCREEN]
+
+    # A reading saved before this change (a plain JSON list) still loads everywhere.
+    legacy = ["Widget screen", "Save", "Legacy line"]
+    ocr_file.write_text(json.dumps(legacy), encoding="utf-8")
+    assert state.ocr(sha) == legacy
+    assert state.ocr_reading(sha) == OcrReading(texts=legacy, tables=[])
+    jev = says("holds")
+    decide(store, job, jev)
+    ((jev_state, _),) = jev.asked
+    assert jev_state["read_by_ocr"] == legacy
+
+
+@pytest.mark.parametrize("kind", ["table", "screenshot"])
+def test_secrets_in_ocr_table_cells_are_masked_in_saved_grid(store, root, fake, world, kind):
+    column_secret = "marmalade"
+    inline_secret = LOGIN
+    grid = [
+        ["Service", "Password", "Notes"],
+        ["Planner", column_secret, f"Admin password: {inline_secret}"],
+    ]
+    ocr = Doc()
+    ocr.table(grid)
+    world.documents[SCREEN] = ocr.json()
+    world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
+    job, _ = run(store, root, fake)
+    decide(store, job, judge("content"))
+    given = ({"kind": "table", "reason": "credentials table", "rows": grid} if kind == "table"
+             else {"kind": "screenshot", "reason": "credentials screen",
+                   "labels": ["Service", "Password", "Planner"]})
+    transcribe_pictures(store, job, reader(fake), [{"id": the_picture(store, job), **given}])
+    assert queues.person_queue(store, job)["count"] == 0
+
+    sha = hashlib.sha256(SCREEN).hexdigest()
+    state = DiagramState(store.directory / job)
+    raw = (state.directory / "ocr" / f"{sha}.json").read_text(encoding="utf-8")
+    assert column_secret not in raw and inline_secret not in raw
+    reading = state.ocr_reading(sha)
+    assert reading is not None
+    assert reading.texts == ["Service", "Password", "Notes", "Planner", "[masked]",
+                             "Admin password: [masked]"]
+    (table,) = reading.tables
+    assert (table["num_rows"], table["num_cols"]) == (2, 3)
+    by_pos = {(c["row"], c["col"]): c["text"] for c in table["cells"]}
+    assert by_pos == {
+        (0, 0): "Service", (0, 1): "Password", (0, 2): "Notes",
+        (1, 0): "Planner", (1, 1): "[masked]", (1, 2): "Admin password: [masked]",
+    }
+    held = written(store, elements(store, job))
+    assert column_secret not in held and inline_secret not in held

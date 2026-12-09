@@ -16,7 +16,7 @@ value that they split is masked inside its own marks.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any
@@ -32,9 +32,10 @@ from hiveingest.excerpt import Sheet
 _NAMES = frozenset({"self_ref", "$ref", "cref", "label", "mimetype", "schema_name", "version",
                     "content_layer"})
 
-# Members of what the diagram run reads that hold text. `rows` holds the rows of a table.
+# Members of what the diagram run reads that hold text. `rows` holds the rows of a table, and
+# `ocr_tables` holds the cell grids that Docling OCR read in a picture.
 _TEXTS = frozenset({"name", "title", "label", "labels", "detail", "text", "alt", "context",
-                    "found", "section", "caption", "reason", "ocr"})
+                    "found", "section", "caption", "reason", "ocr", "ocr_forms"})
 
 # (row, column, spans) of a table, both counted from 0.
 Marks = list[tuple[int, int, list[mask.Span]]]
@@ -459,6 +460,37 @@ def message(text: object) -> str:
     return mask.apply(held, mask.find(held))
 
 
+def _span_size(cell: Mapping[str, Any], key: str) -> int:
+    value = cell.get(key, 1)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 1
+
+
+def _cell_place(cell: Mapping[str, Any]) -> tuple[int, int] | None:
+    row, col = cell.get("row"), cell.get("col")
+    if (isinstance(row, int) and not isinstance(row, bool)
+            and isinstance(col, int) and not isinstance(col, bool)
+            and row >= 0 and col >= 0):
+        return row, col
+    return None
+
+
+def _cell_grid(table: Mapping[str, Any]) -> list[list[str]]:
+    """The cell texts of an OCR table as a 2D grid, for `mask.grid`."""
+    placed = [(place, cell) for cell in table.get("cells") or []
+              if isinstance(cell, Mapping) and (place := _cell_place(cell)) is not None]
+    if not placed:
+        return []
+    height = max(row + _span_size(cell, "row_span") for (row, _), cell in placed)
+    width = max(col + _span_size(cell, "col_span") for (_, col), cell in placed)
+    grid = [[""] * width for _ in range(height)]
+    for (row, col), cell in placed:
+        text = str(cell.get("text", ""))
+        for r in range(row, row + _span_size(cell, "row_span")):
+            for c in range(col, col + _span_size(cell, "col_span")):
+                grid[r][c] = text
+    return grid
+
+
 def reading(held: dict, source: Probe | None = None) -> tuple[dict, list[tuple[str, mask.Span]]]:
     """What the diagram run read in a file or a picture, without its secrets, and
     (pointer, span) of each mask. `source` is the count of the file, whose tables mark values too.
@@ -471,6 +503,17 @@ def reading(held: dict, source: Probe | None = None) -> tuple[dict, list[tuple[s
         if key == "rows":
             masking._learn_grid(node)
             texts.extend(cell for row in node for cell in row)
+        elif key == "ocr_tables":
+            for table in node:
+                if not isinstance(table, Mapping):
+                    continue
+                grid = _cell_grid(table)
+                if grid:
+                    masking._learn_grid(grid)
+                for cell in table.get("cells") or []:
+                    if (isinstance(cell, Mapping) and isinstance(cell.get("text"), str)
+                            and cell["text"]):
+                        texts.append(cell["text"])
         elif isinstance(node, dict):
             for name, value in node.items():
                 learn(value, name)
@@ -480,11 +523,38 @@ def reading(held: dict, source: Probe | None = None) -> tuple[dict, list[tuple[s
         elif isinstance(node, str) and key in _TEXTS:
             texts.append(node)
 
+    def ocr_table(table: Mapping[str, Any], pointer: str, quote: bool) -> dict[str, Any]:
+        grid = _cell_grid(table)
+        shaped = masking._shape(grid) if grid else {}
+        cells: list[dict[str, Any]] = []
+        for n, cell in enumerate(table.get("cells") or []):
+            out = dict(cell)
+            if isinstance(out.get("text"), str):
+                text = out["text"]
+                here: list[mask.Span] = []
+                place = _cell_place(out)
+                if place is not None:
+                    row, col = place
+                    here = _union(
+                        span
+                        for r in range(row, row + _span_size(out, "row_span"))
+                        for c in range(col, col + _span_size(out, "col_span"))
+                        for span in shaped.get((r, c), ())
+                        if r < len(grid) and c < len(grid[r]) and grid[r][c] == text
+                    )
+                spans = masking.spans(text, quote, here=here)
+                found.extend((f"{pointer}/cells/{n}/text", s) for s in spans)
+                out["text"] = masking.apply(text, spans)
+            cells.append(out)
+        return {**table, "cells": cells}
+
     def walk(node: Any, key: str, pointer: str, quote: bool) -> Any:
         if key == "rows":
             rows, marks = masking.grid(node)
             found.extend((f"{pointer}/{r}/{c}", s) for r, c, spans in marks for s in spans)
             return rows
+        if key == "ocr_tables":
+            return [ocr_table(table, f"{pointer}/{n}", quote) for n, table in enumerate(node)]
         if isinstance(node, dict):
             return {name: walk(value, name, f"{pointer}/{name}".lstrip("/"), "state" in node)
                     for name, value in node.items()}

@@ -1112,12 +1112,12 @@ gives one of these to `transcribe_pictures`.
 | `table` | rows of cells |
 | `screenshot` | the labels that the screen shows |
 
-Each label is checked against the text of the files that show the picture, and against what Docling
-reads in the picture by OCR. So a transcription other than `decoration` needs Docling. Code
-[masks the secrets](#secrets-inside-text) in the transcription and in the OCR lines before it
-compares or keeps them. Case, punctuation and line breaks do not count, and a few characters that
-OCR misreads do not either. If a label is nowhere, the label check fails. A non-secret failed
-check waits in `pending_decisions` for a second fresh look by Claude. `pending_decisions` lists the
+Each label is checked against the text of the files that show the picture, and against the flat
+texts that Docling reads in the picture by OCR. So a transcription other than `decoration` needs
+Docling. Code [masks the secrets](#secrets-inside-text) in the transcription, in the OCR lines and
+in any OCR table cells before it compares or keeps them. Case, punctuation and line breaks do not
+count, and a few characters that OCR misreads do not either. If a label is nowhere, the label check
+fails. A non-secret failed check waits in `pending_decisions` for a second fresh look by Claude. `pending_decisions` lists the
 flagged labels of the check in its `excerpt`, and `flagged_labels_not_listed` counts the flagged
 labels that did not fit and so were not shown. Claude answers `confirm` and passes `confirmed`, the
 list of flagged labels that its look at the picture confirms; an answer of `confirm` without
@@ -1175,10 +1175,18 @@ goes to Jev, and the tools return none of its texts.
     sources.jsonl         what code read in each file and record
     transcriptions.jsonl  what Claude read
     reused.jsonl          decisions that an earlier job made
-    ocr/                  what OCR read in a picture
+    ocr/                  what OCR read in a picture (texts, plus table grids when Docling finds tables)
 <jobs>/pictures/<namespace>/<sha256>.json
                           the settled decision about one picture, for later jobs
 ```
+
+`ocr/<sha256>.json` holds what Docling read in a picture by OCR, after secret masking. When Docling
+finds no tables in the picture, the file is a plain JSON list of the texts it read. When Docling
+finds tables, the file is a JSON object with `texts` (that same flat list) and `tables`, where each
+table holds its row and column counts (`num_rows`, `num_cols`) and its `cells`, each with its row
+and column position (`row`, `col`), row and column spans (`row_span`, `col_span`) and header flags
+(`column_header`, `row_header`, `row_section`) where Docling gives them, and the cell `text`.
+Earlier readings saved as a plain JSON list still load.
 
 A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds

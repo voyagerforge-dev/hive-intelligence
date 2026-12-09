@@ -21,6 +21,7 @@ import json
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,14 @@ def _unmasked(transcription: Mapping[str, Any]) -> bool:
 
 def _readable(entry: Mapping[str, Any]) -> bool:
     return "transcription" not in entry or not _unmasked(entry["transcription"])
+
+
+@dataclass(frozen=True)
+class OcrReading:
+    """What Docling OCR read in a picture: its flat texts and any table grids."""
+
+    texts: list[str]
+    tables: list[dict[str, Any]] = field(default_factory=list)
 
 
 class DiagramState:
@@ -105,14 +114,27 @@ class DiagramState:
             staging.replace(target)
         return target.relative_to(self.job).as_posix()
 
-    def ocr(self, sha256: str) -> list[str] | None:
+    def ocr_reading(self, sha256: str) -> OcrReading | None:
         file = self.directory / _OCR / f"{sha256}.json"
-        return json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
+        if not file.is_file():
+            return None
+        raw = json.loads(file.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return OcrReading(texts=raw)
+        return OcrReading(texts=list(raw.get("texts") or []),
+                          tables=list(raw.get("tables") or []))
 
-    def save_ocr(self, sha256: str, texts: Sequence[str]) -> None:
+    def ocr(self, sha256: str) -> list[str] | None:
+        reading = self.ocr_reading(sha256)
+        return reading.texts if reading is not None else None
+
+    def save_ocr(self, sha256: str, texts: Sequence[str],
+                 tables: Sequence[Mapping[str, Any]] = ()) -> None:
         directory = self.directory / _OCR
         directory.mkdir(mode=0o700, exist_ok=True)
-        replace_text(directory / f"{sha256}.json", json.dumps(list(texts)))
+        payload: object = ({"texts": list(texts), "tables": [dict(t) for t in tables]}
+                           if tables else list(texts))
+        replace_text(directory / f"{sha256}.json", json.dumps(payload))
 
     def ledger(self) -> list[dict[str, Any]]:
         return _lines(self.directory / LEDGER)
