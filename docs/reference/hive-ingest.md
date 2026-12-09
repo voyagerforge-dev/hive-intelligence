@@ -1507,10 +1507,10 @@ name and reason on the edges, texts and pictures settled by these rules.
 | `text-jev-doubt` | Jev doubt (`wrong`) on a transcribed text | keeps the text as Claude read it (`holds`) |
 | `withheld-picture` | publish-blocking picture decision withheld as credential-like | settles `content` without opening the file, reason `not verified` |
 
-Every other kind of item — including handler disagreements, sheet-question disagreements,
+Every other kind of item - including handler disagreements, sheet-question disagreements,
 placement disagreements, geometric edge disagreements where Jev leaned `holds` and Claude answered
 `wrong`, unhandled files, card overrides, withheld failed picture checks, and failed picture checks
-not confirmed on every flagged label — still goes to the person queue under the existing four-kind
+not confirmed on every flagged label - still goes to the person queue under the existing four-kind
 gate and ten-per-kind listing limit.
 
 Pass `--no-disagreement-rules` before the command (including `serve`) to turn all eight rules off
