@@ -345,18 +345,12 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
         for picture, given in checked:
             # What Claude and OCR read loses its secrets before anything keeps or compares it.
             raw_ocr = ocr.get(picture.id) or _OcrParts([], [], [])
-            found, masked = masking.reading({
-                **given,
-                "ocr": raw_ocr.lines,
-                "ocr_tables": raw_ocr.tables,
-                "ocr_forms": raw_ocr.forms,
-            })
-            read_lines = found.pop("ocr")
-            read_tables = found.pop("ocr_tables")
-            read_forms = found.pop("ocr_forms")
-            read = [*read_lines,
-                    *(c["text"] for table in read_tables for c in table["cells"] if c["text"]),
-                    *read_forms]
+            cells = [c for table in raw_ocr.tables for c in table["cells"] if c["text"]]
+            found, masked = masking.reading(
+                {**given, "ocr": [*raw_ocr.lines, *(c["text"] for c in cells), *raw_ocr.forms]})
+            read = found.pop("ocr")
+            for cell, text in zip(cells, read[len(raw_ocr.lines):][:len(cells)], strict=True):
+                cell["text"] = text
             decorative = found["kind"] == DECORATION_CHOICE
             taking.judged(picture, DECORATION_CHOICE if decorative else CONTENT_CHOICE,
                           found["reason"])
@@ -367,7 +361,7 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
             labels += [e["label"] for e in found["edges"] if e["label"]]
             labels += [cell for row in found["rows"] for cell in row if cell] + found["labels"]
             missing = unfound(labels, _file_texts(job, picture), read)
-            state.save_ocr(picture.sha256, read, read_tables)
+            state.save_ocr(picture.sha256, read, raw_ocr.tables)
             state.add_transcription({
                 **found, "sha256": picture.sha256, "number": numbers,
                 "checked": [len(labels) - len(missing), len(labels)],

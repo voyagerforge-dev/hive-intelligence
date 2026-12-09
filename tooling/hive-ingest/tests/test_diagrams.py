@@ -1394,39 +1394,57 @@ def test_ocr_without_tables_saves_empty_tables_and_old_flat_readings_still_load(
     assert jev_state["read_by_ocr"] == legacy
 
 
-@pytest.mark.parametrize("kind", ["table", "screenshot"])
-def test_secrets_in_ocr_table_cells_are_masked_in_saved_grid(store, root, fake, world, kind):
-    column_secret = "marmalade"
-    inline_secret = LOGIN
-    grid = [
-        ["Service", "Password", "Notes"],
-        ["Planner", column_secret, f"Admin password: {inline_secret}"],
-    ]
+def test_secrets_in_ocr_table_cells_are_masked_in_saved_grid(store, root, fake, world):
+    token = "ghp_" + "a1B2c3D4" * 5
+    ocr = Doc()
+    ocr.table([
+        ["Service", "Login", "Key"],
+        ["Planner", f"Admin password: {LOGIN}", token],
+        # A label still marks the next text of OCR when an empty cell stands between them.
+        ["Admin password:", "", TYPED],
+    ])
+    world.documents[SCREEN] = ocr.json()
+    world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
+    job, _ = run(store, root, fake)
+    decide(store, job, judge("content"))
+    transcribe_pictures(store, job, reader(fake), [
+        {"id": the_picture(store, job), "kind": "screenshot", "reason": "a credentials screen",
+         "labels": ["Service", "Planner"]}])
+    assert queues.person_queue(store, job)["count"] == 0
+
+    sha = hashlib.sha256(SCREEN).hexdigest()
+    state = DiagramState(store.directory / job)
+    saved = json.loads((state.directory / "ocr" / f"{sha}.json").read_text(encoding="utf-8"))
+    assert state.ocr(sha) == saved["texts"] == [
+        "Service", "Login", "Key", "Planner", "Admin password: [masked]", "[masked]",
+        "Admin password:", "[masked]"]
+    (table,) = saved["tables"]
+    assert {(c["row"], c["col"]): c["text"] for c in table["cells"]} == {
+        (0, 0): "Service", (0, 1): "Login", (0, 2): "Key",
+        (1, 0): "Planner", (1, 1): "Admin password: [masked]", (1, 2): "[masked]",
+        (2, 0): "Admin password:", (2, 1): "", (2, 2): "[masked]",
+    }
+    held = written(store, elements(store, job))
+    assert not any(secret in held for secret in (LOGIN, token, TYPED))
+
+
+def test_ocr_table_header_marks_no_value_so_both_readings_agree(store, root, fake, world):
+    grid = [["Service", "Password"], ["Planner", PLAIN]]
     ocr = Doc()
     ocr.table(grid)
     world.documents[SCREEN] = ocr.json()
     world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
     job, _ = run(store, root, fake)
     decide(store, job, judge("content"))
-    given = ({"kind": "table", "reason": "credentials table", "rows": grid} if kind == "table"
-             else {"kind": "screenshot", "reason": "credentials screen",
-                   "labels": ["Service", "Password", "Planner"]})
-    transcribe_pictures(store, job, reader(fake), [{"id": the_picture(store, job), **given}])
+    transcribe_pictures(store, job, reader(fake), [
+        {"id": the_picture(store, job), "kind": "screenshot", "reason": "a credentials screen",
+         "labels": ["Service", "Password", PLAIN]}])
     assert queues.person_queue(store, job)["count"] == 0
 
     sha = hashlib.sha256(SCREEN).hexdigest()
     state = DiagramState(store.directory / job)
-    raw = (state.directory / "ocr" / f"{sha}.json").read_text(encoding="utf-8")
-    assert column_secret not in raw and inline_secret not in raw
-    saved = json.loads(raw)
-    assert state.ocr(sha) == saved["texts"] == ["Service", "Password", "Notes", "Planner", "[masked]",
-                             "Admin password: [masked]"]
-    (table,) = saved["tables"]
-    assert (table["num_rows"], table["num_cols"]) == (2, 3)
-    by_pos = {(c["row"], c["col"]): c["text"] for c in table["cells"]}
-    assert by_pos == {
-        (0, 0): "Service", (0, 1): "Password", (0, 2): "Notes",
-        (1, 0): "Planner", (1, 1): "[masked]", (1, 2): "Admin password: [masked]",
-    }
-    held = written(store, elements(store, job))
-    assert column_secret not in held and inline_secret not in held
+    (transcription,) = state.transcriptions()
+    assert transcription["checked"] == [3, 3]
+    saved = json.loads((state.directory / "ocr" / f"{sha}.json").read_text(encoding="utf-8"))
+    assert saved["texts"] == ["Service", "Password", "Planner", PLAIN]
+    assert [c["text"] for c in saved["tables"][0]["cells"]] == saved["texts"]

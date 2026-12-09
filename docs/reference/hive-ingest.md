@@ -1114,8 +1114,8 @@ gives one of these to `transcribe_pictures`.
 
 Each label is checked against the text of the files that show the picture, and against the flat
 texts that Docling reads in the picture by OCR. So a transcription other than `decoration` needs
-Docling. Code [masks the secrets](#secrets-inside-text) in the transcription, in the OCR lines and
-in any OCR table cells before it compares or keeps them. Case, punctuation and line breaks do not
+Docling. Code [masks the secrets](#secrets-inside-text) in the transcription and in the OCR texts,
+table cells included, before it compares or keeps them. Case, punctuation and line breaks do not
 count, and a few characters that OCR misreads do not either. If a label is nowhere, the label check
 fails. A non-secret failed check waits in `pending_decisions` for a second fresh look by Claude.
 `pending_decisions` lists the flagged labels of the check in its `excerpt`, and
@@ -1188,8 +1188,9 @@ column counts (`num_rows`, `num_cols`). Each cell always holds its `text` and, w
 them, its row and column position (`row`, `col`). To keep large tables compact, cell fields at
 their default values are omitted: `row_span` and `col_span` are kept only when greater than `1`,
 and `column_header`, `row_header` and `row_section` are kept only when `true`. Readers treat a
-missing span as `1` and a missing header flag as `false`. Earlier readings saved as a plain JSON
-list of texts still load.
+missing span as `1` and a missing header flag as `false`. A cell's text is masked as its entry in
+`texts` is, as one line of OCR: the rows and columns of an OCR table mark no value. Earlier readings
+saved as a plain JSON list of texts still load.
 
 A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds
