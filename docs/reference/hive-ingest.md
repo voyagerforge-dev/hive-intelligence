@@ -1151,7 +1151,9 @@ transcription is confirmed by Claude. Where the
 [credential check](#what-the-credential-check-keeps-from-a-model) keeps a question from Jev, a
 transcribed edge or text is confirmed by Claude. A withheld `geometric` edge settles `wrong` with
 reason `not verified` without opening the file. A withheld picture decision settles `content` with
-reason `not verified`, the picture gets the outcome `not verified`, and no one opens it: it is not
+reason `not verified`, the picture gets the outcome `not verified`, and no one opens it. A
+withheld picture that skips `decide` (Docling classes it as informative, or no text speaks of it)
+gets the same outcome with no decision: it is not
 in `pending_pictures`, it waits for no transcription, and the diagram ledger lists it as a `gap`
 with the reason `not verified`.
 

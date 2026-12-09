@@ -262,6 +262,7 @@ class Decision:
                 f"{', '.join(PERSON_KINDS)}.")
         self.status, self.person_kind, self.escalation = WAITING_PERSON, person_kind, why
         self.person_options = list(options)
+        self.rule = ""
 
     @property
     def excerpt(self) -> dict[str, Any] | None:
@@ -409,6 +410,7 @@ class Decision:
     def person_answers(self, choice: str, reason: str) -> None:
         self.step(PERSON, "decided", answer=choice, why=reason)
         self.status, self.actor, self.choice, self.why = DECIDED, PERSON, choice, reason
+        self.rule = ""
 
 
 def ask_jev_together(client: SystemOne, state: dict[str, Any],

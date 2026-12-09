@@ -635,3 +635,51 @@ def test_apply_rules_leaves_a_picture_dispute_between_claude_and_its_own_earlier
     assert (summary["settled"], summary["left_for_person"]) == (0, 1)
     (item,) = queues.person_queue(store, job)["items"]
     assert item["kind"] == "disagreement"
+
+
+def assert_withheld_picture_is_never_handed_out(store, job, fake):
+    assert pending_pictures(store, job)["count"] == 0
+    resolved = current(store.load(job))
+    (picture,) = resolved.pictures.values()
+    assert (picture.state, picture.reason) == ("not verified", "not verified")
+    assert picture_counts(resolved)["waiting"] == {
+        "decide": 0, "transcription": 0, "second_look": 0, "person": 0}
+    (pic_entry,) = [e for e in diagram_ledger(store, job) if e["kind"] == "picture"]
+    assert (pic_entry["state"], pic_entry["reason"]) == ("gap", "not verified")
+    with pytest.raises(TranscriptionError, match="waiting for transcription"):
+        transcribe_pictures(store, job, reader(fake), [flow_transcription(picture.id)])
+    assert "hunter22" not in json.dumps([d.record() for d in store.load(job).decisions])
+
+
+def test_a_withheld_picture_that_skips_decide_is_not_verified_either(store, root, fake, world):
+    world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW},
+               text="Login screenshot: password = Zx81-hunter22",
+               classes={"rId1": ("flow_chart", 0.99)})
+    job = run_diagrams(store, root, fake)
+    assert_withheld_picture_is_never_handed_out(store, job, fake)
+    decide(store, job, never_jev)
+    assert_withheld_picture_is_never_handed_out(store, job, fake)
+    assert store.load(job).decisions == []
+
+
+def test_a_decision_that_goes_to_a_person_loses_the_standing_rule_that_settled_it(
+        store, root, fake, world):
+    world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW})
+    job = run_diagrams(store, root, fake)
+    decide(store, job, b.BatchJev(lambda q, s: ("decoration", 0.85)))
+    transcribe_pictures(store, job, reader(fake), [flow_transcription(the_picture(store, job))])
+    (decision,) = store.load(job).decisions
+    assert (decision.actor, decision.rule) == ("code", RULE_PICTURE_CLAUDE_WINS)
+    summary = coverage(store, job)["ladder"]["settled_by_rule"]
+    assert summary["rules"][RULE_PICTURE_CLAUDE_WINS] == 1
+    decision.claude_disputes("decoration", "a banner after all")
+    store.save_decision(job, decision)
+    (queued,) = store.load(job).decisions
+    assert (queued.status, queued.rule) == ("waiting-person", "")
+    assert coverage(store, job)["ladder"]["settled_by_rule"]["count"] == 0
+    queues.settle(store, job, queued.id, "decoration", "a banner indeed")
+    (settled,) = store.load(job).decisions
+    assert (settled.actor, settled.rule) == ("person", "")
+    assert coverage(store, job)["ladder"]["settled_by_rule"]["count"] == 0
+    (pic_entry,) = [e for e in diagram_ledger(store, job) if e["kind"] == "picture"]
+    assert "rule" not in pic_entry

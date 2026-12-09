@@ -298,6 +298,9 @@ def _verdict(picture: Picture, decisions: Mapping[str, Decision],
             return
     elif own is None and not _classed(picture, _INFORMATIVE) and picture.evidence():
         picture.state = WAIT_DECIDE
+    elif own is None and picture.secret:
+        picture.state, picture.actor, picture.reason = NOT_VERIFIED, CODE, "not verified"
+        return
     else:
         picture.state = WAIT_TRANSCRIPTION
     picture.reason = _WAITING[picture.state]
