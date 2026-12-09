@@ -1180,13 +1180,13 @@ goes to Jev, and the tools return none of its texts.
                           the settled decision about one picture, for later jobs
 ```
 
-`ocr/<sha256>.json` holds what Docling read in a picture by OCR, after secret masking. When Docling
-finds no tables in the picture, the file is a plain JSON list of the texts it read. When Docling
-finds tables, the file is a JSON object with `texts` (that same flat list) and `tables`, where each
-table holds its `cells` and, where Docling gives them, its row and column counts (`num_rows`,
+`ocr/<sha256>.json` holds what Docling read in a picture by OCR, after secret masking. The file is
+a JSON object with `texts` (the flat list of the texts it read) and `tables` (empty when Docling
+finds no tables in the picture). Each table holds its `cells` and, where Docling gives them, its row and column counts (`num_rows`,
 `num_cols`). Each cell always holds its `text`. Where Docling gives them, a cell also holds its row
 and column position (`row`, `col`), its row and column spans (`row_span`, `col_span`) and its
-header flags (`column_header`, `row_header`, `row_section`). Earlier readings saved as a plain JSON list still load.
+header flags (`column_header`, `row_header`, `row_section`). Earlier readings saved as a plain JSON
+list of texts still load.
 
 A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds

@@ -13,7 +13,7 @@ from hivegen.systemone import SystemOnePermanent
 from hiveingest import queues
 from hiveingest.bloat.restore import restore
 from hiveingest.diagram.extract import extract_diagrams, list_diagram_elements
-from hiveingest.diagram.state import DiagramState, OcrReading
+from hiveingest.diagram.state import DiagramState
 from hiveingest.diagram.transcribe import (
     TranscriptionError,
     pending_pictures,
@@ -1310,7 +1310,7 @@ def test_ocr_keeps_table_grid_with_positions_spans_and_headers(store, root, fake
         },
     ]
     assert state.ocr(sha) == expected_texts
-    assert state.ocr_reading(sha) == OcrReading(texts=expected_texts, tables=saved["tables"])
+    assert saved["texts"] == expected_texts
 
     jev = says("holds")
     decide(store, job, jev)
@@ -1318,7 +1318,7 @@ def test_ocr_keeps_table_grid_with_positions_spans_and_headers(store, root, fake
     assert jev_state["read_by_ocr"] == expected_texts
 
 
-def test_ocr_without_tables_stays_a_plain_list_and_old_flat_readings_still_load(
+def test_ocr_without_tables_saves_empty_tables_and_old_flat_readings_still_load(
         store, root, fake, world):
     world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
     job, _ = run(store, root, fake)
@@ -1329,13 +1329,13 @@ def test_ocr_without_tables_stays_a_plain_list_and_old_flat_readings_still_load(
     sha = hashlib.sha256(SCREEN).hexdigest()
     state = DiagramState(store.directory / job)
     ocr_file = state.directory / "ocr" / f"{sha}.json"
-    assert json.loads(ocr_file.read_text(encoding="utf-8")) == OCR[SCREEN]
+    assert json.loads(ocr_file.read_text(encoding="utf-8")) == {"texts": OCR[SCREEN], "tables": []}
+    assert state.ocr(sha) == OCR[SCREEN]
 
     # A reading saved before this change (a plain JSON list) still loads everywhere.
     legacy = ["Widget screen", "Save", "Legacy line"]
     ocr_file.write_text(json.dumps(legacy), encoding="utf-8")
     assert state.ocr(sha) == legacy
-    assert state.ocr_reading(sha) == OcrReading(texts=legacy, tables=[])
     jev = says("holds")
     decide(store, job, jev)
     ((jev_state, _),) = jev.asked
@@ -1366,11 +1366,10 @@ def test_secrets_in_ocr_table_cells_are_masked_in_saved_grid(store, root, fake, 
     state = DiagramState(store.directory / job)
     raw = (state.directory / "ocr" / f"{sha}.json").read_text(encoding="utf-8")
     assert column_secret not in raw and inline_secret not in raw
-    reading = state.ocr_reading(sha)
-    assert reading is not None
-    assert reading.texts == ["Service", "Password", "Notes", "Planner", "[masked]",
+    saved = json.loads(raw)
+    assert state.ocr(sha) == saved["texts"] == ["Service", "Password", "Notes", "Planner", "[masked]",
                              "Admin password: [masked]"]
-    (table,) = reading.tables
+    (table,) = saved["tables"]
     assert (table["num_rows"], table["num_cols"]) == (2, 3)
     by_pos = {(c["row"], c["col"]): c["text"] for c in table["cells"]}
     assert by_pos == {
