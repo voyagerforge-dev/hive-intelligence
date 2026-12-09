@@ -620,3 +620,18 @@ def test_the_apply_rules_command_prints_what_it_settled(store, tmp_path, capsys)
     assert (done["dry_run"], done["settled"], done["left_for_person"]) == (False, 1, 0)
     assert done["rules"][RULE_BLOAT_JEV_REMOVE] == 1
     assert queues.person_queue(store, job)["count"] == 0
+
+
+def test_apply_rules_leaves_a_picture_dispute_between_claude_and_its_own_earlier_answer(
+        store, root, fake, world):
+    world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW})
+    job = run_diagrams(store, root, fake)
+    decide(store, job, b.BatchJev(lambda q, s: ("content", 0.85)))
+    transcribe_pictures(store, job, reader(fake), [flow_transcription(the_picture(store, job))])
+    (decision,) = store.load(job).decisions
+    assert (decision.actor, decision.choice) == ("claude", "content")
+    legacy_disagreement(store, job, "picture", "decoration", "a banner")
+    summary = apply_standing_rules(store, job)
+    assert (summary["settled"], summary["left_for_person"]) == (0, 1)
+    (item,) = queues.person_queue(store, job)["items"]
+    assert item["kind"] == "disagreement"

@@ -239,9 +239,11 @@ class Decision:
         from the two answers its steps hold. Returns whether it settled."""
         if self.status != WAITING_PERSON or self.person_kind != DISAGREEMENT:
             return False
-        jev = next((s for s in reversed(self.steps) if s["actor"] == JEV
-                    and s["outcome"] in ("decided", "leaned") and "answer" in s), None)
-        claude = next((s for s in reversed(self.steps) if s["actor"] == CLAUDE
+        answers = [s for s in self.steps
+                   if "answer" in s and s["actor"] in (JEV, CLAUDE, PERSON)]
+        jev = next((s for s in answers[-2:] if s["actor"] == JEV
+                    and s["outcome"] in ("decided", "leaned")), None)
+        claude = next((s for s in answers[-2:] if s["actor"] == CLAUDE
                        and s["outcome"] in ("claimed", "disagreed")), None)
         if jev is None or claude is None or not self._settle_disagreement(
                 str(jev["answer"]), str(jev.get("why", "")),
