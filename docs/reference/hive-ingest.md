@@ -1117,11 +1117,11 @@ texts that Docling reads in the picture by OCR. So a transcription other than `d
 Docling. Code [masks the secrets](#secrets-inside-text) in the transcription, in the OCR lines and
 in any OCR table cells before it compares or keeps them. Case, punctuation and line breaks do not
 count, and a few characters that OCR misreads do not either. If a label is nowhere, the label check
-fails. A non-secret failed check waits in `pending_decisions` for a second fresh look by Claude. `pending_decisions` lists the
-flagged labels of the check in its `excerpt`, and `flagged_labels_not_listed` counts the flagged
-labels that did not fit and so were not shown. Claude answers `confirm` and passes `confirmed`, the
-list of flagged labels that its look at the picture confirms; an answer of `confirm` without
-`confirmed` is refused. The check is accepted only if `confirmed` names every flagged label.
+fails. A non-secret failed check waits in `pending_decisions` for a second fresh look by Claude.
+`pending_decisions` lists the flagged labels of the check in its `excerpt`, and
+`flagged_labels_not_listed` counts the flagged labels that did not fit and so were not shown.
+Claude answers `confirm` and passes `confirmed`, the list of flagged labels that its look at the
+picture confirms; an answer of `confirm` without `confirmed` is refused. The check is accepted only if `confirmed` names every flagged label.
 Otherwise, including when Claude answers `unconfirmed` or could not see every label, the check
 stays open in the person queue as a `failed-check`. A failed check whose labels are withheld as
 credential-like never goes to Claude, because its labels cannot be shown: it goes straight to the
@@ -1182,11 +1182,11 @@ goes to Jev, and the tools return none of its texts.
 
 `ocr/<sha256>.json` holds what Docling read in a picture by OCR, after secret masking. The file is
 a JSON object with `texts` (the flat list of the texts it read) and `tables` (empty when Docling
-finds no tables in the picture). Each table holds its `cells` and, where Docling gives them, its row and column counts (`num_rows`,
-`num_cols`). Each cell always holds its `text`. Where Docling gives them, a cell also holds its row
-and column position (`row`, `col`), its row and column spans (`row_span`, `col_span`) and its
-header flags (`column_header`, `row_header`, `row_section`). Earlier readings saved as a plain JSON
-list of texts still load.
+finds no tables in the picture). Each table holds its `cells` and, where Docling gives them, its row
+and column counts (`num_rows`, `num_cols`). Each cell always holds its `text`. Where Docling gives
+them, a cell also holds its row and column position (`row`, `col`), its row and column spans
+(`row_span`, `col_span`) and its header flags (`column_header`, `row_header`, `row_section`).
+Earlier readings saved as a plain JSON list of texts still load.
 
 A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds
