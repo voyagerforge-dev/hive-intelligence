@@ -1307,7 +1307,7 @@ config:
 ---
 flowchart TB
     accTitle: Which actor settles an open decision
-    accDescr: Code decides what it can read exactly. Otherwise Jev answers a Choice question, and decides alone when it is sure. Otherwise Claude, the session that runs the tools, decides. If the content that code would send to a model may hold credentials, the file goes from code to a person. A person gets only a disagreement between Jev and Claude, a failed check, a change that overrides a card, or a file that no handler takes.
+    accDescr: Code decides what it can read exactly. Otherwise Jev answers a Choice question, and decides alone when it is sure. Otherwise Claude, the session that runs the tools, decides. If the content that code would send to a model may hold credentials, the file goes from code to a person. A person gets only a disagreement between Jev and Claude that no standing rule settles, a failed check, a change that overrides a card, or a file that no handler takes.
     code["code<br/><i>exact reads and rules</i>"]
     jev["Jev<br/><i>key-gated</i>"]
     claude(["Claude<br/><i>your own session</i>"])
@@ -1386,7 +1386,7 @@ spreadsheets. No calibration run has measured them on the grey-zone question or 
 | Probability | What happens |
 |---|---|
 | 0.93 or more | Jev decides |
-| 0.80 to under 0.93 | Claude decides. A different answer is a disagreement, and a person settles it |
+| 0.80 to under 0.93 | Claude decides. A different answer is a disagreement. A [standing rule](#standing-disagreement-rules) settles some kinds, and a person settles the rest |
 | under 0.80 | Jev takes no side. Claude decides alone |
 
 The model is `jev-1.13.0`, the validated model of the
@@ -1441,8 +1441,9 @@ The diagram run has the same guard. If the text around a picture, or the text of
 hold credentials, none of it goes to Jev, and `pending_pictures` and `pending_decisions` withhold
 it. The same applies to the edges and texts of a transcription when its OCR text or the
 transcription itself may hold credentials. A failed label check of such a picture does not list its
-labels. Claude still sees the picture, because the picture comes from a file that passed the
-credential check.
+labels. Claude still sees a picture that it transcribes, because the picture comes from a file that
+passed the credential check. A withheld `geometric` edge and a withheld picture decision are not
+sent to Claude: [standing rules](#standing-disagreement-rules) settle them as `not verified`.
 
 A [sheet question](#sheet-questions) has the same guard. A row around the row in question is left out
 if it reads like it holds credentials. If the row in question, the sheet name or the file path reads
