@@ -1182,11 +1182,14 @@ goes to Jev, and the tools return none of its texts.
 
 `ocr/<sha256>.json` holds what Docling read in a picture by OCR, after secret masking. The file is
 a JSON object with `texts` (the flat list of the texts it read) and `tables` (empty when Docling
-finds no tables in the picture). Each table holds its `cells` and, where Docling gives them, its row
-and column counts (`num_rows`, `num_cols`). Each cell always holds its `text`. Where Docling gives
-them, a cell also holds its row and column position (`row`, `col`), its row and column spans
-(`row_span`, `col_span`) and its header flags (`column_header`, `row_header`, `row_section`).
-Earlier readings saved as a plain JSON list of texts still load.
+finds no tables in the picture). Each table holds its `cells` sorted in `(row, col)` reading order
+(which also orders the table's entries in `texts`) and, where Docling gives them, its row and
+column counts (`num_rows`, `num_cols`). Each cell always holds its `text` and, where Docling gives
+them, its row and column position (`row`, `col`). To keep large tables compact, cell fields at
+their default values are omitted: `row_span` and `col_span` are kept only when greater than `1`,
+and `column_header`, `row_header` and `row_section` are kept only when `true`. Readers treat a
+missing span as `1` and a missing header flag as `false`. Earlier readings saved as a plain JSON
+list of texts still load.
 
 A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds

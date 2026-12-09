@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from hivegen.systemone import SystemOnePermanent
+from hivegen.systemone import SystemOnePermanent, json_bytes
 
 from hiveingest import queues
 from hiveingest.bloat.restore import restore
@@ -21,6 +21,7 @@ from hiveingest.diagram.transcribe import (
 )
 from hiveingest.docling import ConverterUnavailable, DoclingReader, DoclingServe, LocalDocling
 from hiveingest.document.extract import extract_documents
+from hiveingest.excerpt import STATE_BYTES
 from hiveingest.extraction import list_elements
 from hiveingest.jobs import JobStore
 from hiveingest.ladder import LadderStopped
@@ -1234,25 +1235,27 @@ def test_a_diagram_question_never_replaces_a_decision_of_a_stopped_run(
 def test_ocr_keeps_table_grid_with_positions_spans_and_headers(store, root, fake, world):
     ocr = Doc()
     ocr.text("Part Matrix")
+    # Docling frequently emits table_cells out of (row, col) order; the saved grid and texts
+    # must come out in reading order with default-valued cell keys omitted.
     full_cells = [
-        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "row_span": 1, "col_span": 2,
-         "column_header": True, "row_header": False, "row_section": False, "text": "Part"},
+        {"start_row_offset_idx": 2, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
+         "column_header": False, "row_header": False, "row_section": False, "text": "Brass"},
         {"start_row_offset_idx": 0, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
          "column_header": True, "row_header": False, "row_section": False, "text": "Finish"},
+        {"start_row_offset_idx": 1, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
+         "column_header": False, "row_header": False, "row_section": False, "text": "Teal"},
+        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "row_span": 1, "col_span": 2,
+         "column_header": True, "row_header": False, "row_section": False, "text": "Part"},
+        {"start_row_offset_idx": 2, "start_col_offset_idx": 1, "row_span": 1, "col_span": 1,
+         "column_header": False, "row_header": False, "row_section": True, "text": "Gear"},
         {"start_row_offset_idx": 1, "start_col_offset_idx": 0, "row_span": 2, "col_span": 1,
          "column_header": False, "row_header": True, "row_section": False, "text": "Drive"},
         {"start_row_offset_idx": 1, "start_col_offset_idx": 1, "row_span": 1, "col_span": 1,
          "column_header": False, "row_header": False, "row_section": False, "text": "Sprocket"},
-        {"start_row_offset_idx": 1, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
-         "column_header": False, "row_header": False, "row_section": False, "text": "Teal"},
-        {"start_row_offset_idx": 2, "start_col_offset_idx": 1, "row_span": 1, "col_span": 1,
-         "column_header": False, "row_header": False, "row_section": True, "text": "Gear"},
-        {"start_row_offset_idx": 2, "start_col_offset_idx": 2, "row_span": 1, "col_span": 1,
-         "column_header": False, "row_header": False, "row_section": False, "text": "Brass"},
     ]
     minimal_cells = [
-        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "text": "Code"},
         {"start_row_offset_idx": 0, "start_col_offset_idx": 1, "text": "W-12"},
+        {"start_row_offset_idx": 0, "start_col_offset_idx": 0, "text": "Code"},
     ]
     document = ocr.json()
     document["tables"] = [
@@ -1263,9 +1266,10 @@ def test_ocr_keeps_table_grid_with_positions_spans_and_headers(store, root, fake
     world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
     job, _ = run(store, root, fake)
     decide(store, job, judge("content"))
+    # The label check stays order-insensitive even when rows appear in another order.
     transcribe_pictures(store, job, reader(fake), [{
         "id": the_picture(store, job), "kind": "table", "reason": "a parts matrix",
-        "rows": [["Part", "Finish"], ["Sprocket", "Teal"], ["Gear", "Brass"]],
+        "rows": [["Gear", "Brass"], ["Part", "Finish"], ["Sprocket", "Teal"]],
     }])
     assert queues.person_queue(store, job)["count"] == 0
 
@@ -1280,25 +1284,13 @@ def test_ocr_keeps_table_grid_with_positions_spans_and_headers(store, root, fake
             "num_rows": 3,
             "num_cols": 3,
             "cells": [
-                {"row": 0, "col": 0, "row_span": 1, "col_span": 2,
-                 "column_header": True, "row_header": False, "row_section": False, "text": "Part"},
-                {"row": 0, "col": 2, "row_span": 1, "col_span": 1,
-                 "column_header": True, "row_header": False, "row_section": False,
-                 "text": "Finish"},
-                {"row": 1, "col": 0, "row_span": 2, "col_span": 1,
-                 "column_header": False, "row_header": True, "row_section": False,
-                 "text": "Drive"},
-                {"row": 1, "col": 1, "row_span": 1, "col_span": 1,
-                 "column_header": False, "row_header": False, "row_section": False,
-                 "text": "Sprocket"},
-                {"row": 1, "col": 2, "row_span": 1, "col_span": 1,
-                 "column_header": False, "row_header": False, "row_section": False,
-                 "text": "Teal"},
-                {"row": 2, "col": 1, "row_span": 1, "col_span": 1,
-                 "column_header": False, "row_header": False, "row_section": True, "text": "Gear"},
-                {"row": 2, "col": 2, "row_span": 1, "col_span": 1,
-                 "column_header": False, "row_header": False, "row_section": False,
-                 "text": "Brass"},
+                {"row": 0, "col": 0, "col_span": 2, "column_header": True, "text": "Part"},
+                {"row": 0, "col": 2, "column_header": True, "text": "Finish"},
+                {"row": 1, "col": 0, "row_span": 2, "row_header": True, "text": "Drive"},
+                {"row": 1, "col": 1, "text": "Sprocket"},
+                {"row": 1, "col": 2, "text": "Teal"},
+                {"row": 2, "col": 1, "row_section": True, "text": "Gear"},
+                {"row": 2, "col": 2, "text": "Brass"},
             ],
         },
         {
@@ -1309,13 +1301,73 @@ def test_ocr_keeps_table_grid_with_positions_spans_and_headers(store, root, fake
             ],
         },
     ]
+    # Readers treat missing spans as 1 and missing header flags as False.
+    reconstructed = [
+        (c["row"], c["col"], c.get("row_span", 1), c.get("col_span", 1),
+         c.get("column_header", False), c.get("row_header", False),
+         c.get("row_section", False), c["text"])
+        for c in saved["tables"][0]["cells"]
+    ]
+    expected_from_docling = sorted(
+        (c["start_row_offset_idx"], c["start_col_offset_idx"], c["row_span"], c["col_span"],
+         c["column_header"], c["row_header"], c["row_section"], c["text"])
+        for c in full_cells
+    )
+    assert reconstructed == expected_from_docling
     assert state.ocr(sha) == expected_texts
-    assert saved["texts"] == expected_texts
 
     jev = says("holds")
     decide(store, job, jev)
     ((jev_state, _),) = jev.asked
     assert jev_state["read_by_ocr"] == expected_texts
+
+
+def test_ocr_compact_large_table_stays_under_state_bytes(store, root, fake, world):
+    headers = ["Item", "Region", "Queue", "Batch", "Status", "Notes"]
+    rows = [headers] + [
+        [f"W-{r:03d}", f"Zone-{r % 4}", f"Q_{r:02d}", f"B{r:02d}", "Active", f"Note {r}"]
+        for r in range(1, 20)
+    ]
+    ocr = Doc()
+    ocr.table(rows)
+    # Match real Docling output, which writes row_section=False on every cell as well.
+    for cell in ocr.d["tables"][0]["data"]["table_cells"]:
+        cell["row_section"] = False
+    world.documents[SCREEN] = ocr.json()
+    world.word(root / "Widget Design v1.0.docx", {"rId1": SCREEN})
+    job, _ = run(store, root, fake)
+    decide(store, job, judge("content"))
+    transcribe_pictures(store, job, reader(fake), [
+        {"id": the_picture(store, job), "kind": "table", "reason": "a large matrix",
+         "rows": rows[:3]}])
+    assert queues.person_queue(store, job)["count"] == 0
+
+    sha = hashlib.sha256(SCREEN).hexdigest()
+    state = DiagramState(store.directory / job)
+    saved = json.loads((state.directory / "ocr" / f"{sha}.json").read_text(encoding="utf-8"))
+    assert saved["texts"] == [cell for row in rows for cell in row]
+    (table,) = saved["tables"]
+    assert (table["num_rows"], table["num_cols"]) == (20, 6)
+    assert len(table["cells"]) == 120
+    for cell in table["cells"]:
+        assert cell.get("row_span") != 1 and cell.get("col_span") != 1
+        assert cell.get("column_header") is not False
+        assert cell.get("row_header") is not False
+        assert cell.get("row_section") is not False
+    # Compact tables (and the full reading including texts) stay well under STATE_BYTES.
+    assert json_bytes(saved["tables"]) < STATE_BYTES
+    assert json_bytes(saved) < STATE_BYTES
+    # Verbose cells carrying all defaults on this same table would have exceeded STATE_BYTES.
+    verbose = [{
+        "num_rows": 20, "num_cols": 6,
+        "cells": [
+            {"row": c["row"], "col": c["col"], "row_span": 1, "col_span": 1,
+             "column_header": c.get("column_header", False), "row_header": False,
+             "row_section": False, "text": c["text"]}
+            for c in table["cells"]
+        ],
+    }]
+    assert json_bytes(verbose) > STATE_BYTES
 
 
 def test_ocr_without_tables_saves_empty_tables_and_old_flat_readings_still_load(

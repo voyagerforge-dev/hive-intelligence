@@ -186,23 +186,33 @@ def _table_cell(cell: Mapping[str, Any]) -> dict[str, Any]:
     for source, target in (
         ("start_row_offset_idx", "row"),
         ("start_col_offset_idx", "col"),
-        ("row_span", "row_span"),
-        ("col_span", "col_span"),
     ):
         number = _int(cell.get(source))
         if number is not None:
             out[target] = number
+    for span in ("row_span", "col_span"):
+        number = _int(cell.get(span))
+        if number is not None and number > 1:
+            out[span] = number
     for flag in ("column_header", "row_header", "row_section"):
-        value = cell.get(flag)
-        if isinstance(value, bool):
-            out[flag] = value
+        if cell.get(flag) is True:
+            out[flag] = True
     text = cell.get("text")
     out["text"] = "" if text is None else str(text)
     return out
 
 
+def _cell_order(cell: Mapping[str, Any]) -> tuple[int, int, int]:
+    row = _int(cell.get("row"))
+    col = _int(cell.get("col"))
+    if row is not None and col is not None:
+        return (0, row, col)
+    return (1, row if row is not None else 0, col if col is not None else 0)
+
+
 def _read_tables(document: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Each table that Docling saw in a picture, from its own `table_cells` fields."""
+    """Each table that Docling saw in a picture, from its own `table_cells` fields,
+    sorted in `(row, col)` reading order with default-valued cell keys omitted."""
     tables: list[dict[str, Any]] = []
     for table in document.get("tables") or []:
         if not isinstance(table, Mapping):
@@ -213,6 +223,7 @@ def _read_tables(document: Mapping[str, Any]) -> list[dict[str, Any]]:
         cells = [_table_cell(c) for c in data.get("table_cells") or [] if isinstance(c, Mapping)]
         if not cells:
             continue
+        cells.sort(key=_cell_order)
         entry: dict[str, Any] = {}
         for key in ("num_rows", "num_cols"):
             number = _int(data.get(key))
