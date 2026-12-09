@@ -1094,8 +1094,11 @@ that writes the diagram records closes it.
    the picture and the text in it. Jev does not see the picture.
 3. **Claude** gets each picture that no text speaks of and each picture that Jev does not settle.
    It sees the picture.
-4. **A person** gets a picture only when a failed label check is withheld as credential-like or not
-   confirmed by a second look. See [Standing disagreement rules](#standing-disagreement-rules).
+4. **A person** gets a picture when a failed label check is withheld as credential-like or not
+   confirmed by a second look. A person also gets a picture when Claude contradicts an earlier
+   verdict that did not come from Jev, for example after a person rejected a label check. A
+   disagreement between Jev and Claude about a picture never reaches a person. See
+   [Standing disagreement rules](#standing-disagreement-rules).
 
 ### Transcription
 
