@@ -5,7 +5,7 @@
         transcriptions.jsonl  what Claude read from pictures
         reused.jsonl          decisions that an earlier job made about the same pictures
         pictures/             each picture as the session opens it
-        ocr/                  the text that OCR read in a picture
+        ocr/                  the text that OCR read in a picture, and its table grids
         records/              the diagram records, rebuilt after each change
         ledger.jsonl          every shape and picture and its state
     <jobs>/pictures/<namespace>/<sha256>.json
