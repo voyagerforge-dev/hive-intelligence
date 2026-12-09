@@ -58,6 +58,7 @@ hiveingest coverage <job>
 | `answer <job> <decision> <choice> --reason TEXT [--confirmed LABEL ...]` | records the answer of Claude; `--confirmed` lists the flagged labels confirmed by a second look at a failed picture check |
 | `queue <job>` | prints the items that wait for a person |
 | `settle <job> <decision> <choice> --reason TEXT` | records the answer of a person |
+| `apply-rules <job> [--dry-run]` | settles the items of an earlier run that the [standing disagreement rules](#standing-disagreement-rules) cover, from the answers already kept and with no model call; `--dry-run` writes nothing |
 | `extract <job> [PATH ...] [--namespace NAME]` | makes [document records](#document-records) and prints what it made |
 | `extract-sheets <job> [PATH ...] [--namespace NAME]` | makes [mapping records and table records](#mapping-and-table-records) and prints what it made |
 | `elements <job> <document> [--state STATE] [--offset N] [--limit N]` | prints a page of the elements of one record (`--offset` 0, `--limit` 20, max 100) |
