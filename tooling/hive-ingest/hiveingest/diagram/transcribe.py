@@ -14,11 +14,9 @@ from hiveingest import records as records_store
 from hiveingest.diagram.labels import unfound
 from hiveingest.diagram.publish import current, publish
 from hiveingest.diagram.resolve import (
-    ACCEPT,
     CONTENT_CHOICE,
     DECORATION_CHOICE,
     PICTURE_OPTIONS,
-    REJECT,
     SECRET_WHY,
     WAIT_TRANSCRIPTION,
     Picture,
@@ -30,12 +28,15 @@ from hiveingest.excerpt import bounded
 from hiveingest.extraction import RUNNING
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
+    ACCEPT,
     CHECK,
+    CHECK_SECOND_LOOK_OPTIONS,
     CODE,
     DECIDED,
     FAILED_CHECK,
     PERSON,
     PICTURE,
+    REJECT,
     WAITING_CLAUDE,
     Decision,
     last_number,
@@ -208,9 +209,10 @@ class _Taking:
         self.number = last_number(job.decisions)
 
     def decision(self, kind: str, picture: Picture, options: dict[str, str], ref: str,
-                 about: str) -> Decision:
+                 about: str, disagreement_options: Sequence[str] | None = None) -> Decision:
         self.number += 1
-        made = Decision.new(f"d-{self.number:04d}", kind, picture.paths, options)
+        made = Decision.new(f"d-{self.number:04d}", kind, picture.paths, options,
+                            disagreement_options)
         made.ref, made.about = ref, about
         made.view = str(self.store.directory / self.job_id / str(picture.view))
         return made
@@ -231,15 +233,23 @@ class _Taking:
         self.store.save_decision(self.job_id, decision)
 
     def check(self, picture: Picture, number: int, missing: Sequence[str], secret: bool) -> None:
-        decision = self.decision(CHECK, picture, {}, f"{picture.sha256}:{number}",
-                                 f"the transcription of the picture {picture.id}")
         listed = ", ".join(repr(label) for label in missing[:10])
         more = f" and {len(missing) - 10} more" if len(missing) > 10 else ""
         if secret:
             listed, more = f"{len(missing)} labels, withheld: they may hold credentials", ""
         why = f"labels that Claude read are nowhere in the files nor in OCR: {listed}{more}"
-        decision.step(CODE, "escalated", why=why, check="labels found in the files")
-        decision.to_person(FAILED_CHECK, [ACCEPT, REJECT], why)
+        if not secret:
+            decision = self.decision(
+                CHECK, picture, CHECK_SECOND_LOOK_OPTIONS, f"{picture.sha256}:{number}",
+                f"the transcription of the picture {picture.id}", [ACCEPT, REJECT])
+            decision.step(CODE, "escalated", why=why, check="labels found in the files",
+                          state={"flagged_labels": list(missing)})
+            decision.to_claude(why)
+        else:
+            decision = self.decision(CHECK, picture, {}, f"{picture.sha256}:{number}",
+                                     f"the transcription of the picture {picture.id}")
+            decision.step(CODE, "escalated", why=why, check="labels found in the files")
+            decision.to_person(FAILED_CHECK, [ACCEPT, REJECT], why)
         self.store.save_decision(self.job_id, decision)
 
 

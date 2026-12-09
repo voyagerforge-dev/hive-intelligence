@@ -18,6 +18,8 @@ from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     BLOAT,
     CARD_OVERRIDE,
+    CHECK,
+    CHECK_CONFIRM,
     CODE,
     EXCLUDE,
     FAILED_CHECK,
@@ -57,6 +59,11 @@ def _files(decision: Decision) -> dict[str, object]:
 def _excerpt(decision: Decision) -> dict[str, object]:
     if decision.excerpt is None:
         return {"excerpt": None}
+    if decision.kind == CHECK:
+        flagged = list(decision.excerpt.get("flagged_labels", []))
+        listed = bounded({"flagged_labels": flagged}, EXCERPT_BYTES)["flagged_labels"]
+        return {"excerpt": {"flagged_labels": listed,
+                            "flagged_labels_not_listed": len(flagged) - len(listed)}}
     limit = _PLACEMENT_BYTES if decision.kind == PLACEMENT else EXCERPT_BYTES
     return {"excerpt": bounded(decision.excerpt, limit)}
 
@@ -117,12 +124,29 @@ def _check(decision: Decision, choice: object, reason: object,
     return str(choice), message(" ".join(reason.split()))[:1000]
 
 
+def _confirmed(decision: Decision, choice: str, value: object) -> list[str]:
+    if decision.kind != CHECK:
+        if value is not None:
+            raise LadderError(
+                f"decision {decision.id}: 'confirmed' applies only to a picture check")
+        return []
+    if value is None:
+        if choice == CHECK_CONFIRM:
+            raise LadderError(
+                f"decision {decision.id}: to confirm a check, give 'confirmed': every flagged "
+                "label that a fresh look at the picture confirms")
+        return []
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise LadderError(f"decision {decision.id}: 'confirmed' must be a list of labels")
+    return [message(" ".join(item.split())) for item in value]
+
+
 def answer(store: JobStore, job_id: str,
            answers: Sequence[Mapping[str, object]]) -> dict[str, object]:
     """Take Claude's answers. All of them are checked first: one bad answer applies none."""
     with store.locked(job_id):
         job = store.load(job_id)
-        checked: dict[str, tuple[Decision, str, str]] = {}
+        checked: dict[str, tuple[Decision, str, str, list[str]]] = {}
         for given in answers:
             decision = _find(job, given.get("id"), WAITING_CLAUDE, "Claude")
             if decision.kind == PICTURE:
@@ -133,21 +157,26 @@ def answer(store: JobStore, job_id: str,
                 raise LadderError(f"decision {decision.id} is answered twice")
             choice, reason = _check(
                 decision, given.get("choice"), given.get("reason"), list(decision.options))
-            checked[decision.id] = (decision, choice, reason)
-        for decision, choice, reason in checked.values():
-            decision.claude_answers(choice, reason)
+            confirmed = _confirmed(decision, choice, given.get("confirmed"))
+            checked[decision.id] = (decision, choice, reason, confirmed)
+        for decision, choice, reason, confirmed in checked.values():
+            if decision.kind == CHECK:
+                decision.claude_checks(choice, reason, confirmed)
+            else:
+                decision.claude_answers(choice, reason)
             if decision.kind == PLACEMENT:
                 placement.check_duplicate(decision)
             store.save_decision(job_id, decision)
         placement.publish(store, job_id)
-        publish(store, job_id)
-        if any(d.kind == BLOAT for d, _, _ in checked.values()):
+        diagrams = publish(store, job_id)
+        if any(d.kind == BLOAT for d, _, _, _ in checked.values()):
             clean(store.load(job_id))
         store.publish(job_id)
         counts = ladder_counts(store.load(job_id))
-    to_person = sum(1 for d, _, _ in checked.values() if d.status == WAITING_PERSON)
+    to_person = sum(1 for d, _, _, _ in checked.values() if d.status == WAITING_PERSON)
     return {"job": job_id, "answered": len(checked), "decided": len(checked) - to_person,
-            "sent_to_person": to_person, **counts}
+            "sent_to_person": to_person, **counts,
+            **({"next": "decide"} if diagrams and diagrams.questions else {})}
 
 
 def person_queue(store: JobStore, job_id: str) -> dict[str, object]:

@@ -38,6 +38,7 @@ from hiveingest.placement.gaps import find_gaps
 from hiveingest.placement.place import place_record
 from hiveingest.registry import ClaimConflictError
 from hiveingest.routing import decide
+from hiveingest.rules import apply_standing_rules
 from hiveingest.scan import ScanError, scan_folder
 from hiveingest.sheets.extract import extract_sheets
 from hiveingest.summary import coverage
@@ -115,6 +116,17 @@ def _parser() -> argparse.ArgumentParser:
         given.add_argument("decision")
         given.add_argument("choice")
         given.add_argument("--reason", required=True)
+        if name == "answer":
+            given.add_argument(
+                "--confirmed", action="append", default=None,
+                help="flagged label confirmed by a second look at a picture check (repeatable)")
+    rules = commands.add_parser(
+        "apply-rules",
+        help="settle the items of a job that the standing disagreement rules cover, from the "
+             "answers already kept, with no model call")
+    rules.add_argument("job")
+    rules.add_argument("--dry-run", action="store_true",
+                       help="report what would settle and change nothing")
     back = commands.add_parser(
         "restore", help="a person restores a left-out element of a record with a correction")
     back.add_argument("job")
@@ -204,9 +216,13 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "queue":
         return queues.person_queue(store, args.job)
     if args.command == "answer":
-        return queues.answer(
-            store, args.job,
-            [{"id": args.decision, "choice": args.choice, "reason": args.reason}])
+        payload: dict[str, object] = {
+            "id": args.decision, "choice": args.choice, "reason": args.reason}
+        if args.confirmed is not None:
+            payload["confirmed"] = args.confirmed
+        return queues.answer(store, args.job, [payload])
+    if args.command == "apply-rules":
+        return apply_standing_rules(store, args.job, args.dry_run)
     if args.command == "gaps":
         return find_gaps(args.corpus, args.scope, args.eval_reports)
     if args.command == "place":

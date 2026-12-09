@@ -53,7 +53,8 @@ INSTRUCTIONS = (
     "7. pending_pictures: open each picture at 'view' with your file reading tool, then call "
     "transcribe_pictures. Say 'decoration' for a picture that holds no information. Write each "
     "label exactly as the picture shows it, and only what you can see: each label is checked "
-    "against the files. Repeat until no picture waits. "
+    "against the files. A failed label check waits in pending_decisions for a second fresh look "
+    "(unless withheld as credential-like). Repeat until no picture waits. "
     "8. decide once more: Jev checks every edge and text that you transcribed, and a "
     "transcribed record appears only after that. Then pending_decisions again, and answer what "
     "waits. "
@@ -81,6 +82,7 @@ class Answer(TypedDict):
     id: str
     choice: str
     reason: str
+    confirmed: NotRequired[list[str]]
 
 
 class Change(TypedDict):
@@ -161,6 +163,9 @@ def build_server(store: JobStore, reader: DoclingReader,
     @server.tool()
     async def answer_decisions(job: str, answers: list[Answer]) -> dict[str, object]:
         """Give your answer to waiting decisions: the id, one of its options and your reason.
+        For a picture label check ('check'), answer 'confirm' only with 'confirmed': every flagged
+        label that a fresh look at the picture confirms. A check that still holds a flagged label
+        goes to a person.
 
         All answers are checked first, and one bad answer applies none.
         """
@@ -330,8 +335,11 @@ def build_server(store: JobStore, reader: DoclingReader,
         and edges from one node id to another, with a label if the picture shows one), 'table'
         (rows of cells) or 'screenshot' (the labels that it shows).
         All items are checked first, and one bad item applies none. A label that neither the
-        files nor OCR hold sends the picture to the person queue. A transcribed record appears
-        only after decide has checked its edges and texts.
+        files nor OCR hold fails the label check: a check waits in pending_decisions for a second
+        fresh look and is accepted only if every flagged label is confirmed (otherwise it stays
+        open in the person queue); when labels are withheld as credential-like, it goes straight
+        to the person queue. A transcribed record appears only after decide has checked its edges
+        and texts.
         """
         return await anyio.to_thread.run_sync(transcribe_pictures, store, job, reader, pictures)
 

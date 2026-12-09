@@ -465,19 +465,15 @@ def test_claude_removes_what_jev_could_not_settle(store, tmp_path):
     assert SIGN_OFF not in text_of(store, job)
 
 
-def test_a_disagreement_waits_for_a_person_and_their_answer_applies(store, tmp_path):
+def test_a_disagreement_settles_keep_and_no_person_sees_it(store, tmp_path):
     job = single(store, tmp_path, SIGN_OFF)
     judged(store, job, Nouls(lambda _: 0.25))
     (waiting,) = queues.pending(store, job)["decisions"]
-    queues.answer(store, job, [{"id": waiting["id"], "choice": "keep", "reason": "it matters"}])
+    reply = queues.answer(
+        store, job, [{"id": waiting["id"], "choice": "keep", "reason": "it matters"}])
+    assert reply["decided"] == 1 and reply["sent_to_person"] == 0
+    assert queues.person_queue(store, job)["count"] == 0
     assert SIGN_OFF in text_of(store, job) and removed(store, job) == []
-    (item,) = queues.person_queue(store, job)["items"]
-    assert (item["kind"], item["options"]) == ("disagreement", ["keep", "remove"])
-    draft = (store.load(job).draft_path(item["id"])).read_text()
-    assert "acme/doc/widget-design@v1.0#p1" in draft and "probability 0.75" in draft
-    queues.settle(store, job, item["id"], "remove", "it is a form")
-    (entry,) = removed(store, job)
-    assert entry["actor"] == "person" and "probability" not in entry
 
 
 @pytest.mark.parametrize("reply", [

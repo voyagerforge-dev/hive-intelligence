@@ -31,7 +31,10 @@ from hiveingest.ladder import (
     EDGE,
     JEV,
     PICTURE,
+    RULE_WITHHELD_EDGE,
+    RULE_WITHHELD_PICTURE,
     TEXT,
+    WRONG,
     Decision,
     LadderStopped,
     Thresholds,
@@ -78,8 +81,9 @@ class _Run:
                 "are saved. Correct the Hive Jev key or the request, then run decide again."
             ) from None
         for decision, _ in questions:
-            self.asked += decision.steps[-1]["actor"] == JEV
-            self.transient += bool(decision.steps[-1].get("transient"))
+            self.asked += any(s["actor"] == JEV for s in decision.steps)
+            self.transient += any(s["actor"] == JEV and bool(s.get("transient"))
+                                  for s in decision.steps)
             self.store.save_decision(self.job_id, decision)
 
     def picture(self, picture: Picture) -> None:
@@ -90,7 +94,7 @@ class _Run:
         assert evidence is not None, "a picture that no text speaks of does not wait for decide"
         if picture.secret:
             decision.step(CODE, "escalated", why=SECRET_WHY)
-            decision.to_claude(SECRET_WHY)
+            decision.settle_by_rule(RULE_WITHHELD_PICTURE, CONTENT_CHOICE, "not verified")
             self.store.save_decision(self.job_id, decision)
             return
         decision.step(CODE, "escalated", why="no code rule settles it")
@@ -108,7 +112,10 @@ class _Run:
             if question.secret:
                 decision.step(CODE, "escalated", why=SECRET_WHY)
                 if question.claim is None:
-                    decision.to_claude(SECRET_WHY)
+                    if question.kind == EDGE:
+                        decision.settle_by_rule(RULE_WITHHELD_EDGE, WRONG, "not verified")
+                    else:
+                        decision.to_claude(SECRET_WHY)
                 else:
                     decision.decide(CLAUDE, HOLDS, question.claim)
                 self.store.save_decision(self.job_id, decision)
