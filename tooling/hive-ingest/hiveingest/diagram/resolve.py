@@ -35,6 +35,7 @@ from hiveingest.ladder import (
     HOLDS,
     REJECT,
     RULE_EDGE_DOUBTED,
+    RULE_WITHHELD_PICTURE,
     TEXT,
     WAITING_CLAUDE,
     WAITING_PERSON,
@@ -61,11 +62,12 @@ TEXT_OPTIONS = {
 # What became of a picture.
 DECORATION, TRANSCRIPT, LABELS = "decoration", "transcribed", "labels only"
 PREVIEW, UNREAD = "read from its drawing", "not read"
+NOT_VERIFIED = "not verified"
 WAIT_DECIDE = "waiting for decide"
 WAIT_TRANSCRIPTION = "waiting for transcription"
 WAIT_SECOND_LOOK = "waiting for second look"
 WAIT_PERSON = "waiting for a person"
-PICTURE_STATES = (DECORATION, TRANSCRIPT, LABELS, PREVIEW, UNREAD, WAIT_DECIDE,
+PICTURE_STATES = (DECORATION, TRANSCRIPT, LABELS, PREVIEW, UNREAD, NOT_VERIFIED, WAIT_DECIDE,
                   WAIT_TRANSCRIPTION, WAIT_SECOND_LOOK, WAIT_PERSON)
 _WAITING = {
     WAIT_DECIDE: "waits for decide: whether it is content is not judged yet",
@@ -281,6 +283,9 @@ def _verdict(picture: Picture, decisions: Mapping[str, Decision],
         picture.state, picture.transcription = WAIT_PERSON, latest
     elif own is not None and own.status == DECIDED and own.choice == DECORATION_CHOICE:
         picture.state, picture.actor, picture.reason = DECORATION, own.actor, own.why
+        return
+    elif own is not None and own.status == DECIDED and own.rule == RULE_WITHHELD_PICTURE:
+        picture.state, picture.actor, picture.reason = NOT_VERIFIED, own.actor, own.why
         return
     elif latest is not None:
         picture.transcription, picture.check = latest, check

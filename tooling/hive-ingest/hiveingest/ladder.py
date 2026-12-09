@@ -234,6 +234,22 @@ class Decision:
             return True
         return False
 
+    def settle_queued_disagreement(self) -> bool:
+        """Apply a standing disagreement rule to a disagreement that already waits for a person,
+        from the two answers its steps hold. Returns whether it settled."""
+        if self.status != WAITING_PERSON or self.person_kind != DISAGREEMENT:
+            return False
+        jev = next((s for s in reversed(self.steps) if s["actor"] == JEV
+                    and s["outcome"] in ("decided", "leaned") and "answer" in s), None)
+        claude = next((s for s in reversed(self.steps) if s["actor"] == CLAUDE
+                       and s["outcome"] in ("claimed", "disagreed")), None)
+        if jev is None or claude is None or not self._settle_disagreement(
+                str(jev["answer"]), str(jev.get("why", "")),
+                str(claude["answer"]), str(claude.get("why", ""))):
+            return False
+        self.person_kind, self.person_options = None, []
+        return True
+
     def to_claude(self, why: str) -> None:
         self.status, self.escalation = WAITING_CLAUDE, why
 
@@ -300,12 +316,11 @@ class Decision:
     def claim(self) -> dict[str, Any] | None:
         return next((s for s in reversed(self.steps) if s["outcome"] == "claimed"), None)
 
-    def claude_disputes(self, choice: str, reason: str, *,
-                        disagreement_rules: bool = True) -> None:
+    def claude_disputes(self, choice: str, reason: str) -> None:
         """Claude, looking for itself, contradicts what was decided."""
         prior_actor, prior_choice, prior_why = self.actor, self.choice, self.why
         self.step(CLAUDE, "disagreed", answer=choice, why=reason)
-        if (disagreement_rules and prior_actor == JEV and prior_choice is not None
+        if (prior_actor == JEV and prior_choice is not None
                 and self._settle_disagreement(prior_choice, prior_why, choice, reason)):
             return
         self.to_person(DISAGREEMENT, self.disagreement_options,
@@ -313,8 +328,7 @@ class Decision:
         self.actor = self.choice = None
 
     def jev_read(self, parsed: tuple[str, dict[str, float], float] | None, asked: dict[str, Any],
-                 floors: Thresholds, abstain: str, alone: Collection[str], *,
-                 disagreement_rules: bool = True) -> None:
+                 floors: Thresholds, abstain: str, alone: Collection[str]) -> None:
         """Take Jev's answer to a question in which `abstain` means that it cannot tell. Jev
         decides alone only a choice in `alone`. Against a claim of Claude, a side of Jev for
         another choice is a disagreement."""
@@ -340,9 +354,7 @@ class Decision:
             return
         if side and choice != claim["answer"]:
             self.step(JEV, "leaned", why=why, **asked)
-            if (disagreement_rules
-                    and self._settle_disagreement(
-                        choice, why, str(claim["answer"]), str(claim["why"]))):
+            if self._settle_disagreement(choice, why, str(claim["answer"]), str(claim["why"])):
                 return
             self.to_person(DISAGREEMENT, self.disagreement_options, "Jev and Claude disagree")
         elif sure:
@@ -358,55 +370,39 @@ class Decision:
         else:
             self.decide(CLAUDE, str(claim["answer"]), str(claim["why"]))
 
-    def claude_answers(self, choice: str, reason: str, *,
-                       disagreement_rules: bool = True) -> None:
+    def claude_answers(self, choice: str, reason: str) -> None:
         side = self.jev_side()
         if side is not None and side["answer"] != choice:
             self.step(CLAUDE, "disagreed", answer=choice, why=reason)
-            if (disagreement_rules
-                    and self._settle_disagreement(
-                        str(side["answer"]), str(side.get("why", "")), choice, reason)):
+            if self._settle_disagreement(
+                    str(side["answer"]), str(side.get("why", "")), choice, reason):
                 return
             self.to_person(DISAGREEMENT, self.disagreement_options, "Jev and Claude disagree")
             return
         self.step(CLAUDE, "decided", answer=choice, why=reason)
         self.decide(CLAUDE, choice, reason)
 
-    def claude_checks(self, choice: str, reason: str,
-                      confirmed: Sequence[str] | None = None, *,
-                      disagreement_rules: bool = True) -> None:
+    def claude_checks(self, choice: str, reason: str, confirmed: Sequence[str]) -> None:
         """Take Claude's second fresh look at a failed picture label check.
 
-        Accepted only when standing rules are enabled, Claude chooses `confirm`, and every
-        flagged label is confirmed. Otherwise the check stays open in the person queue.
+        Accepted only when Claude chooses `confirm` and names every flagged label as confirmed.
+        Otherwise the check stays open in the person queue.
         """
         flagged = [str(label) for label in (self.excerpt or {}).get("flagged_labels", [])]
-        if confirmed is not None:
-            seen = {" ".join(label.split()) for label in confirmed}
-            matched = [label for label in flagged if " ".join(label.split()) in seen]
-            missing = [label for label in flagged if " ".join(label.split()) not in seen]
-        elif choice == CHECK_CONFIRM:
-            matched, missing = list(flagged), []
-        else:
-            matched, missing = [], list(flagged)
-        if disagreement_rules and choice == CHECK_CONFIRM and flagged and not missing:
+        seen = {" ".join(label.split()) for label in confirmed}
+        matched = [label for label in flagged if " ".join(label.split()) in seen]
+        missing = [label for label in flagged if " ".join(label.split()) not in seen]
+        if choice == CHECK_CONFIRM and flagged and not missing:
             self.step(CLAUDE, "confirmed", answer=CHECK_CONFIRM, confirmed=matched, why=reason)
             self.settle_by_rule(
                 RULE_PICTURE_CHECK_SECOND_LOOK, ACCEPT,
                 f"{reason} (second look confirmed all {len(flagged)} flagged label(s))")
             return
-        detail: dict[str, Any] = {"answer": CHECK_UNCONFIRMED, "why": reason}
-        if confirmed is not None:
-            detail.update(confirmed=matched, unconfirmed=missing)
-        self.step(CLAUDE, "checked", **detail)
-        if confirmed is not None:
-            note = (f"{self.escalation}; second look confirmed {len(matched)} of "
-                    f"{len(flagged)} flagged labels")
-        elif not disagreement_rules:
-            note = self.escalation
-        else:
-            note = f"{self.escalation}; second look did not confirm every flagged label"
-        self.to_person(FAILED_CHECK, [ACCEPT, REJECT], note)
+        self.step(CLAUDE, "checked", answer=CHECK_UNCONFIRMED, why=reason,
+                  confirmed=matched, unconfirmed=missing)
+        self.to_person(FAILED_CHECK, [ACCEPT, REJECT],
+                       f"{self.escalation}; second look confirmed {len(matched)} of "
+                       f"{len(flagged)} flagged labels")
 
     def person_answers(self, choice: str, reason: str) -> None:
         self.step(PERSON, "decided", answer=choice, why=reason)
@@ -415,8 +411,7 @@ class Decision:
 
 def ask_jev_together(client: SystemOne, state: dict[str, Any],
                      questions: Sequence[tuple[Decision, str]], floors: Thresholds,
-                     abstain: tuple[str, str], alone: Collection[str], *,
-                     disagreement_rules: bool = True) -> None:
+                     abstain: tuple[str, str], alone: Collection[str]) -> None:
     """One request with a Choice for each decision, over one shared state. `abstain` is the
     (name, description) of the option that means Jev cannot tell; the options of a decision are
     what Claude and a person choose from. A permanent error propagates."""
@@ -438,8 +433,7 @@ def ask_jev_together(client: SystemOne, state: dict[str, Any],
                   if response else None)
         detail = {"model": (response.model if response else None) or MODEL,
                   "question": asked[decision.id], "state": state}
-        decision.jev_read(parsed, detail, floors, abstain[0], alone,
-                          disagreement_rules=disagreement_rules)
+        decision.jev_read(parsed, detail, floors, abstain[0], alone)
 
 
 def ask_jev_nouls(client: SystemOne, state: dict[str, Any],

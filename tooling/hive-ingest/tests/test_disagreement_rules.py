@@ -1,6 +1,5 @@
-"""Standing disagreement rules: each rule settles automatically by default, records which rule
-settled it and why, and can be turned off with `--no-disagreement-rules` /
-`disagreement_rules=False`. Every fixture here is synthetic; Docling and Jev are fakes."""
+"""Standing disagreement rules: each rule settles automatically, and records which rule settled
+it and why. Every fixture here is synthetic; Docling and Jev are fakes."""
 import json
 from pathlib import Path
 
@@ -9,7 +8,13 @@ import pytest
 from hiveingest import queues
 from hiveingest.cli import main
 from hiveingest.diagram.extract import extract_diagrams, list_diagram_elements
-from hiveingest.diagram.transcribe import transcribe_pictures
+from hiveingest.diagram.publish import current
+from hiveingest.diagram.resolve import SECRET_WHY, picture_counts
+from hiveingest.diagram.transcribe import (
+    TranscriptionError,
+    pending_pictures,
+    transcribe_pictures,
+)
 from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
 from hiveingest.document.extract import extract_documents
 from hiveingest.extraction import list_elements
@@ -30,6 +35,7 @@ from hiveingest.ladder import (
     Thresholds,
 )
 from hiveingest.routing import decide
+from hiveingest.rules import apply_standing_rules
 from hiveingest.scan import scan_folder
 from hiveingest.summary import LIST_LIMIT, coverage
 from tests import builders as b
@@ -44,6 +50,7 @@ from tests.test_diagrams import (
     claims,
     flow_transcription,
     judge,
+    legacy_disagreement,
     never_jev,
     picture_record,
     records,
@@ -51,7 +58,6 @@ from tests.test_diagrams import (
     the_picture,
     transcribed,
 )
-from tests.test_server import drive
 
 FLOORS = Thresholds(act=0.9, lean=0.6)
 
@@ -210,7 +216,8 @@ def test_rule_failed_picture_check_accepted_only_when_every_flagged_label_confir
     (waiting,) = queues.pending(store, job)["decisions"]
     assert waiting["kind"] == "check"
     assert Path(waiting["path"]).read_bytes() == FLOW
-    assert waiting["excerpt"] == {"flagged_labels": ["Billing Engine", "Invoice Queue"]}
+    assert waiting["excerpt"] == {"flagged_labels": ["Billing Engine", "Invoice Queue"],
+                                  "flagged_labels_not_listed": 0}
     # Jev is not asked before the second look settles the labels.
     decide(store, job, never_jev)
     assert records(store, job) == {}
@@ -324,65 +331,24 @@ def test_rule_withheld_picture_settles_content_not_verified(store, root, fake, w
     job = run_diagrams(store, root, fake)
     summary = decide(store, job, never_jev)
     assert summary["ladder"]["waiting_for_claude"] == 0
-    assert queues.pending(store, job)["count"] == 0
     assert queues.person_queue(store, job)["count"] == 0
     assert summary["ladder"]["settled_by_rule"]["rules"][RULE_WITHHELD_PICTURE] == 1
+    assert pending_pictures(store, job)["count"] == 0
+    resolved = current(store.load(job))
+    (picture,) = resolved.pictures.values()
+    assert picture.state == "not verified"
+    assert picture_counts(resolved)["waiting"] == {
+        "decide": 0, "transcription": 0, "second_look": 0, "person": 0}
+    with pytest.raises(TranscriptionError, match="waiting for transcription"):
+        transcribe_pictures(store, job, reader(fake), [flow_transcription(picture.id)])
     (decision,) = store.load(job).decisions
     assert (decision.kind, decision.status, decision.actor, decision.choice, decision.why,
             decision.rule) == ("picture", "decided", "code", "content", "not verified",
                                RULE_WITHHELD_PICTURE)
     (pic_entry,) = [e for e in diagram_ledger(store, job) if e["kind"] == "picture"]
-    assert pic_entry["rule"] == RULE_WITHHELD_PICTURE
+    assert (pic_entry["rule"], pic_entry["state"], pic_entry["reason"]) == (
+        RULE_WITHHELD_PICTURE, "gap", "not verified")
     assert "hunter22" not in json.dumps(stored_decisions(store, job))
-
-
-# -- Opt-out setting (--no-disagreement-rules / disagreement_rules=False) -------------------------
-
-def test_opt_out_flag_on_cli_sends_disagreements_and_withheld_items_as_before(
-        store, root, fake, world, capsys):
-    # Withheld picture stays waiting-claude when --no-disagreement-rules is passed.
-    world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW},
-               text="Login screenshot: password = Zx81-hunter22")
-    job = run_diagrams(store, root, fake)
-    assert main(["--jobs-dir", str(store.directory), "--no-disagreement-rules",
-                 "decide", job]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["ladder"]["waiting_for_claude"] == 1
-    assert out["ladder"]["settled_by_rule"]["count"] == 0
-
-
-def test_opt_out_flag_on_cli_bloat_answer_sends_to_person_queue(store, tmp_path, capsys):
-    job = single(store, tmp_path, SIGN_OFF)
-    decide(store, job, Nouls(lambda _: 0.25), thresholds=BLOAT_FLOORS)
-    (waiting,) = queues.pending(store, job)["decisions"]
-    assert main(["--jobs-dir", str(store.directory), "--no-disagreement-rules",
-                 "answer", job, waiting["id"], "keep", "--reason", "needed"]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["sent_to_person"] == 1 and out["person_queue"]["kinds"]["disagreement"] == 1
-    assert out["settled_by_rule"]["count"] == 0
-
-
-def test_opt_out_flag_on_mcp_server_sends_failed_picture_check_to_person_queue(
-        tmp_path, fake, world):
-    folder = tmp_path / "in"
-    world.word(folder / "Widget Design v1.0.docx", {"rId1": FLOW},
-               classes={"rId1": ("flow_chart", 0.99)})
-    job_arg = lambda done: {"job": done[0]["job"]}
-    _, results = drive(tmp_path / "jobs", [
-        ("scan_folder", {"path": str(folder)}),
-        ("extract_documents", lambda done: {"job": done[0]["job"], "namespace": "acme"}),
-        ("extract_diagrams", job_arg),
-        ("pending_pictures", job_arg),
-        ("transcribe_pictures", lambda done: {
-            "job": done[0]["job"],
-            "pictures": [flow_transcription(done[3]["pictures"][0]["id"], nodes=[
-                {"id": "a", "label": "Order Planner"}, {"id": "b", "label": "Billing Engine"}])]}),
-        ("pending_decisions", job_arg),
-        ("person_queue", job_arg),
-    ], "--docling-url", fake.url, "--no-disagreement-rules")
-    waiting, queue = results[5], results[6]
-    assert waiting["count"] == 0
-    assert queue["count"] == 1 and queue["kinds"]["failed-check"] == 1
 
 
 def test_cli_answer_with_confirmed_labels_settles_picture_check(
@@ -478,30 +444,6 @@ def test_summary_lists_all_eight_standing_rules_even_when_zero(store, root):
     assert all(count == 0 for count in settled["rules"].values())
 
 
-def test_opt_out_turns_off_bloat_jev_keep_and_picture_lean_rules(store, root, fake, world, tmp_path):
-    # Bloat Jev=keep, Claude=remove -> person queue when rules are off.
-    bloat_dir = tmp_path / "bloat"
-    bloat_dir.mkdir()
-    bloat_job = single(store, bloat_dir, SIGN_OFF)
-    decide(store, bloat_job, Nouls(lambda _: 0.75), thresholds=BLOAT_FLOORS)
-    (waiting,) = queues.pending(store, bloat_job)["decisions"]
-    reply = queues.answer(
-        store, bloat_job,
-        [{"id": waiting["id"], "choice": "remove", "reason": "looks like a form"}],
-        disagreement_rules=False)
-    assert reply["sent_to_person"] == 1 and reply["settled_by_rule"]["count"] == 0
-
-    # Picture Jev leans decoration, Claude transcribes content -> person queue when rules are off.
-    world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW})
-    pic_job = run_diagrams(store, root, fake)
-    decide(store, pic_job, b.BatchJev(lambda q, s: ("decoration", 0.85)), disagreement_rules=False)
-    transcribe_pictures(
-        store, pic_job, reader(fake), [flow_transcription(the_picture(store, pic_job))],
-        disagreement_rules=False)
-    (item,) = queues.person_queue(store, pic_job)["items"]
-    assert (item["kind"], item["options"]) == ("disagreement", ["decoration", "content"])
-
-
 def test_bad_confirmed_value_applies_none_of_the_batch(store, root, fake, world):
     job, _ = transcribed(store, root, fake, world, nodes=[
         {"id": "a", "label": "Billing Engine"}, {"id": "b", "label": "Invoice Queue"}])
@@ -526,3 +468,155 @@ def test_unknown_standing_rule_in_stored_decision_fails_ladder_gate(store, root)
     with pytest.raises(LadderBug, match="invented-rule"):
         coverage(store, job)
 
+
+
+def test_confirm_without_confirmed_labels_is_refused_and_applies_nothing(
+        store, root, fake, world):
+    job, _ = transcribed(store, root, fake, world, nodes=[
+        {"id": "a", "label": "Billing Engine"}, {"id": "b", "label": "Invoice Queue"}])
+    (waiting,) = queues.pending(store, job)["decisions"]
+    with pytest.raises(LadderError, match="confirmed"):
+        queues.answer(store, job, [
+            {"id": waiting["id"], "choice": "confirm", "reason": "looks fine"}])
+    assert len(queues.pending(store, job)["decisions"]) == 1
+    assert queues.person_queue(store, job)["count"] == 0
+    assert records(store, job) == {}
+
+
+def test_a_second_look_is_told_how_many_flagged_labels_it_was_not_shown(
+        store, root, fake, world):
+    labels = [f"Gadget part {number:03d}" for number in range(200)]
+    job, _ = transcribed(store, root, fake, world, edges=[],
+                         nodes=[{"id": f"n{n}", "label": label} for n, label in enumerate(labels)])
+    (waiting,) = queues.pending(store, job)["decisions"]
+    shown_labels = waiting["excerpt"]["flagged_labels"]
+    hidden = waiting["excerpt"]["flagged_labels_not_listed"]
+    assert hidden > 0 and len(shown_labels) + hidden == len(labels)
+    assert shown_labels == labels[:len(shown_labels)]
+    reply = queues.answer(store, job, [{
+        "id": waiting["id"], "choice": "confirm", "confirmed": shown_labels,
+        "reason": "every label that I was shown is on the picture"}])
+    assert reply["sent_to_person"] == 1 and reply["settled_by_rule"]["count"] == 0
+    (item,) = queues.person_queue(store, job)["items"]
+    assert f"confirmed {len(shown_labels)} of {len(labels)} flagged labels" in item["why"]
+
+
+# -- Applying the rules to a job that already holds open items -----------------------------------
+
+def bloat_job(store, tmp_path, name, jev):
+    folder = tmp_path / name
+    folder.mkdir()
+    job = single(store, folder, SIGN_OFF)
+    decide(store, job, Nouls(lambda _: jev), thresholds=BLOAT_FLOORS)
+    return job
+
+
+@pytest.mark.parametrize(("jev", "claude", "rule"), [
+    (0.25, "keep", RULE_BLOAT_JEV_REMOVE),
+    (0.75, "remove", RULE_BLOAT_JEV_KEEP),
+])
+def test_apply_rules_settles_a_queued_bloat_disagreement_as_the_live_path_does(
+        store, tmp_path, jev, claude, rule):
+    live = bloat_job(store, tmp_path, "live", jev)
+    (waiting,) = queues.pending(store, live)["decisions"]
+    queues.answer(store, live, [{"id": waiting["id"], "choice": claude, "reason": "because"}])
+    queued = bloat_job(store, tmp_path, "queued", jev)
+    legacy_disagreement(store, queued, "bloat", claude, "because")
+    assert queues.person_queue(store, queued)["count"] == 1
+    summary = apply_standing_rules(store, queued)
+    assert (summary["settled"], summary["left_for_person"], summary["dry_run"]) == (1, 0, False)
+    assert summary["rules"][rule] == 1 and sum(summary["rules"].values()) == 1
+    (expected,) = store.load(live).decisions
+    (decision,) = store.load(queued).decisions
+    assert (decision.status, decision.actor, decision.choice, decision.rule, decision.why) == (
+        expected.status, expected.actor, expected.choice, expected.rule, expected.why)
+    assert decision.person_kind is None and decision.steps[-1]["outcome"] == "settled"
+    assert queues.person_queue(store, queued)["count"] == 0
+    assert SIGN_OFF in text_of(store, queued) and removed(store, queued) == []
+    assert coverage(store, queued)["ladder"]["settled_by_rule"]["rules"][rule] == 1
+    again = apply_standing_rules(store, queued)
+    assert (again["settled"], again["left_for_person"]) == (0, 0)
+
+
+def test_apply_rules_dry_run_reports_and_writes_nothing(store, tmp_path):
+    job = bloat_job(store, tmp_path, "queued", 0.25)
+    legacy_disagreement(store, job, "bloat", "keep", "because")
+    directory = store.directory / job
+    before = {f: f.read_bytes() for f in directory.rglob("*") if f.is_file()}
+    summary = apply_standing_rules(store, job, dry_run=True)
+    assert (summary["dry_run"], summary["settled"], summary["left_for_person"]) == (True, 1, 0)
+    assert summary["rules"][RULE_BLOAT_JEV_REMOVE] == 1
+    assert {f: f.read_bytes() for f in directory.rglob("*") if f.is_file()} == before
+    assert queues.person_queue(store, job)["count"] == 1
+
+
+def withheld_again(store, job):
+    """Decisions of an earlier run: withheld as credential-like and waiting for Claude."""
+    for decision in store.load(job).decisions:
+        decision.status, decision.actor, decision.choice = "waiting-claude", None, None
+        decision.why, decision.rule, decision.escalation = "", "", SECRET_WHY
+        decision.steps = decision.steps[:1]
+        store.save_decision(job, decision)
+
+
+def test_apply_rules_settles_a_withheld_picture_without_opening_it(store, root, fake, world):
+    world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW},
+               text="Login screenshot: password = Zx81-hunter22")
+    job = run_diagrams(store, root, fake)
+    decide(store, job, never_jev)
+    withheld_again(store, job)
+    assert pending_pictures(store, job)["count"] == 1
+    summary = apply_standing_rules(store, job)
+    assert summary["rules"][RULE_WITHHELD_PICTURE] == 1 and summary["settled"] == 1
+    assert pending_pictures(store, job)["count"] == 0
+    (picture,) = current(store.load(job)).pictures.values()
+    assert picture.state == "not verified"
+    (decision,) = store.load(job).decisions
+    assert (decision.actor, decision.choice, decision.why) == ("code", "content", "not verified")
+    (pic_entry,) = [e for e in diagram_ledger(store, job) if e["kind"] == "picture"]
+    assert (pic_entry["rule"], pic_entry["reason"]) == (RULE_WITHHELD_PICTURE, "not verified")
+    assert apply_standing_rules(store, job)["settled"] == 0
+    assert "hunter22" not in json.dumps(stored_decisions(store, job))
+
+
+def test_apply_rules_settles_withheld_edges_wrong_not_verified(store, root, fake):
+    sl.deck(root / "Widget Interfaces v1.0.pptx", [
+        sl.interfaces() + sl.text(30, (5, 72, 60, 3), "password = Zx81-hunter22")])
+    job = run_diagrams(store, root, fake)
+    decide(store, job, never_jev)
+    withheld_again(store, job)
+    assert queues.pending(store, job, 10)["count"] == 4
+    summary = apply_standing_rules(store, job)
+    assert summary["rules"][RULE_WITHHELD_EDGE] == 4 and summary["settled"] == 4
+    record = records(store, job)["acme/diagram/widget-interfaces@v1.0"]
+    assert all((e["review"]["state"], e["review"]["why"]) == ("rejected", "not verified")
+               for e in record["edges"])
+    assert queues.pending(store, job, 10)["count"] == 0
+
+
+def test_apply_rules_leaves_items_that_no_rule_covers(store, root):
+    b.workbook(root / "plan.xlsx", {"Gadgets": b.UNCLEAR_ROWS})
+    job = scan_folder(root, store)["job"]
+    decide(store, job, b.FakeJev(lambda state: ("table", 0.7)), thresholds=FLOORS)
+    (waiting,) = queues.pending(store, job)["decisions"]
+    queues.answer(store, job, [
+        {"id": waiting["id"], "choice": "mapping", "reason": "it maps fields"}])
+    queues.report_failed_check(store, job, "plan.xlsx", "count", ["mismatch"])
+    summary = apply_standing_rules(store, job)
+    assert (summary["settled"], summary["left_for_person"]) == (0, 2)
+    assert queues.person_queue(store, job)["count"] == 2
+
+
+def test_the_apply_rules_command_prints_what_it_settled(store, tmp_path, capsys):
+    job = bloat_job(store, tmp_path, "queued", 0.25)
+    legacy_disagreement(store, job, "bloat", "keep", "because")
+    base = ["--jobs-dir", str(store.directory), "apply-rules", job]
+    assert main([*base, "--dry-run"]) == 0
+    dry = json.loads(capsys.readouterr().out)
+    assert (dry["dry_run"], dry["settled"], dry["left_for_person"]) == (True, 1, 0)
+    assert queues.person_queue(store, job)["count"] == 1
+    assert main(base) == 0
+    done = json.loads(capsys.readouterr().out)
+    assert (done["dry_run"], done["settled"], done["left_for_person"]) == (False, 1, 0)
+    assert done["rules"][RULE_BLOAT_JEV_REMOVE] == 1
+    assert queues.person_queue(store, job)["count"] == 0

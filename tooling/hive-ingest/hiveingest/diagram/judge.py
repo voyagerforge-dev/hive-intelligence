@@ -55,9 +55,8 @@ _TOGETHER = 20
 
 class _Run:
     def __init__(self, store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-                 floors: Thresholds, disagreement_rules: bool = True):
+                 floors: Thresholds):
         self.store, self.job_id, self.floors = store, job_id, floors
-        self.disagreement_rules = disagreement_rules
         self._jev = jev
         self.number = last_number(store.load(job_id).decisions)
         self.asked = self.transient = 0
@@ -74,7 +73,7 @@ class _Run:
             abstain: tuple[str, str], alone: tuple[str, ...]) -> None:
         try:
             ask_jev_together(self._jev(), bounded(state, STATE_BYTES), questions, self.floors,
-                             abstain, alone, disagreement_rules=self.disagreement_rules)
+                             abstain, alone)
         except SystemOnePermanent as error:
             raise LadderStopped(
                 f"Jev refused a question about {shown(questions[0][0].subjects[0])}: {error}. "
@@ -95,10 +94,7 @@ class _Run:
         assert evidence is not None, "a picture that no text speaks of does not wait for decide"
         if picture.secret:
             decision.step(CODE, "escalated", why=SECRET_WHY)
-            if self.disagreement_rules:
-                decision.settle_by_rule(RULE_WITHHELD_PICTURE, CONTENT_CHOICE, "not verified")
-            else:
-                decision.to_claude(SECRET_WHY)
+            decision.settle_by_rule(RULE_WITHHELD_PICTURE, CONTENT_CHOICE, "not verified")
             self.store.save_decision(self.job_id, decision)
             return
         decision.step(CODE, "escalated", why="no code rule settles it")
@@ -116,7 +112,7 @@ class _Run:
             if question.secret:
                 decision.step(CODE, "escalated", why=SECRET_WHY)
                 if question.claim is None:
-                    if self.disagreement_rules and question.kind == EDGE:
+                    if question.kind == EDGE:
                         decision.settle_by_rule(RULE_WITHHELD_EDGE, WRONG, "not verified")
                     else:
                         decision.to_claude(SECRET_WHY)
@@ -131,7 +127,7 @@ class _Run:
 
 
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-          floors: Thresholds, disagreement_rules: bool = True) -> dict[str, int]:
+          floors: Thresholds) -> dict[str, int]:
     """Ask every open diagram question of a job. The caller holds the lock of the job.
 
     Each decision is saved as it is made, so a run that stops resumes where it was.
@@ -139,7 +135,7 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     resolved = publish(store, job_id)
     if resolved is None:
         return {"jev_asked": 0, "jev_transient_errors": 0}
-    run = _Run(store, job_id, jev, floors, disagreement_rules=disagreement_rules)
+    run = _Run(store, job_id, jev, floors)
     try:
         for picture in resolved.pictures.values():
             if (picture.state == WAIT_DECIDE and picture.decision is None

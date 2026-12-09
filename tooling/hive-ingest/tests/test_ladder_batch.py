@@ -5,10 +5,12 @@ from hivegen.systemone import SystemOnePermanent, SystemOneTransient
 
 from hiveingest.ladder import (
     CLAUDE,
+    CODE,
     DECIDED,
     DISAGREEMENT,
     EDGE,
     JEV,
+    RULE_EDGE_DOUBTED,
     WAITING_CLAUDE,
     WAITING_PERSON,
     Decision,
@@ -26,10 +28,9 @@ def edge(number: int = 1) -> Decision:
     return Decision.new(f"d-{number:04d}", EDGE, [f"r#e{number}"], dict(OPTIONS))
 
 
-def ask(decisions, jev, alone=("holds",), disagreement_rules=True):
+def ask(decisions, jev, alone=("holds",)):
     questions = [(d, f"Is edge {d.subjects[0]} right?") for d in decisions]
-    ask_jev_together(jev, {"evidence": "text"}, questions, FLOORS, SILENT, alone,
-                     disagreement_rules=disagreement_rules)
+    ask_jev_together(jev, {"evidence": "text"}, questions, FLOORS, SILENT, alone)
 
 
 @pytest.mark.parametrize(("answer", "status", "actor", "leaned"), [
@@ -56,17 +57,25 @@ def test_each_question_of_one_request_goes_its_own_way(answer, status, actor, le
     (("holds", 0.7), DECIDED, CLAUDE),
     (("silent", 0.99), DECIDED, CLAUDE),
     (("wrong", 0.5), DECIDED, CLAUDE),
-    (("wrong", 0.7), WAITING_PERSON, None),
-    (("wrong", 0.99), WAITING_PERSON, None),
+    (("wrong", 0.7), DECIDED, CODE),
+    (("wrong", 0.99), DECIDED, CODE),
 ])
 def test_what_claude_said_stands_unless_jev_takes_the_other_side(answer, status, actor):
     decision = edge()
     decision.claude_claims("holds", "read from the picture")
-    ask([decision], b.BatchJev(lambda question, state: answer), disagreement_rules=False)
+    ask([decision], b.BatchJev(lambda question, state: answer))
     assert (decision.status, decision.actor) == (status, actor)
-    if status == WAITING_PERSON:
-        assert decision.person_kind == DISAGREEMENT
-        assert decision.person_options == ["holds", "wrong"]
+    if actor == CODE:
+        assert decision.choice == "holds" and decision.rule == RULE_EDGE_DOUBTED
+
+
+def test_a_side_of_jev_that_no_standing_rule_covers_goes_to_a_person():
+    decision = edge()
+    decision.claude_claims("wrong", "the arrow is a legend")
+    ask([decision], b.BatchJev(lambda question, state: ("holds", 0.7)))
+    assert (decision.status, decision.actor, decision.rule) == (WAITING_PERSON, None, "")
+    assert decision.person_kind == DISAGREEMENT
+    assert decision.person_options == ["holds", "wrong"]
 
 
 def test_a_transient_error_leaves_a_claim_standing_and_a_question_to_claude():

@@ -324,12 +324,13 @@ def test_jev_confirms_geometric_edges_in_one_request(store, root, fake):
 def test_a_person_sees_a_geometric_edge_only_when_jev_and_claude_disagree(store, root, fake):
     job = deck_job(store, root, fake)
     decide(store, job, b.BatchJev(
-        lambda q, state: ("wrong" if "Planner -> Broker" in q["instructions"] else "silent", 0.9)))
+        lambda q, state: ("holds" if "Planner -> Broker" in q["instructions"] else "silent", 0.85)))
     waiting = queues.pending(store, job, 10)["decisions"]
     assert [d["kind"] for d in waiting] == ["edge"] * 4
     assert waiting[0]["path"].endswith("Widget Interfaces v1.0.pptx")
-    queues.answer(store, job, [{"id": d["id"], "choice": "holds", "reason": "on the slide"}
-                               for d in waiting], disagreement_rules=False)
+    queues.answer(store, job, [
+        {"id": d["id"], "choice": "wrong" if number == 0 else "holds", "reason": "on the slide"}
+        for number, d in enumerate(waiting)])
     (item,) = queues.person_queue(store, job)["items"]
     assert item["kind"] == "disagreement" and item["options"] == ["holds", "wrong"]
     assert reviews(store, job)[0] == ("waiting-person", None)
@@ -346,10 +347,12 @@ def test_evidence_that_reads_like_credentials_never_reaches_jev(store, root, fak
     sl.deck(root / "Widget Interfaces v1.0.pptx", [
         sl.interfaces() + sl.text(30, (5, 72, 60, 3), "password = Zx81-hunter22")])
     job, _ = run(store, root, fake)
-    decide(store, job, never_jev, disagreement_rules=False)
-    waiting = queues.pending(store, job, 10)["decisions"]
-    assert len(waiting) == 4 and all(d["excerpt"] is None for d in waiting)
-    assert "hunter22" not in json.dumps(waiting)
+    decide(store, job, never_jev)
+    assert queues.pending(store, job, 10)["count"] == 0
+    assert queues.person_queue(store, job)["count"] == 0
+    assert reviews(store, job) == [("rejected", "code")] * 4
+    kept = (store.directory / job / "decisions.jsonl").read_text(encoding="ascii")
+    assert "hunter22" not in kept
 
 
 # -- pictures -----------------------------------------------------------------------------------
@@ -426,15 +429,30 @@ def test_a_picture_jev_cannot_judge_waits_for_claude_and_not_in_the_other_queue(
     assert len(pending_pictures(store, job)["pictures"]) == 1
 
 
-def transcribed(store, root, fake, world, jev_picture="content",
-                disagreement_rules=True, **changes) -> tuple[str, str]:
+def transcribed(store, root, fake, world, jev_picture="content", **changes) -> tuple[str, str]:
     world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW})
     job, _ = run(store, root, fake)
-    decide(store, job, judge(jev_picture), disagreement_rules=disagreement_rules)
+    decide(store, job, judge(jev_picture))
     picture = the_picture(store, job)
-    transcribe_pictures(store, job, reader(fake), [flow_transcription(picture, **changes)],
-                        disagreement_rules=disagreement_rules)
+    transcribe_pictures(store, job, reader(fake), [flow_transcription(picture, **changes)])
     return job, picture
+
+
+def without_second_look(store, job) -> None:
+    """Claude's second look at a failed label check confirms nothing: a person gets the check."""
+    (waiting,) = queues.pending(store, job)["decisions"]
+    queues.answer(store, job, [{
+        "id": waiting["id"], "choice": "unconfirmed", "reason": "not on the picture"}])
+
+
+def legacy_disagreement(store, job, kind: str, claude_choice: str, reason: str) -> None:
+    """A disagreement as a job recorded it before the standing rules: it waits for a person."""
+    (decision,) = [d for d in store.load(job).decisions if d.kind == kind]
+    decision.step("claude", "disagreed", answer=claude_choice, why=reason)
+    decision.to_person("disagreement", decision.disagreement_options,
+                       f"Claude disagrees with {decision.actor}")
+    decision.actor = decision.choice = None
+    store.save_decision(job, decision)
 
 
 def picture_record(store, job) -> dict:
@@ -500,33 +518,29 @@ def test_jev_checks_each_transcribed_edge(store, root, fake, world, answer, expe
     assert queues.person_queue(store, job)["count"] == 0
 
 
-@pytest.mark.parametrize(("choice", "arrows"), [("holds", 1), ("wrong", 0)])
-def test_a_record_waits_while_jev_and_claude_disagree(store, root, fake, world, choice, arrows):
+def test_a_record_does_not_wait_when_jev_doubts_an_edge_that_claude_read(
+        store, root, fake, world):
     job, _ = transcribed(store, root, fake, world)
-    decide(store, job, claims("wrong"), disagreement_rules=False)
-    assert records(store, job) == {}
-    assert figure_of(store, job)["reason"].startswith("pending: Jev and Claude disagree")
-    (item,) = queues.person_queue(store, job)["items"]
-    assert item["kind"] == "disagreement"
-    settled = queues.settle(store, job, item["id"], choice, "looked at the picture")
-    assert "next" not in settled
+    decide(store, job, claims("wrong"))
+    assert queues.person_queue(store, job)["count"] == 0
     record = picture_record(store, job)
     (edge,) = record["edges"]
-    assert edge["review"]["actor"] == "person"
-    assert record["mermaid"].count("-->") == arrows
+    assert (edge["review"]["state"], edge["review"]["actor"]) == ("confirmed", "code")
+    assert edge["review"]["doubted_by_jev"] is True
+    assert record["mermaid"].count("-->") == 1
     assert figure_of(store, job)["state"] == "recorded"
 
 
-def test_a_node_label_that_a_person_rejects_is_not_drawn(store, root, fake, world):
+def test_a_node_label_that_jev_doubts_is_still_drawn_as_claude_read_it(
+        store, root, fake, world):
     job, _ = transcribed(store, root, fake, world)
     decide(store, job, b.BatchJev(lambda q, state: (
         "wrong" if "node label from a picture: 'Order Planner'" in q["instructions"]
-        else "holds", 0.97)), disagreement_rules=False)
-    (item,) = queues.person_queue(store, job)["items"]
-    queues.settle(store, job, item["id"], "wrong", "misread")
+        else "holds", 0.97)))
+    assert queues.person_queue(store, job)["count"] == 0
     record = picture_record(store, job)
-    assert record["nodes"][0]["review"]["state"] == "rejected"
-    assert 'N1["n1"]' in record["mermaid"] and "Order Planner" not in record["mermaid"]
+    assert record["nodes"][0]["review"]["state"] == "confirmed"
+    assert "Order Planner" in record["mermaid"]
 
 
 @pytest.mark.parametrize(("given", "asked"), [
@@ -543,24 +557,23 @@ def test_jev_checks_rows_and_labels_against_what_ocr_read(
     transcribe_pictures(store, job, reader(fake), [{"id": the_picture(store, job), **given}])
     jev = b.BatchJev(lambda q, state: (
         "wrong" if "'Save'" in q["instructions"] else "holds", 0.97))
-    decide(store, job, jev, disagreement_rules=False)
+    decide(store, job, jev)
     ((state, questions),) = jev.asked
     # What OCR reads in the picture, and the text around it in the file, are the evidence.
     assert state["read_by_ocr"] == OCR[SCREEN] and CONTEXT in json.dumps(state)
     assert [q["instructions"].split(" from a picture")[0].removeprefix("Claude read this ")
             for q in questions.values()] == asked
-    assert records(store, job) == {}
-    (item,) = queues.person_queue(store, job)["items"]
-    assert item["kind"] == "disagreement" and item["options"] == ["holds", "wrong"]
-    queues.settle(store, job, item["id"], "holds", "the button says Save")
+    assert queues.person_queue(store, job)["count"] == 0
     assert len(records(store, job)) == 1
 
 
 @pytest.mark.parametrize(("choice", "state"), [("accept", "recorded"), ("reject", "gap")])
 def test_a_label_that_is_nowhere_in_the_file_goes_to_a_person(
         store, root, fake, world, choice, state):
-    job, picture = transcribed(store, root, fake, world, disagreement_rules=False, nodes=[
+    job, picture = transcribed(store, root, fake, world, nodes=[
         {"id": "a", "label": "Order Planner"}, {"id": "b", "label": "Billing Engine"}])
+    assert queues.person_queue(store, job)["count"] == 0
+    without_second_look(store, job)
     (item,) = queues.person_queue(store, job)["items"]
     assert item["kind"] == "failed-check" and "Billing Engine" in item["why"]
     assert "Order Planner" not in item["why"]
@@ -579,15 +592,12 @@ def test_a_label_that_is_nowhere_in_the_file_goes_to_a_person(
     assert again == ([picture] if choice == "reject" else [])
 
 
-def test_claude_calling_decoration_what_jev_called_content_goes_to_a_person(
+def test_a_picture_disagreement_of_an_earlier_run_waits_for_a_person_with_both_sides(
         store, root, fake, world):
     world.word(root / "Widget Design v1.0.docx", {"rId1": FLOW})
     job, _ = run(store, root, fake)
     decide(store, job, judge("content"))
-    picture = the_picture(store, job)
-    transcribe_pictures(store, job, reader(fake), [
-        {"id": picture, "kind": "decoration", "reason": "a banner"}],
-        disagreement_rules=False)
+    legacy_disagreement(store, job, "picture", "decoration", "a banner")
     (item,) = queues.person_queue(store, job)["items"]
     assert (item["kind"], item["options"]) == ("disagreement", ["decoration", "content"])
     card = Path(item["draft"]).read_text()
@@ -604,7 +614,7 @@ def test_what_a_person_said_is_content_cannot_be_called_decoration_again(store, 
     job, _ = run(store, root, fake)
     decide(store, job, judge("content"))
     given = {"id": the_picture(store, job), "kind": "decoration", "reason": "a banner"}
-    transcribe_pictures(store, job, reader(fake), [given], disagreement_rules=False)
+    legacy_disagreement(store, job, "picture", "decoration", "a banner")
     (item,) = queues.person_queue(store, job)["items"]
     queues.settle(store, job, item["id"], "content", "it is the flow")
     with pytest.raises(TranscriptionError, match="a person"):
@@ -957,8 +967,9 @@ def test_a_transcribed_edge_that_reads_like_credentials_never_reaches_jev(
 
 def test_a_reused_transcription_keeps_who_accepted_its_labels(
         store, root, fake, world, tmp_path):
-    job, _ = transcribed(store, root, fake, world, disagreement_rules=False, nodes=[
+    job, _ = transcribed(store, root, fake, world, nodes=[
         {"id": "a", "label": "Order Planner"}, {"id": "b", "label": "Billing Engine"}])
+    without_second_look(store, job)
     (item,) = queues.person_queue(store, job)["items"]
     queues.settle(store, job, item["id"], "accept", "the picture shows it")
     decide(store, job, says("holds"))
@@ -1020,8 +1031,7 @@ def test_a_transcription_of_a_job_kept_before_masking_is_not_read(
         store, root, fake, world, waits_for):
     changes = ({"nodes": [{"id": "a", "label": "Order Planner"},
                           {"id": "b", "label": "Ledger Vault"}]} if waits_for == "person" else {})
-    job, picture = transcribed(store, root, fake, world,
-                               disagreement_rules=waits_for != "person", **changes)
+    job, picture = transcribed(store, root, fake, world, **changes)
     if waits_for == "claude":
         decide(store, job, says("silent"))
     state = store.directory / job / "diagrams"

@@ -31,14 +31,12 @@ from hiveingest.ladder import (
     ACCEPT,
     CHECK,
     CHECK_SECOND_LOOK_OPTIONS,
-    CLAUDE,
     CODE,
     DECIDED,
     FAILED_CHECK,
     PERSON,
     PICTURE,
     REJECT,
-    RULE_WITHHELD_PICTURE,
     WAITING_CLAUDE,
     Decision,
     last_number,
@@ -205,9 +203,8 @@ def _file_texts(job: Job, picture: Picture) -> list[str]:
 
 
 class _Taking:
-    def __init__(self, store: JobStore, job_id: str, disagreement_rules: bool = True):
+    def __init__(self, store: JobStore, job_id: str):
         self.store, self.job_id = store, job_id
-        self.disagreement_rules = disagreement_rules
         job = store.load(job_id)
         self.number = last_number(job.decisions)
 
@@ -226,17 +223,11 @@ class _Taking:
         if decision is None:
             decision = self.decision(PICTURE, picture, PICTURE_OPTIONS, picture.sha256,
                                      f"is the picture {picture.id} decoration or content")
-            decision.claude_answers(choice, reason, disagreement_rules=self.disagreement_rules)
+            decision.claude_answers(choice, reason)
         elif decision.status == WAITING_CLAUDE:
-            decision.claude_answers(choice, reason, disagreement_rules=self.disagreement_rules)
+            decision.claude_answers(choice, reason)
         elif decision.status == DECIDED and decision.choice != choice:
-            if decision.actor == CODE and decision.rule == RULE_WITHHELD_PICTURE:
-                decision.rule = ""
-                decision.step(CLAUDE, "decided", answer=choice, why=reason)
-                decision.decide(CLAUDE, choice, reason)
-            else:
-                decision.claude_disputes(choice, reason,
-                                         disagreement_rules=self.disagreement_rules)
+            decision.claude_disputes(choice, reason)
         else:
             return
         self.store.save_decision(self.job_id, decision)
@@ -247,7 +238,7 @@ class _Taking:
         if secret:
             listed, more = f"{len(missing)} labels, withheld: they may hold credentials", ""
         why = f"labels that Claude read are nowhere in the files nor in OCR: {listed}{more}"
-        if self.disagreement_rules and not secret:
+        if not secret:
             decision = self.decision(
                 CHECK, picture, CHECK_SECOND_LOOK_OPTIONS, f"{picture.sha256}:{number}",
                 f"the transcription of the picture {picture.id}", [ACCEPT, REJECT])
@@ -263,8 +254,7 @@ class _Taking:
 
 
 def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
-                        items: Sequence[Mapping[str, Any]],
-                        disagreement_rules: bool = True) -> dict[str, object]:
+                        items: Sequence[Mapping[str, Any]]) -> dict[str, object]:
     """Take what the session read in pictures. All items are checked first: one bad item
     applies none."""
     if not items:
@@ -282,7 +272,7 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
             reader.require()
         # All pictures are read by OCR before anything is recorded.
         ocr = {p.id: _ocr(job, p, reader) for p, _ in content}
-        taking = _Taking(store, job_id, disagreement_rules=disagreement_rules)
+        taking = _Taking(store, job_id)
         numbers = len(state.transcriptions()) + len(state.unmasked())
         for picture, given in checked:
             # What Claude and OCR read loses its secrets before anything keeps or compares it.

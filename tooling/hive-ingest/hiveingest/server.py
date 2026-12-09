@@ -54,8 +54,7 @@ INSTRUCTIONS = (
     "transcribe_pictures. Say 'decoration' for a picture that holds no information. Write each "
     "label exactly as the picture shows it, and only what you can see: each label is checked "
     "against the files. A failed label check waits in pending_decisions for a second fresh look "
-    "(unless withheld as credential-like or standing rules are off). Repeat until no picture "
-    "waits. "
+    "(unless withheld as credential-like). Repeat until no picture waits. "
     "8. decide once more: Jev checks every edge and text that you transcribed, and a "
     "transcribed record appears only after that. Then pending_decisions again, and answer what "
     "waits. "
@@ -113,8 +112,7 @@ class Transcription(TypedDict):
 
 
 def build_server(store: JobStore, reader: DoclingReader,
-                 jev: Callable[[], SystemOne] = connect,
-                 disagreement_rules: bool = True) -> FastMCP:
+                 jev: Callable[[], SystemOne] = connect) -> FastMCP:
     server = FastMCP("hive-ingest", instructions=INSTRUCTIONS)
 
     def absolute(label: str, value: str | None, refusal: type[ValueError]) -> None:
@@ -154,8 +152,7 @@ def build_server(store: JobStore, reader: DoclingReader,
         Returns the run summary. Decisions that Jev cannot settle wait for you. Unhandled files
         and failed checks go to the person queue. A second call asks nothing twice.
         """
-        return await anyio.to_thread.run_sync(
-            lambda: run_ladder(store, job, jev, disagreement_rules=disagreement_rules))
+        return await anyio.to_thread.run_sync(run_ladder, store, job, jev)
 
     @server.tool()
     async def pending_decisions(job: str, limit: int = queues.PENDING_LIMIT) -> dict[str, object]:
@@ -166,13 +163,13 @@ def build_server(store: JobStore, reader: DoclingReader,
     @server.tool()
     async def answer_decisions(job: str, answers: list[Answer]) -> dict[str, object]:
         """Give your answer to waiting decisions: the id, one of its options and your reason.
-        For a picture label check ('check'), pass 'confirmed' with the flagged labels confirmed by
-        a fresh look at the picture.
+        For a picture label check ('check'), answer 'confirm' only with 'confirmed': every flagged
+        label that a fresh look at the picture confirms. A check that still holds a flagged label
+        goes to a person.
 
         All answers are checked first, and one bad answer applies none.
         """
-        return await anyio.to_thread.run_sync(
-            lambda: queues.answer(store, job, answers, disagreement_rules=disagreement_rules))
+        return await anyio.to_thread.run_sync(queues.answer, store, job, answers)
 
     @server.tool()
     async def person_queue(job: str) -> dict[str, object]:
@@ -338,14 +335,12 @@ def build_server(store: JobStore, reader: DoclingReader,
         and edges from one node id to another, with a label if the picture shows one), 'table'
         (rows of cells) or 'screenshot' (the labels that it shows).
         All items are checked first, and one bad item applies none. A label that neither the
-        files nor OCR hold fails the label check: by default a non-credential check waits in
-        pending_decisions for a second fresh look and is accepted only if every flagged label is
-        confirmed (otherwise it stays open in the person queue); with standing rules off, or when
-        labels are withheld as credential-like, it goes straight to the person queue. A
-        transcribed record appears only after decide has checked its edges and texts.
+        files nor OCR hold fails the label check: a check waits in pending_decisions for a second
+        fresh look and is accepted only if every flagged label is confirmed (otherwise it stays
+        open in the person queue); when labels are withheld as credential-like, it goes straight
+        to the person queue. A transcribed record appears only after decide has checked its edges
+        and texts.
         """
-        return await anyio.to_thread.run_sync(
-            lambda: transcribe_pictures(
-                store, job, reader, pictures, disagreement_rules=disagreement_rules))
+        return await anyio.to_thread.run_sync(transcribe_pictures, store, job, reader, pictures)
 
     return server

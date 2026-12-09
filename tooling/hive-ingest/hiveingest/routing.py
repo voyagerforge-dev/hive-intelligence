@@ -270,8 +270,7 @@ def _open_questions(job: Job) -> tuple[list[dict[str, Any]], list[list[dict[str,
 
 
 def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-           thresholds: Thresholds = THRESHOLDS,
-           disagreement_rules: bool = True) -> dict[str, object]:
+           thresholds: Thresholds = THRESHOLDS) -> dict[str, object]:
     """Run code and Jev over every open question of a job, and return its summary: which
     handler takes a file, the open questions of the diagram run, which passages of the grey
     zone of the records are bloat, and the sheet questions.
@@ -317,8 +316,7 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                     decision = _decision(number + 1, files)
                     climb(decision, partial(_climb, decision, reading, connected, thresholds))
                     number += 1
-            diagrams = judge_diagrams(store, job_id, connected, thresholds,
-                                      disagreement_rules=disagreement_rules)
+            diagrams = judge_diagrams(store, job_id, connected, thresholds)
             asked += diagrams["jev_asked"]
             transient += diagrams["jev_transient_errors"]
             sent, failed = judge.run(store, job_id, connected, thresholds)

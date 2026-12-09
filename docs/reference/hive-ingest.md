@@ -81,7 +81,6 @@ These options go before the command.
 | `--jobs-dir DIR` | the directory that holds the jobs. The default is `$XDG_STATE_HOME/hive-ingest/jobs`, or `~/.local/state/hive-ingest/jobs` |
 | `--docling-url URL` | the docling-serve that reads the files. See [Docling](#docling) |
 | `--docling-api-key-file FILE` | a file that holds the API key of docling-serve |
-| `--no-disagreement-rules` | turns off the [standing disagreement rules](#standing-disagreement-rules) and sends every disagreement, failed picture check and withheld diagram question to the person queue or Claude as before |
 
 A command that refuses prints the reason and exits with a nonzero status.
 
@@ -690,9 +689,9 @@ that, the state does not hold that text. The questions of a run go in as few req
 question, also if many records hold it.
 
 The ladder reads the answer against [its two floors](#the-two-floors-of-a-jev-answer). Claude gets
-each passage that Jev does not settle, with the options `keep` and `remove`. By default, the
+each passage that Jev does not settle, with the options `keep` and `remove`. The
 [standing disagreement rules](#standing-disagreement-rules) settle either direction of bloat
-disagreement as `keep`; with `--no-disagreement-rules`, a disagreement goes to a person. A passage
+disagreement as `keep`. A passage
 stays in the record until a decision says `remove`. Such a removal takes the whole passage as one
 entry, with any line that a code rule matches.
 
@@ -1095,8 +1094,7 @@ that writes the diagram records closes it.
 3. **Claude** gets each picture that no text speaks of and each picture that Jev does not settle.
    It sees the picture.
 4. **A person** gets a picture only when a failed label check is withheld as credential-like or not
-   confirmed by a second look, or when `--no-disagreement-rules` is set and Jev and Claude disagree
-   or a label check fails. See [Standing disagreement rules](#standing-disagreement-rules).
+   confirmed by a second look. See [Standing disagreement rules](#standing-disagreement-rules).
 
 ### Transcription
 
@@ -1114,13 +1112,17 @@ Each label is checked against the text of the files that show the picture, and a
 reads in the picture by OCR. So a transcription other than `decoration` needs Docling. Code
 [masks the secrets](#secrets-inside-text) in the transcription and in the OCR lines before it
 compares or keeps them. Case, punctuation and line breaks do not count, and a few characters that
-OCR misreads do not either. If a label is nowhere, the label check fails. By default, a non-secret
-failed check waits in `pending_decisions` for a second fresh look by Claude (options `confirm` and
-`unconfirmed`, with `confirmed` listing the flagged labels confirmed on the picture); it is
-accepted only if that look confirms every flagged label, and otherwise stays open in the person
-queue as a `failed-check`. A failed check whose labels are withheld as credential-like, or any
-failed check when `--no-disagreement-rules` is set, goes straight to the person queue as a
-`failed-check`. If the person answers `reject`, the picture waits for transcription again.
+OCR misreads do not either. If a label is nowhere, the label check fails. A non-secret failed
+check waits in `pending_decisions` for a second fresh look by Claude. `pending_decisions` lists the
+flagged labels of the check in its `excerpt`, and `flagged_labels_not_listed` counts the flagged
+labels that did not fit and so were not shown. Claude answers `confirm` and passes `confirmed`, the
+list of flagged labels that its look at the picture confirms; an answer of `confirm` without
+`confirmed` is refused. The check is accepted only if `confirmed` names every flagged label.
+Otherwise, including when Claude answers `unconfirmed` or could not see every label, the check
+stays open in the person queue as a `failed-check`. A failed check whose labels are withheld as
+credential-like never goes to Claude, because its labels cannot be shown: it goes straight to the
+person queue as a `failed-check`. If the person answers `reject`, the picture waits for
+transcription again.
 
 A transcription becomes a record only when its label check has passed, been accepted by a second
 look, or been accepted by a person, and every edge and text of it is
@@ -1140,16 +1142,17 @@ around the picture and the lines that OCR read in it. A request holds at most 20
 |---|---|---|
 | "holds", 0.93 or more | confirmed by Jev | confirmed by Jev |
 | "holds", 0.80 to under 0.93 | Claude decides. If Claude says "wrong", a person settles it | confirmed by Claude |
-| "wrong", 0.80 or more | Claude decides. If Claude says "holds", [standing rules](#standing-disagreement-rules) keep it marked `doubted by Jev` (or a person settles it with `--no-disagreement-rules`) | [standing rules](#standing-disagreement-rules) keep an edge marked `doubted by Jev` and keep a transcribed text as read (or a person settles it with `--no-disagreement-rules`) |
+| "wrong", 0.80 or more | Claude decides. If Claude says "holds", [standing rules](#standing-disagreement-rules) keep it marked `doubted by Jev` | [standing rules](#standing-disagreement-rules) keep an edge marked `doubted by Jev` and keep a transcribed text as read |
 | any other answer | Claude decides | confirmed by Claude |
 
 If Jev gives no usable answer, a `geometric` edge goes to Claude, and an edge or a text of a
 transcription is confirmed by Claude. Where the
 [credential check](#what-the-credential-check-keeps-from-a-model) keeps a question from Jev, a
-transcribed edge or text is confirmed by Claude; by default, a withheld `geometric` edge settles
-`wrong` with reason `not verified` without opening the file, and a withheld picture decision
-settles `content` with reason `not verified` without opening the file (with
-`--no-disagreement-rules`, both wait for Claude as before).
+transcribed edge or text is confirmed by Claude. A withheld `geometric` edge settles `wrong` with
+reason `not verified` without opening the file. A withheld picture decision settles `content` with
+reason `not verified`, the picture gets the outcome `not verified`, and no one opens it: it is not
+in `pending_pictures`, it waits for no transcription, and the diagram ledger lists it as a `gap`
+with the reason `not verified`.
 
 Claude answers a waiting `geometric` edge with `answer_decisions`. A rejected edge or text stays in
 the record with that state. The Mermaid rendering leaves out a rejected edge, and it draws a node
@@ -1489,7 +1492,7 @@ lists up to ten items for each of the four kinds and reports the rest under `not
 
 #### Standing disagreement rules
 
-By default, eight engine rules settle recurring disagreements, withheld diagram questions and
+Eight engine rules settle recurring disagreements, withheld diagram questions and
 confirmed picture second looks automatically, so only items that still need a person reach the
 person queue. Each settled decision records `actor: code`, its rule name in `rule` and its reason
 in `why` (and a `settled` step in `decisions.jsonl`), and the run summary counts settlements per
@@ -1502,10 +1505,10 @@ name and reason on the edges, texts and pictures settled by these rules.
 | `bloat-jev-keep-claude-remove` | bloat disagreement where Jev leaned `keep` and Claude answered `remove` | settles `keep` |
 | `edge-jev-wrong-claude-holds` | edge disagreement where Jev says `wrong` and Claude says `holds` | keeps the edge (`holds`), marked `doubted by Jev` (`doubted_by_jev: true` in the edge review) |
 | `withheld-edge` | geometric edge question withheld as credential-like | settles `wrong` without opening the file, reason `not verified` |
-| `picture-check-second-look` | non-secret failed picture label check after a second fresh Claude look | accepts (`accept`) only if the second look confirms every flagged label; otherwise stays open in the person queue as a `failed-check` |
+| `picture-check-second-look` | non-secret failed picture label check after a second fresh Claude look | accepts (`accept`) only if `confirmed` names every flagged label; otherwise stays open in the person queue as a `failed-check` |
 | `picture-decoration-content` | picture decoration/content disagreement between Jev and Claude | takes Claude's answer (`decoration` or `content`) |
 | `text-jev-doubt` | Jev doubt (`wrong`) on a transcribed text | keeps the text as Claude read it (`holds`) |
-| `withheld-picture` | publish-blocking picture decision withheld as credential-like | settles `content` without opening the file, reason `not verified` |
+| `withheld-picture` | publish-blocking picture decision withheld as credential-like | settles `content` without opening the file, reason `not verified`; the picture is not opened, waits for no transcription and is not in `pending_pictures` |
 
 Every other kind of item - including handler disagreements, sheet-question disagreements,
 placement disagreements, geometric edge disagreements where Jev leaned `holds` and Claude answered
@@ -1513,9 +1516,18 @@ placement disagreements, geometric edge disagreements where Jev leaned `holds` a
 not confirmed on every flagged label - still goes to the person queue under the existing four-kind
 gate and ten-per-kind listing limit.
 
-Pass `--no-disagreement-rules` before the command (including `serve`) to turn all eight rules off
-and send every disagreement, failed picture check and withheld diagram question to the person
-queue or Claude as before.
+The rules act when the engine records a disagreement or a withheld question. They cannot be turned
+off. A failed picture check whose labels are withheld as credential-like is the one exception to
+the second look: it stays in the person queue, because its labels are never shown to Claude.
+
+A job decided before these rules holds items that they cover. `hiveingest apply-rules JOB` settles
+them from the answers that the decisions already keep. It asks neither Jev nor Claude, and it opens
+no file that was withheld as credential-like. It settles a disagreement that waits for a person when
+a rule matches the two answers on its steps, and a decision that still waits for Claude because it
+was withheld as credential-like. It records the same rule and reason as the live path. It prints
+JSON with the number settled, a count for each rule and `left_for_person`. A failed picture check
+is never settled by it, because the second look needs a new look at the picture. `--dry-run`
+prints the same summary and writes nothing. A second run settles nothing more.
 
 ### The Jev key
 
