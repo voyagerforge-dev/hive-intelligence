@@ -7,6 +7,7 @@ transcription with a label that is nowhere goes to a person.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from hiveingest import images, masking
@@ -167,19 +168,86 @@ def _checked(given: Mapping[str, Any], waiting: Mapping[str, Picture],
                      "rows": rows, "labels": labels}
 
 
-def _read_text(document: Mapping[str, Any]) -> list[str]:
-    """Every text of a converted picture: its lines, the cells of the tables that Docling saw
-    in it, and the fields of its forms."""
-    found = [t.get("text") for t in document.get("texts") or []]
+@dataclass(frozen=True)
+class _OcrParts:
+    """What Docling read in a picture: loose lines, table grids, and form fields."""
+
+    lines: list[str]
+    tables: list[dict[str, Any]]
+    forms: list[str]
+
+
+def _int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _table_cell(cell: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for source, target in (
+        ("start_row_offset_idx", "row"),
+        ("start_col_offset_idx", "col"),
+    ):
+        number = _int(cell.get(source))
+        if number is not None:
+            out[target] = number
+    for span in ("row_span", "col_span"):
+        number = _int(cell.get(span))
+        if number is not None and number > 1:
+            out[span] = number
+    for flag in ("column_header", "row_header", "row_section"):
+        if cell.get(flag) is True:
+            out[flag] = True
+    text = cell.get("text")
+    out["text"] = "" if text is None else str(text)
+    return out
+
+
+def _cell_order(cell: Mapping[str, Any]) -> tuple[int, int, int]:
+    row = _int(cell.get("row"))
+    col = _int(cell.get("col"))
+    if row is not None and col is not None:
+        return (0, row, col)
+    return (1, row if row is not None else 0, col if col is not None else 0)
+
+
+def _read_tables(document: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Each table that Docling saw in a picture, from its own `table_cells` fields,
+    sorted in `(row, col)` reading order with default-valued cell keys omitted."""
+    tables: list[dict[str, Any]] = []
     for table in document.get("tables") or []:
-        found += [c.get("text") for c in (table.get("data") or {}).get("table_cells") or []]
+        if not isinstance(table, Mapping):
+            continue
+        data = table.get("data")
+        if not isinstance(data, Mapping):
+            continue
+        cells = [_table_cell(c) for c in data.get("table_cells") or [] if isinstance(c, Mapping)]
+        if not cells:
+            continue
+        cells.sort(key=_cell_order)
+        entry: dict[str, Any] = {}
+        for key in ("num_rows", "num_cols"):
+            number = _int(data.get(key))
+            if number is not None:
+                entry[key] = number
+        entry["cells"] = cells
+        tables.append(entry)
+    return tables
+
+
+def _read_ocr(document: Mapping[str, Any]) -> _OcrParts:
+    """Every text of a converted picture: its lines, the tables that Docling saw in it,
+    and the fields of its forms."""
+    lines = [str(text) for t in document.get("texts") or [] if (text := t.get("text"))]
+    tables = _read_tables(document)
+    forms: list[str] = []
     for kind in ("key_value_items", "form_items"):
         for item in document.get(kind) or []:
-            found += [c.get("text") for c in (item.get("graph") or {}).get("cells") or []]
-    return [str(text) for text in found if text]
+            forms += [str(text) for c in (item.get("graph") or {}).get("cells") or []
+                      if (text := c.get("text"))]
+    return _OcrParts(lines=lines, tables=tables, forms=forms)
 
 
-def _ocr(job: Job, picture: Picture, reader: DoclingReader) -> list[str]:
+def _ocr(job: Job, picture: Picture, reader: DoclingReader) -> _OcrParts:
     data, extension = images.for_reader((job.ledger_path.parent / str(picture.view)).read_bytes())
     try:
         conversion = reader.convert(data, extension)
@@ -187,7 +255,7 @@ def _ocr(job: Job, picture: Picture, reader: DoclingReader) -> list[str]:
         raise TranscriptionError(
             f"{picture.id}: OCR could not read the picture, so its labels cannot be checked: "
             f"{masking.message(error)}") from error
-    return _read_text(conversion.document)
+    return _read_ocr(conversion.document)
 
 
 def _file_texts(job: Job, picture: Picture) -> list[str]:
@@ -276,8 +344,13 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
         numbers = len(state.transcriptions()) + len(state.unmasked())
         for picture, given in checked:
             # What Claude and OCR read loses its secrets before anything keeps or compares it.
-            found, masked = masking.reading({**given, "ocr": ocr.get(picture.id, [])})
+            raw_ocr = ocr.get(picture.id) or _OcrParts([], [], [])
+            cells = [c for table in raw_ocr.tables for c in table["cells"] if c["text"]]
+            found, masked = masking.reading(
+                {**given, "ocr": [*raw_ocr.lines, *(c["text"] for c in cells), *raw_ocr.forms]})
             read = found.pop("ocr")
+            for cell, text in zip(cells, read[len(raw_ocr.lines):][:len(cells)], strict=True):
+                cell["text"] = text
             decorative = found["kind"] == DECORATION_CHOICE
             taking.judged(picture, DECORATION_CHOICE if decorative else CONTENT_CHOICE,
                           found["reason"])
@@ -288,7 +361,7 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
             labels += [e["label"] for e in found["edges"] if e["label"]]
             labels += [cell for row in found["rows"] for cell in row if cell] + found["labels"]
             missing = unfound(labels, _file_texts(job, picture), read)
-            state.save_ocr(picture.sha256, read)
+            state.save_ocr(picture.sha256, read, raw_ocr.tables)
             state.add_transcription({
                 **found, "sha256": picture.sha256, "number": numbers,
                 "checked": [len(labels) - len(missing), len(labels)],

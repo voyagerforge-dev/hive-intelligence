@@ -5,7 +5,7 @@
         transcriptions.jsonl  what Claude read from pictures
         reused.jsonl          decisions that an earlier job made about the same pictures
         pictures/             each picture as the session opens it
-        ocr/                  the text that OCR read in a picture
+        ocr/                  the text that OCR read in a picture, and its table grids
         records/              the diagram records, rebuilt after each change
         ledger.jsonl          every shape and picture and its state
     <jobs>/pictures/<namespace>/<sha256>.json
@@ -107,12 +107,17 @@ class DiagramState:
 
     def ocr(self, sha256: str) -> list[str] | None:
         file = self.directory / _OCR / f"{sha256}.json"
-        return json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
+        if not file.is_file():
+            return None
+        raw = json.loads(file.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, list) else list(raw.get("texts") or [])
 
-    def save_ocr(self, sha256: str, texts: Sequence[str]) -> None:
+    def save_ocr(self, sha256: str, texts: Sequence[str],
+                 tables: Sequence[Mapping[str, Any]]) -> None:
         directory = self.directory / _OCR
         directory.mkdir(mode=0o700, exist_ok=True)
-        replace_text(directory / f"{sha256}.json", json.dumps(list(texts)))
+        payload = {"texts": list(texts), "tables": [dict(t) for t in tables]}
+        replace_text(directory / f"{sha256}.json", json.dumps(payload))
 
     def ledger(self) -> list[dict[str, Any]]:
         return _lines(self.directory / LEDGER)
