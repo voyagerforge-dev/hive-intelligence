@@ -184,10 +184,11 @@ class Thresholds:
 
 
 # Per-decision-kind calibration keyed by exact Jev model id. Each model must be measured before
-# an entry is added here. An entry covers every kind of `JEV_KINDS`: a model without a full entry
-# is refused, and floating aliases such as `jev-latest` are never accepted. A kind on which Jev may
-# never answer alone has `alone=()`. Boilerplate never settles `remove` alone and text checks never
-# settle `wrong` alone under any model id.
+# an entry is added here. The `jev-1.13.0` floors were measured on the handler question about
+# spreadsheets only, and every kind uses them. An entry covers every kind of `JEV_KINDS`: a model
+# without a full entry is refused, and floating aliases such as `jev-latest` are never accepted. A
+# kind on which Jev may never answer alone has `alone=()`. Boilerplate never settles `remove` alone
+# and text checks never settle `wrong` alone under any model id.
 CALIBRATION: dict[str, dict[str, Thresholds]] = {
     VALIDATED_MODEL_ID: {
         kind: Thresholds(act=0.93, lean=0.80, alone=ALONE[kind]) for kind in JEV_KINDS

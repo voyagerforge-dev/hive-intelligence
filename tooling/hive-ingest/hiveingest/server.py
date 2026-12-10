@@ -149,8 +149,9 @@ def build_server(store: JobStore, reader: DoclingReader,
         edges and texts of a transcription are right, which passages of the document records
         are bloat, and the sheet questions that extract_sheets raised.
 
-        Returns the run summary. Decisions that Jev cannot settle wait for you. Unhandled files
-        and failed checks go to the person queue. A second call asks nothing twice.
+        Returns the run summary. Decisions that Jev cannot settle wait for you, but a passage
+        that Jev does not settle stays in its record. Unhandled files and failed checks go to the
+        person queue. A second call asks nothing twice.
         """
         return await anyio.to_thread.run_sync(run_ladder, store, job, jev)
 

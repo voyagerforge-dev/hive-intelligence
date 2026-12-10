@@ -119,8 +119,9 @@ The two paths of `scan_folder`, the `out` folder of `run_apispec`, the `corpus` 
 `eval_reports` folder must be absolute. The `paths` of the three extractions are ledger paths. The
 tools return ids, counts and short lists. They never return a whole file, sheet or document, or the
 bytes of a picture. The summaries hold file names. `pending_decisions` holds the first rows or lines
-of a file, a [grey-zone passage](#the-grey-zone) with the text around it, or the rows of a
-[sheet question](#sheet-questions). `extract_documents` and `extract_sheets` return up to 200
+of a file or the rows of a [sheet question](#sheet-questions). In a job that an earlier release
+decided, it can also hold a [grey-zone passage](#the-grey-zone) with the text around it.
+`extract_documents` and `extract_sheets` return up to 200
 characters of each listed left-out text or gap, and `list_elements` returns up to 200 characters of
 the text of each element that has one, also of a [tracked change](#tracked-changes).
 `list_diagram_elements` returns up to 200 characters of the text of a shape or picture element.
@@ -1416,7 +1417,9 @@ Two safety invariants apply under every model id:
 
 The default model is `jev-1.13.0`, the validated model of the
 [System One contract](hive-serve.md#semantic-layer-optional-off-by-default), which keeps `act=0.93`
-and `lean=0.80` for every decision kind (with the `bloat` and `text` allowlists enforced).
+and `lean=0.80` for every decision kind (with the `bloat` and `text` allowlists enforced). These
+floors were measured on the handler question about spreadsheets only. Every other kind uses them
+without a measurement of its own.
 Another exact model version can be selected with `--model` only when `CALIBRATION` holds an entry
 for it that covers every kind of decision that goes to Jev, also a kind that the job does not
 ask. A kind on which Jev may never answer alone
@@ -1445,8 +1448,9 @@ Both floors stay. No clear mismatch scored above 0.75 in any of the runs. The pr
 are not fixed: one question moved by 0.19 between runs. In the new runs, a few questions changed
 their answer. The sample holds one folder of one project, and mostly one pair of handlers
 (`mapping` and `table`). Run the calibration again for another model, or when another kind of
-decision comes onto the ladder. The questions about pictures, edges, transcribed texts and
-[sheets](#sheet-questions) use the same floors, and no calibration run has asked one yet.
+decision comes onto the ladder. The questions about pictures, edges, transcribed texts,
+[sheets](#sheet-questions), [the grey zone](#the-grey-zone) and [placement](#placement) use the same
+floors, and no calibration run has asked one yet.
 
 ### What the credential check keeps from a model
 

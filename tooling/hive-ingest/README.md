@@ -45,8 +45,9 @@ map, placement and the routing file.
 ## Model calibration and replay
 
 Each Jev decision kind (`handler`, `header-row`, `title-row`, `bloat`, `picture`, `edge`, `text`,
-`placement`) uses its own calibrated `act` / `lean` floors and `alone` allowlist tied to an exact
-model version (default `jev-1.13.0`, overridable via `--model`).
+`placement`) uses its own `act` / `lean` floors and `alone` allowlist tied to an exact
+model version (default `jev-1.13.0`, overridable via `--model`). The `jev-1.13.0` floors were
+measured on spreadsheet routing only, and every kind uses them.
 Boilerplate (`bloat`) is keep-only under every model: Jev may settle `keep` alone, never `remove`,
 and unsure or `remove` answers settle `keep` under the `bloat-safe-keep` rule. Transcribed
 text checks (`text`) never settle `wrong` alone. A model needs a calibration entry for every
