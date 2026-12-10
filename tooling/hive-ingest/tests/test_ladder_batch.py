@@ -19,7 +19,7 @@ from hiveingest.ladder import (
 )
 from tests import builders as b
 
-FLOORS = Thresholds(act=0.9, lean=0.6)
+FLOORS = Thresholds(act=0.9, lean=0.6, alone=("holds",))
 OPTIONS = {"holds": "The evidence supports it.", "wrong": "The evidence contradicts it."}
 SILENT = ("silent", "The evidence does not say.")
 
@@ -28,9 +28,9 @@ def edge(number: int = 1) -> Decision:
     return Decision.new(f"d-{number:04d}", EDGE, [f"r#e{number}"], dict(OPTIONS))
 
 
-def ask(decisions, jev, alone=("holds",)):
+def ask(decisions, jev):
     questions = [(d, f"Is edge {d.subjects[0]} right?") for d in decisions]
-    ask_jev_together(jev, {"evidence": "text"}, questions, FLOORS, SILENT, alone)
+    ask_jev_together(jev, {"evidence": "text"}, questions, FLOORS, SILENT)
 
 
 @pytest.mark.parametrize(("answer", "status", "actor", "leaned"), [

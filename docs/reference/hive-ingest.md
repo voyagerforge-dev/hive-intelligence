@@ -53,7 +53,7 @@ hiveingest coverage <job>
 |---|---|
 | `scan <folder> [--routing FILE]` | scans every file into a new job and prints the run summary |
 | `coverage <job>` | prints the summary of a job, and fails if a ledger has a hole |
-| `decide <job>` | settles the open questions with code, then Jev: handlers, diagrams, [bloat](#bloat-removal) and [sheets](#sheet-questions) |
+| `decide <job> [--model ID]` | settles the open questions with code, then Jev: handlers, diagrams, [bloat](#bloat-removal) and [sheets](#sheet-questions) |
 | `pending <job> [--limit N]` | prints the decisions that wait for Claude (`--limit` defaults to 5) |
 | `answer <job> <decision> <choice> --reason TEXT [--confirmed LABEL ...]` | records the answer of Claude; `--confirmed` lists the flagged labels confirmed by a second look at a failed picture check |
 | `queue <job>` | prints the items that wait for a person |
@@ -69,7 +69,8 @@ hiveingest coverage <job>
 | `restore <job> <element> --reason TEXT` | a person [restores a left-out element](#restore-an-element) with a correction |
 | `apispec <job> --out DIR --product NAME [--id-prefix ID] [--plugin FILE]` | builds [API records](#api-specifications) from a job |
 | `gaps <corpus> [--scope NAME] [--eval-reports DIR]` | prints the [gap map](#the-gap-map) of a corpus |
-| `place <job> <element> ... --corpus DIR --scope NAME` | [places](#placement) elements of records in a corpus |
+| `place <job> <element> ... --corpus DIR --scope NAME [--model ID]` | [places](#placement) elements of records in a corpus |
+| `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
 | `changes <job> [--limit N]` | prints the placements that wait for [a change](#changes) (`--limit` defaults to 5) |
 | `write <job> <file>` | takes a JSON file with a list of changes |
 | `serve` | runs the MCP server over stdio |
@@ -118,8 +119,9 @@ The two paths of `scan_folder`, the `out` folder of `run_apispec`, the `corpus` 
 `eval_reports` folder must be absolute. The `paths` of the three extractions are ledger paths. The
 tools return ids, counts and short lists. They never return a whole file, sheet or document, or the
 bytes of a picture. The summaries hold file names. `pending_decisions` holds the first rows or lines
-of a file, a [grey-zone passage](#the-grey-zone) with the text around it, or the rows of a
-[sheet question](#sheet-questions). `extract_documents` and `extract_sheets` return up to 200
+of a file or the rows of a [sheet question](#sheet-questions). In a job that an earlier release
+decided, it can also hold a [grey-zone passage](#the-grey-zone) with the text around it.
+`extract_documents` and `extract_sheets` return up to 200
 characters of each listed left-out text or gap, and `list_elements` returns up to 200 characters of
 the text of each element that has one, also of a [tracked change](#tracked-changes).
 `list_diagram_elements` returns up to 200 characters of the text of a shape or picture element.
@@ -689,12 +691,13 @@ that, the state does not hold that text. The questions of a run go in as few req
 24,000 bytes of quoted text and headings allows. The same passage under the same heading is one
 question, also if many records hold it.
 
-The ladder reads the answer against [its two floors](#the-two-floors-of-a-jev-answer). Claude gets
-each passage that Jev does not settle, with the options `keep` and `remove`. The
-[standing disagreement rules](#standing-disagreement-rules) settle either direction of bloat
-disagreement as `keep`. A passage
-stays in the record until a decision says `remove`. Such a removal takes the whole passage as one
-entry, with any line that a code rule matches.
+The ladder reads the answer against [the per-kind floors and allowlist](#the-two-floors-of-a-jev-answer).
+Boilerplate is keep-only under every model id (`alone=("keep",)`): Jev may settle `keep` alone,
+and Jev may never settle `remove` alone at any probability. When Jev is unsure, answers `remove`,
+fails transiently or gives no usable answer, code settles `keep` under the `bloat-safe-keep` rule (`actor: code`),
+keeping Jev's answer and probability in the step log so nothing is lost. A passage stays in the
+record unless an existing or person-approved decision stands at `remove`. Such a removal takes the
+whole passage as one entry, with any line that a code rule matches.
 
 #### The check after the clean stage
 
@@ -1289,7 +1292,8 @@ An archive has one entry. The scan opens it only for the
 ## The escalation ladder
 
 Each decision starts with the cheapest actor that can make it well. It goes up only when that
-actor is unsure, or when two actors disagree. The ladder escalates eight kinds of decision: which
+actor is unsure, or when two actors disagree. A [grey-zone passage](#the-grey-zone) is the
+exception: it stops at code, which keeps what Jev does not settle. The ladder escalates eight kinds of decision: which
 handler takes an `ambiguous` file, [whether a picture is decoration](#how-a-picture-is-judged),
 [whether an edge of a drawing is right](#how-edges-and-transcriptions-are-reviewed), whether a
 transcribed text is right, whether a [grey-zone passage](#the-grey-zone) of a record is bloat,
@@ -1391,20 +1395,59 @@ lists each masked value.
 
 ### The two floors of a Jev answer
 
-The ladder reads the probability of the option that Jev chose. For a Noul, a yes or no question, the
-side with the higher probability is the choice. The floors were set on Choice answers about
-spreadsheets. No calibration run has measured them on the grey-zone question or the
-[placement](#placement) question.
+The ladder reads the probability of the option that Jev chose against a per-decision-kind
+calibration table keyed by exact Jev model id (`CALIBRATION` in `ladder.py`). For a Noul, a yes or
+no question, the side with the higher probability is the choice. Each entry holds an `act` floor,
+a `lean` floor, and an `alone` allowlist of answers that Jev may settle on its own. An answer
+outside the allowlist never settles a decision alone at any probability; it falls through to the
+next step of the ladder.
+
+Two safety invariants apply under every model id:
+
+- **`bloat` is keep-only (`alone=("keep",)`):** Jev may settle `keep` alone, never `remove`. When
+  Jev is unsure or answers `remove`, code settles `keep` under `bloat-safe-keep` while preserving
+  Jev's answer and probability in the step log.
+- **`text` never settles `wrong` alone (`alone=("holds",)`):** a Jev `wrong` answer at any
+  probability never rejects transcribed text on its own.
 
 | Probability | What happens |
 |---|---|
-| 0.93 or more | Jev decides |
-| 0.80 to under 0.93 | Claude decides. A different answer is a disagreement. A [standing rule](#standing-disagreement-rules) settles some kinds, and a person settles the rest |
-| under 0.80 | Jev takes no side. Claude decides alone |
+| `act` or more (and in `alone`) | Jev decides |
+| `lean` to under `act` (or outside `alone`) | Jev leans; the next step decides (for `bloat`, `bloat-safe-keep` settles `keep`; for other kinds, Claude decides and a different answer is a disagreement settled by a [standing rule](#standing-disagreement-rules) or a person) |
+| under `lean` | Jev takes no side; the next step decides alone |
 
-The model is `jev-1.13.0`, the validated model of the
-[System One contract](hive-serve.md#semantic-layer-optional-off-by-default). The floors hold for
-that model only.
+The default model is `jev-1.13.0`, the validated model of the
+[System One contract](hive-serve.md#semantic-layer-optional-off-by-default), which keeps `act=0.93`
+and `lean=0.80` for every decision kind (with the `bloat` and `text` allowlists enforced). These
+floors were measured on the handler question about spreadsheets only. Every other kind uses them
+without a measurement of its own.
+Another exact model version can be selected with `--model` only when `CALIBRATION` holds an entry
+for it that covers every kind of decision that goes to Jev, also a kind that the job does not
+ask. A kind on which Jev may never answer alone
+has an empty `alone` allowlist. `decide` and `place` refuse any other model, and a floating alias
+such as `jev-latest`, before they call Jev or save a decision.
+
+Measure a candidate Jev version first with `hiveingest replay-calibrate`. It proposes an `act` floor
+for a kind only when at least 20 items are decided at that floor with an answer of the allowlist,
+and none of them disagrees. For each proposed floor, it reports the 95% Wilson lower bound on the
+precision. If no floor of 0.80 or more has 20 decided items, the kind is `insufficient_data` and
+gets no entry. If a floor has 20 decided items but each such floor has a disagreement, the proposed
+`alone` allowlist is empty. A version cannot be added until every kind has an entry.
+
+```bash
+hiveingest replay-calibrate path/to/decisions.jsonl --model jev-1.14.0 --out /tmp/replay-1.14.json
+```
+
+The command skips records that may hold credentials. It stops before its new Jev spend passes
+`--max-spend` (default 15 USD), and `--max-items` or `--max-items-per-kind` cap the number of
+decisions. It caches the answers of Jev in `<out>.cache.jsonl` (or `--cache FILE`) without the text
+of a passage. It writes the agreement, the precision at each floor and the proposed entry to `--out`,
+and prints no text of a passage.
+
+Boilerplate is keep-only, so new runs produce no answer of a person or of Claude on a boilerplate
+passage. Calibrate boilerplate from decision records published before keep-only. The tool accepts
+any published record. A version with no boilerplate measurement gets `insufficient_data` for it and
+is refused, which is the safe result.
 
 The first calibration runs asked one set of spreadsheet questions. They started at the
 points that the [Jev confidence documentation](https://docs.typesafe.ai/confidence) gives for a
@@ -1424,8 +1467,9 @@ Both floors stay. No clear mismatch scored above 0.75 in any of the runs. The pr
 are not fixed: one question moved by 0.19 between runs. In the new runs, a few questions changed
 their answer. The sample holds one folder of one project, and mostly one pair of handlers
 (`mapping` and `table`). Run the calibration again for another model, or when another kind of
-decision comes onto the ladder. The questions about pictures, edges, transcribed texts and
-[sheets](#sheet-questions) use the same floors, and no calibration run has asked one yet.
+decision comes onto the ladder. The questions about pictures, edges, transcribed texts,
+[sheets](#sheet-questions), [the grey zone](#the-grey-zone) and [placement](#placement) use the same
+floors, and no calibration run has asked one yet.
 
 ### What the credential check keeps from a model
 
@@ -1479,8 +1523,8 @@ scan marks `excluded` or `unhandled` is never sent.
 
 | Event | Result |
 |---|---|
-| transient Jev error (429, 529, time-out, no connection, a body that is not JSON) | the decision goes to Claude, and the decision records why |
-| Jev answer that is malformed or has no single leading option | the decision goes to Claude |
+| transient Jev error (429, 529, time-out, no connection, a body that is not JSON) | the decision goes to Claude, and the decision records why. A passage of [the grey zone](#the-grey-zone) is settled `keep` under `bloat-safe-keep` instead |
+| Jev answer that is malformed or has no single leading option | the decision goes to Claude. A passage of [the grey zone](#the-grey-zone) is settled `keep` under `bloat-safe-keep` instead |
 | permanent Jev error (401, 422) | the run stops with a message. Earlier decisions stay. A new `decide` asks only the rest |
 | a file that the ladder may open changed after the scan, or is gone | a failed check for a person. `rescan` means that the file needs a new job |
 | code cannot read a workbook or text file | the file is `unhandled`, decided by code |
@@ -1512,7 +1556,7 @@ lists up to ten items for each of the four kinds and reports the rest under `not
 
 #### Standing disagreement rules
 
-Eight engine rules settle recurring disagreements, withheld diagram questions and
+Nine engine rules settle keep-only boilerplate, recurring disagreements, withheld diagram questions and
 confirmed picture second looks automatically, so only items that still need a person reach the
 person queue. Each settled decision records `actor: code`, its rule name in `rule` and its reason
 in `why` (and a `settled` step in `decisions.jsonl`), and the run summary counts settlements per
@@ -1523,6 +1567,7 @@ name and reason on the edges, texts and pictures settled by these rules.
 |---|---|---|
 | `bloat-jev-remove-claude-keep` | bloat disagreement where Jev leaned `remove` and Claude answered `keep` | settles `keep` |
 | `bloat-jev-keep-claude-remove` | bloat disagreement where Jev leaned `keep` and Claude answered `remove` | settles `keep` |
+| `bloat-safe-keep` | grey-zone bloat passage where Jev was unsure, answered `remove`, failed transiently or gave no usable answer | settles `keep`, keeping Jev's answer and probability in the step log |
 | `edge-jev-wrong-claude-holds` | edge disagreement where Jev says `wrong` and Claude says `holds` | keeps the edge (`holds`), marked `doubted by Jev` (`doubted_by_jev: true` in the edge review) |
 | `withheld-edge` | geometric edge question withheld as credential-like | settles `wrong` without opening the file, reason `not verified` |
 | `picture-check-second-look` | non-secret failed picture label check after a second fresh Claude look | accepts (`accept`) only if `confirmed` names every flagged label; otherwise stays open in the person queue as a `failed-check` |
@@ -1536,8 +1581,8 @@ placement disagreements, geometric edge disagreements where Jev leaned `holds` a
 not confirmed on every flagged label - still goes to the person queue under the existing four-kind
 gate and ten-per-kind listing limit.
 
-The rules act when the engine records a disagreement or a withheld question. They cannot be turned
-off. A failed picture check whose labels are withheld as credential-like is the one exception to
+The rules act when the engine records a disagreement or a withheld question, or when Jev does not
+settle a grey-zone passage. They cannot be turned off. A failed picture check whose labels are withheld as credential-like is the one exception to
 the second look: it stays in the person queue, because its labels are never shown to Claude.
 
 A job decided before these rules holds items that they cover. `hiveingest apply-rules JOB` settles
@@ -1551,8 +1596,8 @@ prints the same summary and writes nothing. A second run settles nothing more.
 
 ### The Jev key
 
-`decide` and `place`, and the MCP tools `decide` and `place_record`, read the key only when a
-question first needs Jev. They read `HIVE_INGEST_TYPESAFE_API_KEY`. If that variable is unset, they
+`decide`, `place` and `replay-calibrate`, and the MCP tools `decide` and `place_record`, read the
+key only when a question first needs Jev. They read `HIVE_INGEST_TYPESAFE_API_KEY`. If that variable is unset, they
 run `pass show` against `HIVE_INGEST_PASS_ENTRY` (default `hive/typesafe-jev`). They do not read
 `TYPESAFE_API_KEY`, which can belong to another product. The package does not print, log or store
 the key.
@@ -1829,6 +1874,7 @@ creates each job directory with access for its owner only.
 | `routing.py` | the handler decision: code rules, then Jev. `decide` then asks the diagram questions and the bloat questions, and puts the sheet questions to Jev |
 | `excerpt.py` | read the start of a file for the routing decision |
 | `jev.py` | the key and the Jev client, on `hivegen.systemone` |
+| `replay.py` | replay saved person/Claude decisions from `decisions.jsonl` to calibrate a candidate Jev model |
 | `queues.py`, `drafts.py` | the decisions for Claude, the person queue and its draft cards |
 | `placement/` | the corpus reader, the gap map, the technical names, the candidate cards, the placement question, the changes and the placement ledger |
 | `jobs.py` | the job store |

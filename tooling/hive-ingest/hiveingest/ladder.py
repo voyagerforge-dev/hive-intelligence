@@ -7,12 +7,15 @@ else that reaches the top of the ladder is a bug, and the gate refuses it.
 
 Jev's answer to a Choice is read against two floors on the probability of its chosen option. A
 Noul, a yes or no question, is read the same way: the side with the higher probability is the
-choice.
+choice. The floors, and the answers that Jev may settle alone, are set per decision kind for an
+exact model id (`CALIBRATION`).
 
-  - at `act` or above, Jev decides;
+  - at `act` or above, Jev decides, if the answer is one that it may settle alone;
   - from `lean` up to `act`, Jev takes a side but Claude decides, and a different answer from
-    Claude is a disagreement that a person settles;
+    Claude is a disagreement that a standing rule or a person settles;
   - below `lean`, Jev takes no side, and Claude decides alone.
+
+A passage of the grey zone does not go to Claude: code keeps what Jev does not settle.
 
 A sheet question comes from an extraction, which calls no model. It stays open until `decide`
 puts it to Jev. One that no model may see goes straight to a person, as an unhandled file does.
@@ -21,8 +24,8 @@ Claude is the session that runs the tools. Nothing here calls Claude.
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -31,6 +34,7 @@ from hivegen.systemone import (
     SystemOne,
     SystemOneTransient,
     choice_question,
+    model_has_calibration_posture,
     noul_question,
     parse_choice,
     parse_noul,
@@ -74,11 +78,25 @@ CHECK_SECOND_LOOK_OPTIONS = {
 }
 # Choices that are not a handler name.
 NONE, EXCLUDE, NEEDS_HANDLER, RESCAN = "none", "exclude", "needs-handler", "rescan"
+HANDLER_OPTIONS = {
+    "document": "Prose that a person reads: a design, a specification, notes or an article.",
+    "mapping": "A field mapping: at least one sheet maps fields or values of one system or message "
+               "to fields, values or rules of another, for example source and target fields, "
+               "value translations or JSON mapping columns.",
+    "table": "Any other spreadsheet: test scripts, tracking matrices, logs, plans, estimates, "
+             "reference lists, data extracts or load templates. No sheet is a field mapping.",
+    "diagram": "A drawing or picture: shapes, boxes and connectors.",
+    "api": "An API description: operations, requests, schemas or the variables they use.",
+    "xml-schema": "An XML schema, or a sample of an XML message of an interface.",
+    "dbobject": "SQL that defines or documents database objects.",
+    NONE: "None of the other options fits this file.",
+}
 
-# Standing rules that settle recurring disagreements, withheld diagram questions and confirmed
-# second looks without sending them to a person.
+# Standing rules that settle recurring disagreements, withheld diagram questions, keep-only
+# boilerplate and confirmed second looks without sending them to a person.
 RULE_BLOAT_JEV_REMOVE = "bloat-jev-remove-claude-keep"
 RULE_BLOAT_JEV_KEEP = "bloat-jev-keep-claude-remove"
+RULE_BLOAT_SAFE_KEEP = "bloat-safe-keep"
 RULE_EDGE_DOUBTED = "edge-jev-wrong-claude-holds"
 RULE_WITHHELD_EDGE = "withheld-edge"
 RULE_PICTURE_CHECK_SECOND_LOOK = "picture-check-second-look"
@@ -88,6 +106,7 @@ RULE_WITHHELD_PICTURE = "withheld-picture"
 STANDING_RULES = (
     RULE_BLOAT_JEV_REMOVE,
     RULE_BLOAT_JEV_KEEP,
+    RULE_BLOAT_SAFE_KEEP,
     RULE_EDGE_DOUBTED,
     RULE_WITHHELD_EDGE,
     RULE_PICTURE_CHECK_SECOND_LOOK,
@@ -95,10 +114,39 @@ STANDING_RULES = (
     RULE_TEXT_JEV_DOUBT,
     RULE_WITHHELD_PICTURE,
 )
+DISAGREEMENT_RULES = (
+    RULE_BLOAT_JEV_REMOVE,
+    RULE_BLOAT_JEV_KEEP,
+    RULE_EDGE_DOUBTED,
+    RULE_PICTURE_CLAUDE_WINS,
+    RULE_TEXT_JEV_DOUBT,
+)
 
-# The one model these floors are set for. Another model needs its own calibration run.
+# Decision kinds that the ladder puts to Jev.
+JEV_KINDS = (HANDLER, HEADER_ROW, TITLE_ROW, BLOAT, PICTURE, EDGE, TEXT, PLACEMENT)
+
+# Default model id; another model requires an explicit calibration entry in CALIBRATION.
 MODEL = VALIDATED_MODEL_ID
 _QUESTION_ID = "choice"
+
+# The answers of each kind that a calibration can let Jev settle alone. None means any offered
+# option.
+ALONE: dict[str, tuple[str, ...] | None] = {
+    HANDLER: tuple(HANDLER_OPTIONS),
+    HEADER_ROW: ("mapping", "columns", "none"),
+    TITLE_ROW: ("title", "field"),
+    BLOAT: (KEEP,),
+    PICTURE: (DECORATION_CHOICE, CONTENT_CHOICE),
+    EDGE: (HOLDS,),
+    TEXT: (HOLDS,),
+    PLACEMENT: None,
+}
+
+# Hard safety invariants: answers Jev may NEVER settle alone at any probability, under any model.
+_FORBIDDEN_ALONE: dict[str, frozenset[str]] = {
+    BLOAT: frozenset({REMOVE}),
+    TEXT: frozenset({WRONG}),
+}
 
 
 class LadderError(ValueError):
@@ -117,19 +165,123 @@ class LadderBug(RuntimeError):
 class Thresholds:
     act: float
     lean: float
+    # Answers that Jev may settle on its own. None means any offered option (used for kinds with
+    # dynamic option sets such as placement). An empty tuple allows no answer alone.
+    alone: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.lean <= self.act <= 1.0:
             raise LadderError(
                 f"a floor is out of range: need 0 <= lean ({self.lean}) <= act ({self.act}) <= 1")
+        if self.alone is not None:
+            object.__setattr__(self, "alone", tuple(self.alone))
+
+    def allows_alone(self, choice: str) -> bool:
+        return self.alone is None or choice in self.alone
+
+    def as_record(self) -> dict[str, Any]:
+        record: dict[str, Any] = {"act": self.act, "lean": self.lean}
+        if self.alone is not None:
+            record["alone"] = list(self.alone)
+        return record
 
 
-# Set from calibration runs of spreadsheet routing questions on `MODEL`, started
-# at Jev's documented points for a Choice (docs.typesafe.ai, "confidence": 0.67 and 0.93). Against
-# labels written before the answers were seen, no answer at 0.93 or above was wrong, and no clear
-# mismatch scored above 0.75. A probability can move by 0.19 between runs. The reference page of
-# hive-ingest holds the table.
-THRESHOLDS = Thresholds(act=0.93, lean=0.80)
+# Per-decision-kind calibration keyed by exact Jev model id. Each model must be measured before
+# an entry is added here. The `jev-1.13.0` floors were measured on the handler question about
+# spreadsheets only, and every kind uses them. An entry covers every kind of `JEV_KINDS`: a model
+# without a full entry is refused, and floating aliases such as `jev-latest` are never accepted. A
+# kind on which Jev may never answer alone has `alone=()`. Boilerplate never settles `remove` alone
+# and text checks never settle `wrong` alone under any model id.
+CALIBRATION: dict[str, dict[str, Thresholds]] = {
+    VALIDATED_MODEL_ID: {
+        kind: Thresholds(act=0.93, lean=0.80, alone=ALONE[kind]) for kind in JEV_KINDS
+    },
+}
+
+
+def is_floating_alias(model_id: str) -> bool:
+    """Whether `model_id` is a floating alias (such as 'jev-latest') rather than a pinned id."""
+    cleaned = model_id.strip().casefold()
+    return (not cleaned or cleaned == "latest"
+            or cleaned.endswith(("-latest", ":latest")))
+
+
+def _validate_kind_floors(kind: str, floors: Thresholds) -> Thresholds:
+    if kind in _FORBIDDEN_ALONE:
+        if floors.alone is None:
+            raise LadderError(
+                f"calibration for decision kind {kind!r} must specify an explicit 'alone' allowlist")
+        forbidden = sorted(set(floors.alone) & _FORBIDDEN_ALONE[kind])
+        if forbidden:
+            raise LadderError(
+                f"calibration for decision kind {kind!r} may never allow "
+                f"{', '.join(repr(a) for a in forbidden)} alone")
+    return floors
+
+
+def _validate_calibration_table(table: Mapping[str, Mapping[str, Thresholds]]) -> None:
+    for model_id, kinds in table.items():
+        if not model_id or model_id != model_id.strip() or is_floating_alias(model_id):
+            raise LadderError(f"calibration table cannot hold floating or blank model {model_id!r}")
+        for kind, floors in kinds.items():
+            _validate_kind_floors(kind, floors)
+
+
+_validate_calibration_table(CALIBRATION)
+
+
+def require_calibrated_model(
+    model: str,
+    calibration: Mapping[str, Mapping[str, Thresholds]] = CALIBRATION,
+) -> Mapping[str, Thresholds]:
+    """Return the per-kind calibration map for `model`, or refuse with LadderError."""
+    if not isinstance(model, str) or not model.strip() or model != model.strip():
+        raise LadderError(
+            f"Jev model id {model!r} is invalid; specify an exact calibrated model version "
+            f"(calibrated: {', '.join(sorted(calibration))})")
+    if is_floating_alias(model):
+        raise LadderError(
+            f"Jev model {model!r} is a floating alias and is refused; pin an exact calibrated "
+            f"model version (calibrated: {', '.join(sorted(calibration))})")
+    if not model_has_calibration_posture(model, calibration) or model not in calibration:
+        raise LadderError(
+            f"Jev model {model!r} has no calibration entry in hive-ingest "
+            f"(calibrated: {', '.join(sorted(calibration))}). Measure it with "
+            f"'hiveingest replay-calibrate --model {model}' before running Jev decisions.")
+    missing = [kind for kind in JEV_KINDS if kind not in calibration[model]]
+    if missing:
+        raise LadderError(
+            f"Jev model {model!r} has no calibration for decision kind(s) {', '.join(missing)}; "
+            f"a model needs an entry for every kind. Measure it with "
+            f"'hiveingest replay-calibrate --model {model}' before running Jev decisions.")
+    return calibration[model]
+
+
+def calibration_for(
+    model: str,
+    kind: str,
+    calibration: Mapping[str, Mapping[str, Thresholds]] = CALIBRATION,
+) -> Thresholds:
+    """Return the calibrated floors and allowlist for `(model, kind)`, or refuse."""
+    return _validate_kind_floors(kind, require_calibrated_model(model, calibration)[kind])
+
+
+def resolve_floors(
+    kind: str,
+    model: str,
+    override: Thresholds | None = None,
+    calibration: Mapping[str, Mapping[str, Thresholds]] = CALIBRATION,
+) -> Thresholds:
+    """Resolve floors for `(model, kind)`, enforcing model calibration and hard safety rules."""
+    base = calibration_for(model, kind, calibration)
+    if override is None:
+        return base
+    alone = base.alone
+    if override.alone is not None:
+        _validate_kind_floors(kind, override)
+        alone = (override.alone if base.alone is None
+                 else tuple(a for a in override.alone if a in base.alone))
+    return _validate_kind_floors(kind, Thresholds(override.act, override.lean, alone))
 
 
 def _now() -> str:
@@ -181,6 +333,8 @@ class Decision:
                    list(disagreement_options or options))
 
     def record(self) -> dict[str, Any]:
+        from dataclasses import asdict
+
         return asdict(self)
 
     def step(self, actor: str, outcome: str, **detail: Any) -> None:
@@ -275,12 +429,13 @@ class Decision:
                      if s["actor"] == JEV and s["outcome"] == "leaned"), None)
 
     def ask_jev(self, client: SystemOne, state: dict[str, Any], instructions: str,
-                floors: Thresholds) -> None:
+                floors: Thresholds | None = None, *, model: str = MODEL) -> None:
         """Put the Choice to Jev. A permanent error propagates: the caller stops the run."""
+        resolved = resolve_floors(self.kind, model, floors)
         question = choice_question(instructions, self.options)
-        asked: dict[str, Any] = {"model": MODEL, "question": question, "state": state}
+        asked: dict[str, Any] = {"model": model, "question": question, "state": state}
         try:
-            raw = client.ask(state, {_QUESTION_ID: question}, model=MODEL)
+            raw = client.ask(state, {_QUESTION_ID: question}, model=model)
         except SystemOneTransient as error:
             why = f"Jev failed with a transient error: {error}"[:300]
             self.step(JEV, "failed", why=why, transient=True, **asked)
@@ -294,18 +449,20 @@ class Decision:
             self.step(JEV, "failed", why=why, **asked)
             self.to_claude(why)
             return
-        asked["model"] = response.model or MODEL
+        asked["model"] = response.model or model
         choice, probabilities, confidence = parsed
-        self.read_jev(choice, probabilities, confidence, asked, floors)
+        self.read_jev(choice, probabilities, confidence, asked, resolved)
 
     def read_jev(self, choice: str, probabilities: dict[str, float], confidence: float,
                  asked: dict[str, Any], floors: Thresholds) -> None:
-        """Read an answer of Jev against the floors."""
+        """Read an answer of Jev against the floors and alone allowlist."""
         probability = probabilities[choice]
         asked.update(answer=choice, probabilities=probabilities, confidence=confidence,
-                     floors=asdict(floors))
+                     floors=floors.as_record())
         why = f"probability {probability:.2f}"
-        if probability >= floors.act:
+        forbidden = _FORBIDDEN_ALONE.get(self.kind, frozenset())
+        allowed = choice not in forbidden and floors.allows_alone(choice)
+        if probability >= floors.act and allowed:
             self.step(JEV, "decided", why=why, **asked)
             self.decide(JEV, choice, why)
             return
@@ -331,10 +488,10 @@ class Decision:
         self.actor = self.choice = None
 
     def jev_read(self, parsed: tuple[str, dict[str, float], float] | None, asked: dict[str, Any],
-                 floors: Thresholds, abstain: str, alone: Collection[str]) -> None:
+                 floors: Thresholds, abstain: str) -> None:
         """Take Jev's answer to a question in which `abstain` means that it cannot tell. Jev
-        decides alone only a choice in `alone`. Against a claim of Claude, a side of Jev for
-        another choice is a disagreement."""
+        decides alone only a choice allowed by `floors.alone`. Against a claim of Claude, a side
+        of Jev for another choice is a disagreement."""
         claim = self.claim()
         if parsed is None:
             self.step(JEV, "failed", why="Jev gave no usable answer", **asked)
@@ -343,12 +500,14 @@ class Decision:
         choice, probabilities, confidence = parsed
         probability = probabilities[choice]
         asked = {**asked, "answer": choice, "probabilities": probabilities,
-                 "confidence": confidence, "floors": asdict(floors)}
+                 "confidence": confidence, "floors": floors.as_record()}
         why = f"probability {probability:.2f}"
         side = choice != abstain and probability >= floors.lean
         sure = side and probability >= floors.act
+        forbidden = _FORBIDDEN_ALONE.get(self.kind, frozenset())
+        allowed = choice not in forbidden and floors.allows_alone(choice)
         if claim is None:
-            if sure and choice in alone:
+            if sure and allowed:
                 self.step(JEV, "decided", why=why, **asked)
                 self.decide(JEV, choice, why)
                 return
@@ -360,7 +519,7 @@ class Decision:
             if self._settle_disagreement(choice, why, str(claim["answer"]), str(claim["why"])):
                 return
             self.to_person(DISAGREEMENT, self.disagreement_options, "Jev and Claude disagree")
-        elif sure:
+        elif sure and allowed:
             self.step(JEV, "decided", why=why, **asked)
             self.decide(JEV, choice, why)
         else:
@@ -414,19 +573,22 @@ class Decision:
 
 
 def ask_jev_together(client: SystemOne, state: dict[str, Any],
-                     questions: Sequence[tuple[Decision, str]], floors: Thresholds,
-                     abstain: tuple[str, str], alone: Collection[str]) -> None:
+                     questions: Sequence[tuple[Decision, str]],
+                     floors: Thresholds | None,
+                     abstain: tuple[str, str],
+                     *, model: str = MODEL) -> None:
     """One request with a Choice for each decision, over one shared state. `abstain` is the
     (name, description) of the option that means Jev cannot tell; the options of a decision are
     what Claude and a person choose from. A permanent error propagates."""
+    resolved = {d.id: resolve_floors(d.kind, model, floors) for d, _ in questions}
     asked = {d.id: choice_question(instructions, {**d.options, abstain[0]: abstain[1]})
              for d, instructions in questions}
     try:
-        raw = client.ask(state, asked, model=MODEL)
+        raw = client.ask(state, asked, model=model)
     except SystemOneTransient as error:
         why = f"Jev failed with a transient error: {error}"[:300]
         for decision, _ in questions:
-            decision.step(JEV, "failed", why=why, transient=True, model=MODEL,
+            decision.step(JEV, "failed", why=why, transient=True, model=model,
                           question=asked[decision.id], state=state)
             decision._unchecked(decision.claim(), why)
         return
@@ -435,29 +597,33 @@ def ask_jev_together(client: SystemOne, state: dict[str, Any],
         options = asked[decision.id]["criteria"]
         parsed = (parse_choice(response.answers.get(decision.id), options=options)
                   if response else None)
-        detail = {"model": (response.model if response else None) or MODEL,
+        detail = {"model": (response.model if response else None) or model,
                   "question": asked[decision.id], "state": state}
-        decision.jev_read(parsed, detail, floors, abstain[0], alone)
+        decision.jev_read(parsed, detail, resolved[decision.id], abstain[0])
 
 
 def ask_jev_nouls(client: SystemOne, state: dict[str, Any],
                   asked: Sequence[tuple[Decision, dict[str, str]]], criteria: tuple[str, str],
-                  options: tuple[str, str], floors: Thresholds) -> int:
+                  options: tuple[str, str],
+                  floors: Thresholds | None = None,
+                  *, model: str = MODEL) -> int:
     """One request with a Noul for each decision, over one shared state. Each pair holds the
     instructions of its question: the question and what it is about. `options` are the choices
-    that a yes and a no stand for. A response that does not answer exactly these questions is
-    no answer at all. Returns the number of questions that failed with a transient error. A
-    permanent error propagates."""
+    that a yes and a no stand for. An answer outside `floors.alone` never settles alone; it falls
+    through to the next step of the ladder. A response that does not answer exactly these
+    questions is no answer at all. Returns the number of questions that failed with a transient
+    error. A permanent error propagates."""
+    resolved = {d.id: resolve_floors(d.kind, model, floors) for d, _ in asked}
     questions = {d.id: noul_question(about, *criteria) for d, about in asked}
 
     def failed(why: str, **detail: Any) -> None:
         for decision, about in asked:
-            decision.step(JEV, "failed", why=why, model=MODEL, question=questions[decision.id],
-                          state=_excerpt(about), **detail)
+            decision.step(JEV, "failed", why=why, model=model,
+                          question=questions[decision.id], state=_excerpt(about), **detail)
             decision.to_claude(why)
 
     try:
-        raw = client.ask(state, questions, model=MODEL)
+        raw = client.ask(state, questions, model=model)
     except SystemOneTransient as error:
         failed(f"Jev failed with a transient error: {error}"[:300], transient=True)
         return len(asked)
@@ -472,8 +638,10 @@ def ask_jev_nouls(client: SystemOne, state: dict[str, Any],
         probabilities = {yes: value, no: 1.0 - value}
         choice = max(probabilities, key=probabilities.__getitem__)
         decision.read_jev(choice, probabilities, probabilities[choice],
-                          {"model": response.model or MODEL, "question": questions[decision.id],
-                           "state": _excerpt(about)}, floors)
+                          {"model": response.model or model,
+                           "question": questions[decision.id],
+                           "state": _excerpt(about)},
+                          resolved[decision.id])
     return 0
 
 

@@ -1,4 +1,4 @@
-"""The grey zone on the escalation ladder: Jev, then Claude, then a person.
+"""The grey zone on the escalation ladder: Jev, then code keeps what Jev does not settle.
 
 Code nominates the passages that read like template text, a legal notice or a sign-off block,
 the long passages that two document families share, and the sections with nothing but a
@@ -24,8 +24,12 @@ from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     BLOAT,
     CODE,
+    DECIDED,
+    JEV,
     KEEP,
+    MODEL,
     REMOVE,
+    RULE_BLOAT_SAFE_KEEP,
     Decision,
     LadderStopped,
     Thresholds,
@@ -200,8 +204,22 @@ def _open(job: Job) -> list[Decision]:
     return changed
 
 
+def _safe_keep_why(decision: Decision) -> str:
+    jev_step = next((s for s in reversed(decision.steps) if s["actor"] == JEV), None)
+    if jev_step is not None and "answer" in jev_step:
+        answer = str(jev_step["answer"])
+        probability = float(jev_step["probabilities"][answer])
+        if answer == REMOVE:
+            return (f"Jev answered remove ({probability:.2f}); "
+                    "boilerplate is keep-only so passage stays")
+        return (f"Jev was unsure ({answer} {probability:.2f}); "
+                "boilerplate is keep-only so passage stays")
+    return f"{decision.escalation}; boilerplate is keep-only so passage stays"
+
+
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-          floors: Thresholds) -> tuple[int, int]:
+          floors: Thresholds | None = None,
+          *, model: str = MODEL) -> tuple[int, int]:
     """Ask the ladder every open question of the grey zone. Returns (questions put to Jev,
     transient errors). The caller holds the lock of the job."""
     asked: list[Decision] = []
@@ -222,7 +240,7 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
         try:
             transient += ask_jev_nouls(
                 jev(), CONTEXT, [(d, {"question": QUESTION, **d.question}) for d in batch],
-                CRITERIA, (KEEP, REMOVE), floors)
+                CRITERIA, (KEEP, REMOVE), floors, model=model)
         except SystemOnePermanent as error:
             raise LadderStopped(
                 f"Jev refused the questions about the grey zone: {error}. This is a permanent "
@@ -230,15 +248,18 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                 "the Hive Jev key or the request, then run decide again.") from None
         sent += len(batch)
         for decision in batch:
+            if decision.status != DECIDED:
+                decision.settle_by_rule(RULE_BLOAT_SAFE_KEEP, KEEP, _safe_keep_why(decision))
             store.save_decision(job_id, decision)
     return sent, transient
 
 
 def run(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-        floors: Thresholds) -> tuple[int, int]:
+        floors: Thresholds | None = None,
+        *, model: str = MODEL) -> tuple[int, int]:
     """The code rules, then the grey zone, then the removals that stand now."""
     clean(store.load(job_id))
     try:
-        return judge(store, job_id, jev, floors)
+        return judge(store, job_id, jev, floors, model=model)
     finally:
         clean(store.load(job_id))

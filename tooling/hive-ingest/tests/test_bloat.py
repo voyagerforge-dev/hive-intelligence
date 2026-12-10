@@ -10,13 +10,19 @@ from hivegen.corrections import correction_to_record
 from hivegen.systemone import VALIDATED_MODEL_ID, SystemOnePermanent, SystemOneTransient
 
 from hiveingest import queues
+from hiveingest.bloat.clean import clean
 from hiveingest.bloat.restore import restore
 from hiveingest.cli import main
 from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
 from hiveingest.document.extract import extract_documents
 from hiveingest.document.probe import probe
 from hiveingest.jobs import JobStore
-from hiveingest.ladder import LadderError, LadderStopped, Thresholds
+from hiveingest.ladder import (
+    RULE_BLOAT_SAFE_KEEP,
+    LadderError,
+    LadderStopped,
+    Thresholds,
+)
 from hiveingest.routing import decide
 from hiveingest.scan import scan_folder
 from hiveingest.summary import coverage
@@ -128,6 +134,16 @@ def judged(store, job, jev):
     return decide(store, job, jev, thresholds=FLOORS)
 
 
+def decide_remove(store, job, reason: str = "legacy removal"):
+    """Set every bloat decision of `job` to a decided removal and re-run clean(), for testing
+    the post-clean safety check and restore on judged removals."""
+    for decision in store.load(job).decisions:
+        if decision.kind == "bloat":
+            decision.person_answers("remove", reason)
+            store.save_decision(job, decision)
+    clean(store.load(job))
+
+
 def element(store, job, text: str, name: str = "widget-design") -> dict:
     return next(e for e in ledger_of(store, job, name) if e.get("text") == text)
 
@@ -192,8 +208,11 @@ def test_a_line_that_says_more_than_a_notice_goes_to_the_grey_zone(store, tmp_pa
     jev = Nouls(lambda _: 0.5)
     judged(store, job, jev)
     assert jev.passages == [passage]
-    (waiting,) = queues.pending(store, job)["decisions"]
-    assert waiting["kind"] == "bloat" and passage in text_of(store, job)
+    assert queues.pending(store, job)["decisions"] == []
+    (decision,) = store.load(job).decisions
+    assert (decision.kind, decision.actor, decision.choice, decision.rule) == (
+        "bloat", "code", "keep", RULE_BLOAT_SAFE_KEEP)
+    assert passage in text_of(store, job) and removed(store, job) == []
 
 
 def test_the_rules_take_whole_lines_only_and_never_code(store, tmp_path):
@@ -324,6 +343,8 @@ def test_a_longer_name_is_no_copy_of_an_identifier(store, tmp_path, passage, nam
     doc.table([["Topic"], [f"{name}_v2"]])
     job, _ = extracted(store, tmp_path, {NAME: doc})
     judged(store, job, Nouls())
+    if "Confidential" in passage:
+        decide_remove(store, job)
     assert passage in text_of(store, job) and removed(store, job) == []
     (kept,) = [e for e in ledger_of(store, job) if "check" in e]
     assert name in kept["check"]["why"]
@@ -365,18 +386,21 @@ def test_only_the_grey_zone_is_asked_in_one_request(store, tmp_path):
     assert question["instructions"]["question"] == (
         "Does this passage carry product or design content?")
     assert summary["run"]["jev_asked"] == 4
-    assert by_rule(store, job) == {
-        "legal-notice": [LEGAL], "sign-off": [SIGN_OFF],
-        "template-text": ["<Insert the widget owner here>"],
-        "empty-section": ["Dependencies", "N/A"]}
-    for entry in removed(store, job):
-        assert (entry["actor"], entry["probability"]) == ("jev", pytest.approx(0.98))
-        assert entry["decision"]
+    # Boilerplate is keep-only: Jev remove at 0.98 never removes any passage.
+    assert removed(store, job) == []
+    assert summary["bloat"]["removed"] == 0
+    assert summary["ladder"]["settled_by_rule"]["rules"][RULE_BLOAT_SAFE_KEEP] == 4
+    for decision in store.load(job).decisions:
+        assert (decision.actor, decision.choice, decision.rule) == (
+            "code", "keep", RULE_BLOAT_SAFE_KEEP)
+        jev_step = next(s for s in decision.steps if s["actor"] == "jev")
+        assert jev_step["answer"] == "remove"
+        assert jev_step["probabilities"]["remove"] == pytest.approx(0.98)
     text = text_of(store, job)
-    assert PROSE in text and "{#dependencies}" not in text and "{#security}" in text
+    assert PROSE in text and LEGAL in text and SIGN_OFF in text and "{#dependencies}" in text
+    assert "{#security}" in text
     assert [s["id"] for s in header_of(store, job)["sections"]] == [
         "overview", "dependencies", "security", "inventory"]
-    assert summary["bloat"]["actors"] == {"jev": 5}
     assert coverage(store, job)["bloat"] == summary["bloat"]
 
 
@@ -410,7 +434,10 @@ def test_text_that_two_document_families_share_is_asked_as_template_text(store, 
     jev = Nouls()
     judged(store, job, jev)
     assert jev.passages == [SHARED]
-    assert SHARED not in text_of(store, job, "gizmo-design")
+    assert SHARED in text_of(store, job, "gizmo-design")
+    (decision,) = store.load(job).decisions
+    assert (decision.actor, decision.choice, decision.rule) == (
+        "code", "keep", RULE_BLOAT_SAFE_KEEP)
 
 
 def test_one_passage_in_many_versions_is_one_question(store, tmp_path):
@@ -420,7 +447,7 @@ def test_one_passage_in_many_versions_is_one_question(store, tmp_path):
     judged(store, job, jev)
     assert jev.passages == [SIGN_OFF]
     for found in (store.directory / job / "documents" / "widget-design").iterdir():
-        assert SIGN_OFF not in (found / "text.md").read_text()
+        assert SIGN_OFF in (found / "text.md").read_text()
     judged(store, job, b.no_jev)
 
 
@@ -439,50 +466,49 @@ def test_a_sure_yes_keeps_the_passage_and_a_second_run_asks_nothing(store, tmp_p
     judged(store, job, b.no_jev)
 
 
-@pytest.mark.parametrize("content", [0.2, 0.5, 0.8])
-def test_an_unsure_answer_goes_to_claude_with_the_passage_and_its_context(store, tmp_path,
-                                                                         content):
+@pytest.mark.parametrize("content", [0.01, 0.2, 0.5, 0.8])
+def test_an_unsure_or_remove_answer_settles_safe_keep_and_keeps_jev_step(store, tmp_path, content):
     job = single(store, tmp_path, PROSE, SIGN_OFF)
     judged(store, job, Nouls(lambda _: content))
-    assert SIGN_OFF in text_of(store, job)
-    (waiting,) = queues.pending(store, job)["decisions"]
-    assert (waiting["kind"], sorted(waiting["options"])) == ("bloat", ["keep", "remove"])
-    assert waiting["elements"] == ["acme/doc/widget-design@v1.0#p2"]
-    excerpt = waiting["excerpt"]
+    assert SIGN_OFF in text_of(store, job) and removed(store, job) == []
+    assert queues.pending(store, job)["decisions"] == []
+    assert queues.person_queue(store, job)["count"] == 0
+    (decision,) = store.load(job).decisions
+    assert (decision.kind, decision.status, decision.actor, decision.choice, decision.rule) == (
+        "bloat", "decided", "code", "keep", RULE_BLOAT_SAFE_KEEP)
+    jev_step = next(s for s in decision.steps if s["actor"] == "jev")
+    assert jev_step["probabilities"] == pytest.approx({"keep": content, "remove": 1.0 - content})
+    assert decision.elements == ["acme/doc/widget-design@v1.0#p2"]
+    excerpt = decision.excerpt
     assert (excerpt["passage"], excerpt["section"], excerpt["before"]) == (
         SIGN_OFF, "Overview", PROSE)
-    assert waiting["files"] == [NAME]
+    assert decision.subjects == [NAME]
 
 
-def test_claude_removes_what_jev_could_not_settle(store, tmp_path):
+def test_clean_applies_a_decided_bloat_removal(store, tmp_path):
     job = single(store, tmp_path, SIGN_OFF)
     judged(store, job, Nouls(lambda _: 0.5))
-    (waiting,) = queues.pending(store, job)["decisions"]
-    queues.answer(store, job, [{"id": waiting["id"], "choice": "remove", "reason": "a sign-off"}])
+    (decision,) = store.load(job).decisions
+    decision.decide("claude", "remove", "a sign-off")
+    decision.rule = ""
+    store.save_decision(job, decision)
+    clean(store.load(job))
     (entry,) = removed(store, job)
     assert (entry["actor"], entry["rule"]) == ("claude", "sign-off")
     assert "a sign-off" in entry["reason"] and "probability" not in entry
     assert SIGN_OFF not in text_of(store, job)
 
 
-def test_a_disagreement_settles_keep_and_no_person_sees_it(store, tmp_path):
-    job = single(store, tmp_path, SIGN_OFF)
-    judged(store, job, Nouls(lambda _: 0.25))
-    (waiting,) = queues.pending(store, job)["decisions"]
-    reply = queues.answer(
-        store, job, [{"id": waiting["id"], "choice": "keep", "reason": "it matters"}])
-    assert reply["decided"] == 1 and reply["sent_to_person"] == 0
-    assert queues.person_queue(store, job)["count"] == 0
-    assert SIGN_OFF in text_of(store, job) and removed(store, job) == []
-
-
 @pytest.mark.parametrize("reply", [
     lambda _: SystemOneTransient("429"), lambda _: None, lambda _: 1.5])
-def test_a_jev_failure_sends_the_passage_to_claude(store, tmp_path, reply):
+def test_a_jev_failure_keeps_the_passage_by_safe_keep(store, tmp_path, reply):
     job = single(store, tmp_path, SIGN_OFF)
     judged(store, job, Nouls(reply))
-    (waiting,) = queues.pending(store, job)["decisions"]
-    assert waiting["kind"] == "bloat" and SIGN_OFF in text_of(store, job)
+    assert queues.pending(store, job)["decisions"] == []
+    (decision,) = store.load(job).decisions
+    assert (decision.kind, decision.actor, decision.choice, decision.rule) == (
+        "bloat", "code", "keep", RULE_BLOAT_SAFE_KEEP)
+    assert SIGN_OFF in text_of(store, job) and removed(store, job) == []
 
 
 def test_a_permanent_jev_error_stops_the_run_and_keeps_the_code_removals(store, tmp_path):
@@ -491,7 +517,8 @@ def test_a_permanent_jev_error_stops_the_run_and_keeps_the_code_removals(store, 
         judged(store, job, Nouls(lambda _: SystemOnePermanent("401")))
     assert [e["rule"] for e in removed(store, job)] == ["page-number"]
     judged(store, job, Nouls())
-    assert sorted(e["rule"] for e in removed(store, job)) == ["page-number", "sign-off"]
+    assert [e["rule"] for e in removed(store, job)] == ["page-number"]
+    assert SIGN_OFF in text_of(store, job)
 
 
 def test_no_stored_decision_is_replaced_after_a_stopped_run(store, tmp_path):
@@ -506,10 +533,10 @@ def test_no_stored_decision_is_replaced_after_a_stopped_run(store, tmp_path):
     judged(store, job, b.no_jev)
     decisions = store.load(job).decisions
     assert sorted((d.kind, d.actor or "") for d in decisions) == [
-        ("bloat", "code"), ("bloat", "jev"), ("check", ""), ("restore", "person")]
+        ("bloat", "code"), ("bloat", "code"), ("check", ""), ("restore", "person")]
     assert next(d for d in decisions if d.id == kept.id).record() == kept.record()
     text = text_of(store, job)
-    assert SIGN_OFF not in text and credential in text and "Page 1 of 2" in text
+    assert SIGN_OFF in text and credential in text and "Page 1 of 2" in text
 
 
 def test_a_passage_that_reads_like_a_credential_never_reaches_jev(store, tmp_path):
@@ -567,17 +594,18 @@ def test_a_section_that_the_code_rules_empty_is_asked_as_empty(store, tmp_path):
     jev = Nouls()
     judged(store, job, jev)
     assert jev.passages == ["Dependencies\nN/A"]
-    assert "{#dependencies}" not in text_of(store, job)
-    assert sorted(e.get("text") for e in removed(store, job)) == [
-        "Dependencies", "N/A\nPage 4 of 10"]
+    # Code cut the page-number line, while the empty section stays under bloat-safe-keep.
+    assert "{#dependencies}" in text_of(store, job)
+    assert by_rule(store, job) == {"page-number": ["Page 4 of 10"]}
 
 
 def test_a_judged_removal_of_a_passage_with_a_cut_line_lists_it_once(store, tmp_path):
     whole = f"{LEGAL}\nCopyright 2030 Acme"
     job = single(store, tmp_path, whole)
-    summary = judged(store, job, Nouls())
+    judged(store, job, Nouls())
+    decide_remove(store, job)
     assert by_rule(store, job) == {"legal-notice": [whole]}
-    assert summary["bloat"]["removed"] == 1
+    assert coverage(store, job)["bloat"]["removed"] == 1
     with pytest.raises(LadderError, match="no element"):
         restore(store, job, "acme/doc/widget-design@v1.0#p1~l2", "no")
     restore(store, job, "acme/doc/widget-design@v1.0#p1", "the notice matters")
@@ -587,9 +615,10 @@ def test_a_judged_removal_of_a_passage_with_a_cut_line_lists_it_once(store, tmp_
 def test_a_judged_removal_that_the_check_refuses_still_loses_its_cut_line(store, tmp_path):
     job = single(store, tmp_path, "Confidential: see WID_ORD_ONLY_Q\nPage 4 of 10")
     judged(store, job, Nouls())
+    decide_remove(store, job)
     assert by_rule(store, job) == {"page-number": ["Page 4 of 10"]}
     assert "WID_ORD_ONLY_Q" in text_of(store, job)
-    assert next(e for e in ledger_of(store, job) if "check" in e)["check"]["actor"] == "jev"
+    assert next(e for e in ledger_of(store, job) if "check" in e)["check"]["actor"] == "person"
 
 
 def test_what_the_check_kept_is_never_asked(store, tmp_path):
@@ -612,6 +641,7 @@ def test_a_cut_line_can_be_restored(store, tmp_path):
 def test_a_restored_removal_comes_back_and_stays(store, tmp_path):
     job = single(store, tmp_path, PROSE, "Page 3 of 10", SIGN_OFF)
     judged(store, job, Nouls())
+    decide_remove(store, job)
     for text in ("Page 3 of 10", SIGN_OFF):
         restore(store, job, element(store, job, text)["id"], "the reader needs it")
     text = text_of(store, job)
@@ -645,8 +675,7 @@ def test_a_restored_line_keeps_its_passage_from_a_later_answer(store, tmp_path):
     job = single(store, tmp_path, passage)
     judged(store, job, Nouls(lambda _: 0.5))
     restore(store, job, "acme/doc/widget-design@v1.0#p1~l2", "the page count matters")
-    (waiting,) = queues.pending(store, job)["decisions"]
-    queues.answer(store, job, [{"id": waiting["id"], "choice": "remove", "reason": "a sign-off"}])
+    decide_remove(store, job, "a sign-off")
     assert passage in text_of(store, job) and removed(store, job) == []
 
 
@@ -656,6 +685,7 @@ def test_restoring_one_element_of_an_empty_section_restores_the_section(store, t
     doc.text("N/A")
     job, _ = extracted(store, tmp_path, {NAME: doc})
     judged(store, job, Nouls())
+    decide_remove(store, job)
     restore(store, job, "acme/doc/widget-design@v1.0#dependencies", "needed")
     assert "{#dependencies}" in text_of(store, job) and "N/A" in text_of(store, job)
     assert removed(store, job) == []

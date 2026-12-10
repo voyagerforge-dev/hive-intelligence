@@ -26,12 +26,13 @@ from hiveingest.ladder import (
     EXCLUDE,
     FAILED_CHECK,
     JEV,
+    MODEL,
     NEW_CONCEPT,
-    THRESHOLDS,
     Decision,
     LadderStopped,
     Thresholds,
     last_number,
+    resolve_floors,
 )
 from hiveingest.names import shown
 from hiveingest.placement import elements, identifiers, state
@@ -112,7 +113,7 @@ def _decision(number: int, item: elements.Item, scope: Scope,
 
 
 def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[], SystemOne],
-           floors: Thresholds) -> None:
+           floors: Thresholds, model: str) -> None:
     """Take a new placement as far up the ladder as this run can."""
     if credential:
         why = "the element reads like it holds a credential: not sent to a model"
@@ -126,7 +127,7 @@ def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[
         decision.decide(CODE, NEW_CONCEPT, why)
         return
     decision.step(CODE, "escalated", why=f"{len(cards)} candidate card(s)")
-    decision.ask_jev(jev(), bounded(question, STATE_BYTES), INSTRUCTIONS, floors)
+    decision.ask_jev(jev(), bounded(question, STATE_BYTES), INSTRUCTIONS, floors, model=model)
     state.check_duplicate(decision)
 
 
@@ -176,13 +177,15 @@ def _summary(store: JobStore, job: Job, ids: list[str], before: int,
 
 def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: list[str],
                  jev: Callable[[], SystemOne],
-                 floors: Thresholds = THRESHOLDS) -> dict[str, object]:
+                 floors: Thresholds | None = None,
+                 *, model: str = MODEL) -> dict[str, object]:
     """Place elements of records in a corpus: see the module.
 
     `scope` is a client or a product of the corpus. `ids` are the ids of rows, sections, figures,
     tables or sheets, of a record of the job or of the corpus. Every id is read before a question
     is asked. `jev` is called only when a question first needs Jev. The corpus is only read.
     """
+    placement_floors = resolve_floors(state.PLACEMENT, model, floors)
     connected = cache(jev)
     held = Corpus(corpus)
     chosen = held.scope(scope)
@@ -208,7 +211,8 @@ def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: lis
                 number += 1
                 decision, question = _decision(number, item, chosen, index)
                 try:
-                    _climb(decision, question, item.credential, connected, floors)
+                    _climb(decision, question, item.credential, connected,
+                           placement_floors, model)
                 except SystemOnePermanent as error:
                     raise LadderStopped(
                         f"Jev refused the question about {item.id}: {error}. This is a permanent "

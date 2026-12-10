@@ -42,6 +42,12 @@ corpus, and your session writes the proposed change. Neither tool writes into th
 the tools, the ledgers, the credential check, the records, bloat removal, tracked changes, the gap
 map, placement and the routing file.
 
+## Model calibration and replay
+
+Each Jev decision kind has its own limits for an exact model version, and boilerplate is keep-only.
+Measure a new Jev version with `hiveingest replay-calibrate` before you use it. See
+[The two floors of a Jev answer](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md#the-two-floors-of-a-jev-answer).
+
 ## Install
 
 `vf-hive-ingest` reaches PyPI with its first release.

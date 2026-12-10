@@ -78,7 +78,8 @@ authoring**:
   masked as `[masked]` before records or model excerpts are written, with every removal logged.
 - **Escalation ladder.** Open routing, diagram, bloat, sheet-structure and placement decisions
   climb from deterministic code to Jev (key-gated System One), then to the assistant session, and
-  finally to a person queue (disagreements, failed checks, card overrides, unhandled files).
+  finally to a person queue (disagreements, failed checks, card overrides, unhandled files). Bloat is
+  the exception: code keeps a passage that Jev does not settle.
 - **Structured records.** Docling builds document records (keeping DOCX tracked changes as
   CriticMarkup, recovering pictures Docling drops, and removing bloat with a restorable removal
   list); native readers build spreadsheet mapping and table records; diagram extraction reads
