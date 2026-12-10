@@ -81,7 +81,8 @@ def _tables(text: str) -> Iterator[list[list[str]]]:
     piped: list[list[str]] = []
     delimited: list[list[str]] = []
     fenced = False
-    for line in [*text.split("\n"), ""]:
+    # The fence at the end closes the last table, also in a block that nothing closed.
+    for line in [*text.split("\n"), "```"]:
         fence = bool(_FENCE.match(line))
         fenced ^= fence
         row = line.strip().strip("|").split("|") if "|" in line else []
@@ -90,13 +91,13 @@ def _tables(text: str) -> Iterator[list[list[str]]]:
             piped = []
         if row:
             piped.append(row)
-        fields = _DELIMITER.split(line.strip()) if fenced and not fence else []
-        # A table has rows of one width. A line on its own is one only as a name and its value.
-        if delimited and len(fields) != len(delimited[0]):
-            if len(delimited) > 1 or len(delimited[0]) == 2:
+        # A fenced block is one table, also when its rows differ in width. A delimited line on
+        # its own is one only as a name and its value.
+        if fence:
+            if len(delimited) > 1 or [len(r) for r in delimited] == [2]:
                 yield delimited
             delimited = []
-        if len(fields) > 1:
+        elif fenced and len(fields := _DELIMITER.split(line.strip())) > 1:
             delimited.append(fields)
     for markup in _HTML_TABLE.split(text):
         rows = [[html.unescape(_TAG.sub("", cell)) for cell in _HTML_CELL.findall(row)]
