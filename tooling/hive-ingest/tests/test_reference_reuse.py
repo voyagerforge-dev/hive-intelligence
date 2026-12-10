@@ -648,6 +648,36 @@ def test_published_cancellation_suppresses_stale_local_picture_register(tmp_path
     assert out["pictures"]["waiting"]["transcription"] == 1
 
 
+def test_exact_local_picture_register_beats_higher_authority_perceptual_match(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
+    in1 = tmp_path / "in1"
+    b.write(in1 / "logo.png", img)
+    job1 = str(scan_folder(in1, store)["job"])
+    extract_diagrams(store, job1, namespace="acme")
+    pic_id = pending_pictures(store, job1)["pictures"][0]["id"]
+    reader = DoclingReader(None, LocalDocling(version=lambda: None))
+    transcribe_pictures(store, job1, reader, [
+        {"id": pic_id, "kind": DECORATION_CHOICE, "reason": "decorative logo"},
+    ])
+
+    other_picture_ref = ReferenceIndex([
+        ReferenceEntry(
+            kind=PICTURE,
+            fingerprints={"exact": "0" * 64, "perceptual": fp.picture_dhash(img)},
+            choice=CONTENT_CHOICE, actor=PERSON, authority_rank=4,
+            source_job_id="job-other", source_decision_id="d-0001",
+            recorded_at="2026-08-10T00:00:00+00:00",
+        ),
+    ])
+    in2 = tmp_path / "in2"
+    b.write(in2 / "logo-copy.png", img)
+    job2 = str(scan_folder(in2, store)["job"])
+    out = extract_diagrams(store, job2, namespace="acme", reference=other_picture_ref)
+    assert out["reused_from_reference"] == 0
+    assert out["pictures"]["outcomes"]["decoration"] == 1
+
+
 # -- 5. End-to-end reuse: boilerplate passages, near-match, and restore cancellation --------------
 
 def test_bloat_near_match_reuse_and_person_restore_cancellation(tmp_path):

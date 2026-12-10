@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hivegen.systemone import (
     VALIDATED_MODEL_ID,
@@ -42,6 +42,9 @@ from hivegen.systemone import (
 )
 
 from hiveingest.registry import CATCH_ALL, CLAIMED, EXCLUDED, UNHANDLED, is_credential
+
+if TYPE_CHECKING:
+    from hiveingest.reference import ReferenceMatch
 
 CODE, JEV, CLAUDE, PERSON = "code", "jev", "claude", "person"
 # Not a rung: a routing file settled the file before the ladder. Nothing shows who wrote that
@@ -575,20 +578,12 @@ class Decision:
         self.status, self.actor, self.choice, self.why = DECIDED, PERSON, choice, reason
         self.rule = ""
 
-    def settle_from_reference(
-        self,
-        *,
-        choice: str,
-        original_actor: str,
-        source_job_id: str,
-        source_decision_id: str,
-        match_kind: str,
-        model: str | None = None,
-        confidence: float | None = None,
-        distance: int | None = None,
-        recorded_at: str = "",
-    ) -> None:
+    def settle_from_reference(self, match: ReferenceMatch) -> None:
         """Settle a decision from a matching published reference decision record."""
+        entry = match.entry
+        choice, original_actor = entry.choice, entry.actor
+        model, confidence = entry.model, entry.confidence
+        assert choice is not None, "a lookup returns no match without a choice"
         if original_actor not in (CODE, JEV, CLAUDE, PERSON):
             raise LadderBug(f"decision {self.id}: unknown reference actor {original_actor!r}")
         forbidden = _FORBIDDEN_ALONE.get(self.kind, frozenset())
@@ -596,26 +591,13 @@ class Decision:
             raise LadderBug(
                 f"decision {self.id}: cannot settle forbidden-alone choice {choice!r} for "
                 f"{self.kind!r} from non-person actor {original_actor!r}")
-        provenance: dict[str, Any] = {
-            "source_job_id": source_job_id,
-            "source_decision_id": source_decision_id,
-            "original_actor": original_actor,
-            "match_kind": match_kind,
-        }
-        if model is not None:
-            provenance["model"] = model
-        if confidence is not None:
-            provenance["confidence"] = confidence
-        if distance is not None and match_kind != "exact":
-            provenance["distance"] = distance
-        if recorded_at:
-            provenance["recorded_at"] = recorded_at
-        parts = [f"reused {original_actor} decision {source_decision_id}"]
-        if source_job_id:
-            parts.append(f"from job {source_job_id}")
-        match_note = (f"{match_kind} match, distance {distance}"
-                      if distance is not None and match_kind != "exact"
-                      else f"{match_kind} match")
+        provenance = match.provenance()
+        parts = [f"reused {original_actor} decision {entry.source_decision_id}"]
+        if entry.source_job_id:
+            parts.append(f"from job {entry.source_job_id}")
+        match_note = (f"{match.match_kind} match, distance {match.distance}"
+                      if match.match_kind != "exact"
+                      else f"{match.match_kind} match")
         parts.append(f"({match_note})")
         if original_actor == JEV and (model or confidence is not None):
             jev_meta = ", ".join(p for p in (

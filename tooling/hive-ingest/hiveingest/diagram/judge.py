@@ -107,18 +107,8 @@ class _Run:
         if self.reference is not None:
             match = self.reference.lookup(
                 PICTURE, decision.fingerprints, allowed_choices=set(PICTURE_OPTIONS))
-            if match is not None and match.entry.choice is not None:
-                decision.settle_from_reference(
-                    choice=match.entry.choice,
-                    original_actor=match.entry.actor,
-                    source_job_id=match.entry.source_job_id,
-                    source_decision_id=match.entry.source_decision_id,
-                    match_kind=match.match_kind,
-                    model=match.entry.model,
-                    confidence=match.entry.confidence,
-                    distance=match.distance,
-                    recorded_at=match.entry.recorded_at,
-                )
+            if match is not None:
+                decision.settle_from_reference(match)
                 self.reused += 1
                 self.store.save_decision(self.job_id, decision)
                 return
@@ -150,7 +140,7 @@ class _Run:
                 match = self.reference.lookup(
                     question.kind, decision.fingerprints,
                     allowed_choices=set(_OPTIONS[question.kind]))
-                if match is not None and match.entry.choice is not None:
+                if match is not None:
                     # Against a live Claude transcription claim, only agreement (`holds`) or a
                     # higher-authority decision (`person`) may settle from the reference.
                     allowed = (
@@ -159,17 +149,7 @@ class _Run:
                         or match.entry.authority_rank > AUTHORITY_RANK[CLAUDE]
                     )
                     if allowed:
-                        decision.settle_from_reference(
-                            choice=match.entry.choice,
-                            original_actor=match.entry.actor,
-                            source_job_id=match.entry.source_job_id,
-                            source_decision_id=match.entry.source_decision_id,
-                            match_kind=match.match_kind,
-                            model=match.entry.model,
-                            confidence=match.entry.confidence,
-                            distance=match.distance,
-                            recorded_at=match.entry.recorded_at,
-                        )
+                        decision.settle_from_reference(match)
                         self.reused += 1
                         self.store.save_decision(self.job_id, decision)
                         continue

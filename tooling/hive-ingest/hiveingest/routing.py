@@ -229,21 +229,11 @@ def _climb(decision: Decision, files: Sequence[dict[str, Any]], reading: Reading
         if reference is not None and not any(_unopened(f) for f in files):
             match = reference.lookup(
                 HANDLER, decision.fingerprints, allowed_choices=set(decision.options))
-            if match is not None and match.entry.choice is not None:
+            if match is not None:
                 if reading.masked:
                     decision.step(CODE, "masked", masked=list(reading.masked),
                                   why=f"{len(reading.masked)} secret value(s) masked in the excerpt")
-                decision.settle_from_reference(
-                    choice=match.entry.choice,
-                    original_actor=match.entry.actor,
-                    source_job_id=match.entry.source_job_id,
-                    source_decision_id=match.entry.source_decision_id,
-                    match_kind=match.match_kind,
-                    model=match.entry.model,
-                    confidence=match.entry.confidence,
-                    distance=match.distance,
-                    recorded_at=match.entry.recorded_at,
-                )
+                decision.settle_from_reference(match)
                 return
         if reading.no_excerpt:
             decision.step(CODE, "escalated", why=reading.no_excerpt)
@@ -268,18 +258,8 @@ def _ask_about_sheet(decision: Decision, jev: Callable[[], SystemOne],
             and not any(named_like_keys(s) for s in decision.subjects)):
         match = reference.lookup(
             decision.kind, decision.fingerprints, allowed_choices=set(decision.options))
-        if match is not None and match.entry.choice is not None:
-            decision.settle_from_reference(
-                choice=match.entry.choice,
-                original_actor=match.entry.actor,
-                source_job_id=match.entry.source_job_id,
-                source_decision_id=match.entry.source_decision_id,
-                match_kind=match.match_kind,
-                model=match.entry.model,
-                confidence=match.entry.confidence,
-                distance=match.distance,
-                recorded_at=match.entry.recorded_at,
-            )
+        if match is not None:
+            decision.settle_from_reference(match)
             return
     decision.ask_jev(jev(), decision.excerpt, questions.INSTRUCTIONS[decision.kind], floors,
                      model=model)

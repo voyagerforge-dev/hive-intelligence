@@ -31,7 +31,12 @@ from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import PICTURE, Decision, last_number
 from hiveingest.names import shown
 from hiveingest.records import Records
-from hiveingest.reference import ReferenceIndex, authority_rank, load_reference
+from hiveingest.reference import (
+    MATCH_EXACT,
+    ReferenceIndex,
+    authority_rank,
+    load_reference,
+)
 from hiveingest.selection import claimant, extractable, taken
 
 # Formats of a document whose record may hold pictures.
@@ -211,17 +216,15 @@ class _Run:
             match = self.reference.lookup(PICTURE, fps, allowed_choices=set(PICTURE_OPTIONS))
             if match is not None:
                 local_rank = authority_rank(str(earlier.get("actor", ""))) if earlier else 0
-                use_local = bool(
-                    earlier and (
-                        local_rank > match.entry.authority_rank
-                        or (
-                            earlier.get("outcome") == TRANSCRIPT
-                            and match.entry.choice == CONTENT_CHOICE
-                            and local_rank >= match.entry.authority_rank
-                        )
+                if earlier and (
+                    match.match_kind != MATCH_EXACT
+                    or local_rank > match.entry.authority_rank
+                    or (
+                        earlier.get("outcome") == TRANSCRIPT
+                        and match.entry.choice == CONTENT_CHOICE
+                        and local_rank >= match.entry.authority_rank
                     )
-                )
-                if use_local and earlier is not None:
+                ):
                     self.state.add_reused(earlier)
                     held[sha256] = earlier
                     continue
@@ -238,18 +241,7 @@ class _Run:
                     else ""
                 )
                 decision.fingerprints = fps
-                assert match.entry.choice is not None
-                decision.settle_from_reference(
-                    choice=match.entry.choice,
-                    original_actor=match.entry.actor,
-                    source_job_id=match.entry.source_job_id,
-                    source_decision_id=match.entry.source_decision_id,
-                    match_kind=match.match_kind,
-                    model=match.entry.model,
-                    confidence=match.entry.confidence,
-                    distance=match.distance,
-                    recorded_at=match.entry.recorded_at,
-                )
+                decision.settle_from_reference(match)
                 self.store.save_decision(self.job_id, decision)
                 decided.add(sha256)
                 self.reused_from_reference += 1

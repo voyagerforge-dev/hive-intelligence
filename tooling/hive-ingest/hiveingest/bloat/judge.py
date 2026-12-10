@@ -243,18 +243,8 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                 if reference is not None
                 else None
             )
-            if match is not None and match.entry.choice is not None:
-                decision.settle_from_reference(
-                    choice=match.entry.choice,
-                    original_actor=match.entry.actor,
-                    source_job_id=match.entry.source_job_id,
-                    source_decision_id=match.entry.source_decision_id,
-                    match_kind=match.match_kind,
-                    model=match.entry.model,
-                    confidence=match.entry.confidence,
-                    distance=match.distance,
-                    recorded_at=match.entry.recorded_at,
-                )
+            if match is not None:
+                decision.settle_from_reference(match)
                 reused += 1
                 store.save_decision(job_id, decision)
                 continue

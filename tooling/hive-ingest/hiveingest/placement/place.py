@@ -135,18 +135,8 @@ def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[
     if reference is not None and decision.fingerprints:
         match = reference.lookup(
             state.PLACEMENT, decision.fingerprints, allowed_choices=set(decision.options))
-        if match is not None and match.entry.choice is not None:
-            decision.settle_from_reference(
-                choice=match.entry.choice,
-                original_actor=match.entry.actor,
-                source_job_id=match.entry.source_job_id,
-                source_decision_id=match.entry.source_decision_id,
-                match_kind=match.match_kind,
-                model=match.entry.model,
-                confidence=match.entry.confidence,
-                distance=match.distance,
-                recorded_at=match.entry.recorded_at,
-            )
+        if match is not None:
+            decision.settle_from_reference(match)
             state.check_duplicate(decision)
             return
     decision.step(CODE, "escalated", why=f"{len(cards)} candidate card(s)")

@@ -762,7 +762,7 @@ def _resolve_entries(entries: Sequence[ReferenceEntry]) -> list[ReferenceEntry]:
     for (_, _), group in sorted(grouped.items()):
         ordered = sorted(group, key=lambda e: e.sort_key())
         winner = ordered[-1]
-        # Preserve auxiliary fingerprints (e.g. perceptual dHash, SimHash, ref, excerpt) from any
+        # Preserve auxiliary fingerprints (e.g. perceptual dHash, MinHash, ref, excerpt) from any
         # earlier entry for the same exact fingerprint when the winner lacks them.
         merged_fps = dict(winner.fingerprints)
         for earlier in ordered[:-1]:
@@ -959,7 +959,7 @@ class ReferenceIndex:
                     PICTURE, scored, MATCH_PERCEPTUAL, allowed_choices, min_authority_rank
                 )
 
-        # 3. Conservative near-match for boilerplate passages (64-bit 3-shingle SimHash).
+        # 3. Conservative near-match for boilerplate (64-band MinHash over 2-word shingles).
         if kind == BLOAT and isinstance(query_fingerprints.get("near"), str):
             scored = []
             for entry in self._by_kind.get(BLOAT, ()):
