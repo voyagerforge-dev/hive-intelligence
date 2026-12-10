@@ -1187,6 +1187,28 @@ def test_mcp_decide_and_extract_diagrams_accept_reference_and_refuse_relative(tm
     assert diagrams["pictures"]["outcomes"]["decoration"] == 1
 
 
+@pytest.mark.parametrize("command", ["decide", "build-reference"])
+@pytest.mark.parametrize("as_corpus", [False, True])
+def test_cli_refuses_non_utf8_reference_naming_the_file(tmp_path, capsys, command, as_corpus):
+    jobs = ["--jobs-dir", str(tmp_path / "jobs")]
+    b.excel(tmp_path / "in" / "old.xls", None)
+    assert cli_main([*jobs, "scan", str(tmp_path / "in")]) == 0
+    job = json.loads(capsys.readouterr().out)["job"]
+
+    bad = tmp_path / "corpus" / "ingest-runs" / "a" / "decisions.jsonl"
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b'{"id": "caf\xe9"}\n')
+    source = str(tmp_path / "corpus" if as_corpus else bad)
+    out = tmp_path / "ref.json"
+    argv = (["decide", job, "--reference", source] if command == "decide"
+            else ["build-reference", source, "--out", str(out)])
+
+    assert cli_main([*jobs, *argv]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error: ") and str(bad) in err
+    assert not out.exists()
+
+
 def test_load_reference_refuses_empty_and_missing_paths(tmp_path):
     with pytest.raises(ReferenceError):
         load_reference("")

@@ -651,7 +651,7 @@ def _is_compiled_index(path: Path) -> dict[str, Any] | None:
     """Return parsed JSON object if `path` is a compiled reference index, else None."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise ReferenceError(f"cannot read reference file {path}: {error}") from error
     stripped = text.lstrip()
     if not stripped.startswith("{"):
