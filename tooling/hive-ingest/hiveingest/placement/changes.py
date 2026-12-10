@@ -20,7 +20,6 @@ from hiveingest.ladder import (
     CLAUDE,
     DUPLICATE,
     JEV,
-    NEW_CONCEPT,
     WAITING_PERSON,
     Decision,
     LadderError,
@@ -109,7 +108,8 @@ def _text(decision: Decision, given: Mapping[str, object], name: str) -> str:
     return message(value.strip())[:_TEXT_CHARS]
 
 
-def _checked(job: Job, changes: Sequence[Mapping[str, object]]) -> list[tuple[Decision, dict[str, Any]]]:
+def _checked(job: Job,
+             changes: Sequence[Mapping[str, object]]) -> list[tuple[Decision, dict[str, Any]]]:
     """Each change with its placement. All are checked before one is applied."""
     found = {d.id: d for d in state.placements(job.decisions)}
     checked: dict[str, tuple[Decision, dict[str, Any]]] = {}

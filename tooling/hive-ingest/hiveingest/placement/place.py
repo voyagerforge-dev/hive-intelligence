@@ -158,8 +158,9 @@ def _outside_code(body: str) -> list[str]:
     A login in code can have a shape that no credential rule knows, so no code goes to a model.
     """
     text = re.sub(r"\r\n?", "\n", body)
-    code = {number for token in _MARKDOWN.parse(text) if token.type in ("fence", "code_block")
-            for number in range(*token.map)}
+    code = {number for token in _MARKDOWN.parse(text)
+            if token.type in ("fence", "code_block") and token.map
+            for number in range(token.map[0], token.map[1])}
     return "\n".join(line for number, line in enumerate(text.split("\n"))
                      if number not in code).splitlines()
 
@@ -167,9 +168,9 @@ def _outside_code(body: str) -> list[str]:
 def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> str:
     """Bounded masked excerpt of a non-withheld card body.
 
-    Never returns text for a credential-like card, and no text of a code block. Prioritizes lines holding the element's
-    technical names (with their section headings), then remaining headings, then leading body
-    prose in original reading order.
+    Never returns text for a credential-like card, and no text of a code block. Prioritizes lines
+    holding the element's technical names (with their section headings), then remaining headings,
+    then leading body prose. The excerpt keeps the original reading order.
     """
     if withheld(card) or limit <= 0 or not card.body.strip():
         return ""
@@ -187,8 +188,8 @@ def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> 
 
     wanted = {name.casefold() for name in item.names}
     # Where a name stands in a line, also as Markdown writes it: `VENDORS\\_IN\\_Q`.
-    named = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(
-        re.escape(name).replace("_", r"\\?_") for name in wanted), re.IGNORECASE)
+    spellings = "|".join(re.escape(name).replace("_", r"\\?_") for name in wanted)
+    named = re.compile(rf"(?<!\w)(?:{spellings})(?!\w)", re.IGNORECASE)
     is_heading: list[bool] = []
     nearest_heading: list[int | None] = []
     has_name: list[bool] = []

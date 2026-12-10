@@ -959,10 +959,10 @@ def test_withheld_card_body_is_never_sent_and_maskable_body_secret_is_masked(
     ("| System | API key |\n|---|---|\n| widget | Zq9apiKeyValue123 |", "Zq9apiKeyValue123"),
     ("Client id | Client secret\n---|---\nabc | Zq9clientSecretValue", "Zq9clientSecretValue"),
     ("| System | First token |\n|---|---|\n| widget | Zq9firstTokenValue |", "Zq9firstTokenValue"),
-    ("<table><tr><th>User</th><th>Password</th></tr><tr><td>svc</td><td>Zq9htmlPass</td></tr>"
-     "</table>", "Zq9htmlPass"),
-    ('<table>\n  <tr>\n    <td class="k"><b>API key</b></td>\n    <td>Zq9htmlApiKey123</td>\n'
-     "  </tr>\n</table>", "Zq9htmlApiKey123"),
+    (("<table><tr><th>User</th><th>Password</th></tr><tr><td>svc</td><td>Zq9htmlPass</td></tr>"
+      "</table>"), "Zq9htmlPass"),
+    (('<table>\n  <tr>\n    <td class="k"><b>API key</b></td>\n    <td>Zq9htmlApiKey123</td>\n'
+      "  </tr>\n</table>"), "Zq9htmlApiKey123"),
     ("```\nuser,password\nsvc,Zq9csvPass\n```", "Zq9csvPass"),
     ('~~~csv\n"system";"client secret"\n"widget";"Zq9csvClientSecret"\n~~~', "Zq9csvClientSecret"),
     ("```\npassword\tZq9tsvPass\n```", "Zq9tsvPass"),

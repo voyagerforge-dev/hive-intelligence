@@ -2024,7 +2024,10 @@ It counts the credential files by kind, the checked members of archives, the doc
 the [sheet records](#mapping-and-table-records), with their elements by state and their masked
 values by detector. It holds the [bloat counts](#bloat-counts) of the document records. Under
 `placements`, it counts the [placements](#placement) by whether a card holds the element and by
-outcome. Under `diagrams`, it counts the diagram records, their elements by state, their edges by
+outcome. It also counts those that wait for a change under `changes_waiting`, and those that still
+need a target under `waiting_for_card_writer`. The ladder counts also use
+`waiting_for_card_writer` for these, and `waiting_for_claude` leaves placements out. Under
+`diagrams`, it counts the diagram records, their elements by state, their edges by
 derivation and the pictures by what became of them.
 Each group names at most ten files and counts the rest. An extraction returns
 [a summary of its own](#what-an-extraction-returns). The summary also holds the count for each
