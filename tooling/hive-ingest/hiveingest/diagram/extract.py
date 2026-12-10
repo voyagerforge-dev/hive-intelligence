@@ -221,12 +221,12 @@ def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
                 fallback_reason = f"paddleocr_vl returned finish_reason={pos.finish_reason!r}"
             else:
                 converter = dict(pos.converter)
-                for idx, span in enumerate(pos.spans, 1):
+                for span in pos.spans:
                     text = " ".join(str(span.get("text") or "").split())
                     if not text:
                         continue
                     x, y = _span_center(span.get("polygon") or [], picture.width, picture.height)
-                    entry: dict[str, Any] = {"id": str(idx), "text": text, "role": "text"}
+                    entry: dict[str, Any] = {"text": text, "role": "text"}
                     if x is not None and y is not None:
                         entry["x"], entry["y"] = x, y
                     raw_labels.append(entry)
@@ -234,8 +234,7 @@ def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
                 for text in _region_texts(pos.layout_regions):
                     cleaned = " ".join(text.split())
                     if cleaned and cleaned not in seen:
-                        raw_labels.append({
-                            "id": str(len(raw_labels) + 1), "text": cleaned, "role": "text"})
+                        raw_labels.append({"text": cleaned, "role": "text"})
                         seen.add(cleaned)
                 if not raw_labels:
                     fallback_reason = "paddleocr_vl returned no text spans"
@@ -250,16 +249,17 @@ def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
         if fallback_reason:
             converter["fallback_reason"] = fallback_reason
         cell_texts = [c["text"] for t in parts.tables for c in t["cells"] if c["text"]]
-        for idx, raw_text in enumerate([*parts.lines, *cell_texts, *parts.forms], 1):
+        for raw_text in [*parts.lines, *cell_texts, *parts.forms]:
             cleaned = " ".join(str(raw_text).split())
             if cleaned:
-                raw_labels.append({"id": str(idx), "text": cleaned, "role": "text"})
+                raw_labels.append({"text": cleaned, "role": "text"})
     if not raw_labels:
         return None
     masked_payload, masked = masking.reading(
         {"ocr": [lbl["text"] for lbl in raw_labels]})
     masked_texts = masked_payload["ocr"]
-    labels = [{**lbl, "text": text} for lbl, text in zip(raw_labels, masked_texts, strict=True)]
+    labels = [{"id": str(number), **lbl, "text": text} for number, (lbl, text)
+              in enumerate(zip(raw_labels, masked_texts, strict=True), 1)]
     return {
         "sha256": picture.sha256, "kind": "labels", "derivation": LABELS_ONLY,
         "labels": labels, "texts": masked_texts, "tables": [],

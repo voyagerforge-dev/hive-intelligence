@@ -723,3 +723,19 @@ def test_flat_diagram_docling_fallback_keeps_no_raw_table_secret_on_disk(tmp_pat
         if f.is_file() and f.parent.name != "pictures"
     )
     assert SECRET_PASS not in disk
+
+
+def test_flat_diagram_labels_keep_unique_ids_that_match_their_ledger_elements(tmp_path):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    b.write(root / "flow.png", FLOW)
+    reply = _positions_reply("", "Order Planner")
+    reply["layout_regions"] = [{"label": "title", "text": "Landscape"}]
+    reader = _mock_reader(clip=False, positions=reply)
+    job = scan_folder(root, store)["job"]
+    extract_diagrams(store, job, namespace="acme", reader=reader)
+    (rec,) = _records(store, job).values()
+    elements = list_diagram_elements(store, job, state="recorded")["elements"]
+    texts = [e for e in elements if e["kind"] == "text"]
+    assert len({label["id"] for label in rec["labels"]}) == 2
+    assert {e["id"]: e["text"] for e in texts} == {
+        f"{rec['cite']}#{label['id']}": label["text"] for label in rec["labels"]}
