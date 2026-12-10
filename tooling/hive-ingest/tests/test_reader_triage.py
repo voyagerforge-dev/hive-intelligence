@@ -570,9 +570,8 @@ def test_no_prewriting_llm_routes_unsure_routing_and_sheets_to_person_queue(tmp_
 
     # Extract sheets raises an unsure title-row question on map.xlsx.
     extract_sheets(store, job, namespace="acme")
-    # Jev transient error on the sheet question -> routes straight to person queue (not Claude).
-    transient_jev = b.BatchJev(lambda q, s: (_ for _ in ()).throw(SystemOneTransient("503")))
-    second = decide(store, job, transient_jev, no_prewriting_llm=True)
+    # An unsure answer on the sheet question -> person queue (not Claude).
+    second = decide(store, job, b.BatchJev(lambda q, s: ("title", 0.65)), no_prewriting_llm=True)
     assert second["ladder"]["waiting_for_claude"] == 0
     sheet_items = [
         item for item in queues.person_queue(store, job)["items"]
@@ -913,3 +912,93 @@ def test_cli_decide_refuses_an_unreachable_reader_url(tmp_path, capsys):
         assert main([*jobs, "--reader-url", url, "decide", job]) == 1
     assert url in capsys.readouterr().err
     assert JobStore(tmp_path / "jobs").load(job).decisions == []
+
+
+def _outage(q, s):
+    raise SystemOneTransient("503")
+
+
+def test_transient_jev_error_leaves_handler_and_sheet_questions_for_the_next_run(tmp_path):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    b.write(root / "ambig.csv", "Alpha,Beta\n1,2\n")
+    x.save(root / "map.xlsx", {
+        "Fields": x.worksheet(x.data([
+            ["Source Field", "Target Field"],
+            ["Order Section", None],
+            ["order_id", "ord_id"],
+            ["status", "ord_status"],
+        ])),
+    })
+    job = scan_folder(root, store)["job"]
+    reader = _mock_reader(clip=False, paddleocr_vl=False)
+    first = decide(store, job, b.BatchJev(_outage), reader=reader)
+    assert first["run"]["jev_transient_errors"] == 1
+    extract_sheets(store, job, namespace="acme")
+    second = decide(store, job, b.BatchJev(_outage), reader=reader)
+    assert second["run"]["jev_transient_errors"] == 2
+    assert second["ladder"]["person_queue"]["count"] == 0
+    assert second["ladder"]["waiting_for_claude"] == 0
+
+    recovered = b.BatchJev(
+        lambda q, s: ("title" if "title" in q["criteria"] else "table", 0.99))
+    third = decide(store, job, recovered, reader=reader)
+    assert (third["run"]["jev_asked"], third["run"]["jev_transient_errors"]) == (2, 0)
+    assert third["ladder"]["person_queue"]["count"] == 0
+    assert third["ladder"]["waiting_for_claude"] == 0
+    settled = {d.kind: (d.actor, d.choice) for d in store.load(job).decisions}
+    assert settled == {"handler": ("jev", "table"), "title-row": ("jev", "title")}
+
+
+@pytest.mark.parametrize(("answer", "state"), [
+    (("holds", 0.97), "confirmed"), (("silent", 0.50), "unverified"),
+], ids=["sure", "unsure"])
+def test_transient_jev_error_leaves_a_geometric_edge_for_the_next_run(tmp_path, answer, state):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    sl.deck(root / "Widget Interfaces v1.0.pptx", [sl.interfaces()])
+    job = scan_folder(root, store)["job"]
+    extract_diagrams(store, job, namespace="acme")
+    reader = _mock_reader(clip=False, paddleocr_vl=False)
+
+    def states():
+        (rec,) = _records(store, job).values()
+        return [edge["review"]["state"] for edge in rec["edges"]]
+
+    first = decide(store, job, b.BatchJev(_outage), reader=reader)
+    assert first["run"]["jev_transient_errors"] == 4
+    assert first["ladder"]["waiting_for_claude"] == 0
+    assert states() == ["unchecked"] * 4
+
+    second = decide(store, job, b.BatchJev(lambda q, s: answer), reader=reader)
+    assert (second["run"]["jev_asked"], second["run"]["jev_transient_errors"]) == (4, 0)
+    assert states() == [state] * 4
+
+
+def test_machine_read_table_rows_keep_every_value_in_its_column(tmp_path):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    b.write(root / "grid.png", TABLE_PIC)
+    cells = [
+        {"row": 0, "col": 0, "text": "Service", "row_span": 2},
+        {"row": 0, "col": 1, "text": "Login"},
+        {"row": 0, "col": 2, "text": "Token"},
+        {"row": 1, "col": 1, "text": "SSO"},
+        {"row": 1, "col": 2, "text": "JWT"},
+        {"row": 2, "col": 0, "text": "Planner", "col_span": 2},
+        {"row": 2, "col": 2, "text": "None"},
+        {"row": 3, "col": 3, "text": "Retired"},
+        {"col": 0, "text": "Stray"},
+    ]
+    reader = _mock_reader(
+        classify={"label": "content", "probabilities": {"content": 0.96, "decoration": 0.04},
+                  "kind_hint": "table", "model": "openclip-vit-b-32-v1"},
+        table={"tables": [{"num_rows": 4, "num_cols": 3, "cells": cells}],
+               "layout_regions": [], "finish_reason": "stop", "model": "paddleocr-vl-0.9b"},
+    )
+    job = scan_folder(root, store)["job"]
+    extract_diagrams(store, job, namespace="acme", reader=reader)
+    (rec,) = _records(store, job).values()
+    assert [row["cells"] for row in rec["rows"]] == [
+        ["Service", "Login", "Token", ""],
+        ["", "SSO", "JWT", ""],
+        ["Planner", "", "None", ""],
+        ["", "", "", "Retired"],
+    ]

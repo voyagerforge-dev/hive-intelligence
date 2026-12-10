@@ -647,15 +647,19 @@ def _table_rows_from_grids(tables: Sequence[Mapping[str, Any]]) -> list[dict[str
     rows: list[dict[str, Any]] = []
     row_number = 0
     for table in tables:
-        by_row: dict[int, list[tuple[int, str]]] = {}
-        for idx, cell in enumerate(table.get("cells") or []):
-            r = cell.get("row")
-            c = cell.get("col")
-            r_key = r if isinstance(r, int) else 0
-            c_key = c if isinstance(c, int) else idx
-            by_row.setdefault(r_key, []).append((c_key, str(cell.get("text") or "")))
-        for r_key in sorted(by_row):
-            ordered = [text for _, text in sorted(by_row[r_key])]
+        by_row: dict[int, dict[int, str]] = {}
+        for cell in table.get("cells") or []:
+            row, col = cell.get("row"), cell.get("col")
+            if not isinstance(row, int):
+                continue
+            placed = by_row.setdefault(row, {})
+            if not isinstance(col, int):
+                col = max(placed, default=-1) + 1
+            placed[col] = str(cell.get("text") or "")
+        width = max([table.get("num_cols") or 0,
+                     *(col + 1 for placed in by_row.values() for col in placed)])
+        for row in sorted(by_row):
+            ordered = [by_row[row].get(col, "") for col in range(width)]
             if any(ordered):
                 row_number += 1
                 rows.append({"id": f"r{row_number}", "cells": ordered})

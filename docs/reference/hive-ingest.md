@@ -1214,7 +1214,8 @@ around the picture and the lines that OCR read in it. A request holds at most 20
 | any other answer | Claude decides | confirmed by Claude |
 
 If Jev gives no usable answer, a `geometric` edge goes to Claude, and an edge or a text of a
-transcription is confirmed by Claude. Where the
+transcription is confirmed by Claude. The exception is a transient error of Jev when no pre-writing
+LLM is used. Then `decide` saves no decision for a `geometric` edge, and the next `decide` asks again. Where the
 [credential check](#what-the-credential-check-keeps-from-a-model) keeps a question from Jev, a
 transcribed edge or text is confirmed by Claude. A withheld `geometric` edge settles `wrong` with
 reason `not verified` without opening the file. A withheld picture decision settles `content` with
@@ -1261,7 +1262,9 @@ missing span as `1` and a missing header flag as `false`. A cell's text is maske
 `texts` is, as one line of OCR: the rows and columns of an OCR table mark no value. Earlier readings
 saved as a plain JSON list of texts still load.
 
-A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering. Each
+A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering.
+In a machine-read table, each row has one entry for each column. A position that a span covers, or
+that the reader left out, is empty. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds
 its review too. A drawing record is
 `<namespace>/diagram/<document>@<version>`, and a node or an edge adds `#` and its id: `n3` or `e6`,
@@ -1427,6 +1430,8 @@ needs no Anthropic key.
    Claude does not see the answer of Jev.
    When `--no-prewriting-llm` is active (default with `--reader-url`), unsure routing and [sheet questions](#sheet-questions) go to the [person queue](#the-person-queue).
    They enter as `unhandled-file` items offering the candidate options.
+   A transient error of Jev, such as HTTP 503, is not an unsure answer.
+   After such an error, `decide` leaves the question open, and the next `decide` asks it again.
    Pass `--prewriting-llm` to keep legacy Claude escalation.
    A file that the [credential check](#what-the-credential-check-keeps-from-a-model) holds back skips both models.
 4. **A person** gets only the [four kinds](#the-person-queue) of item.

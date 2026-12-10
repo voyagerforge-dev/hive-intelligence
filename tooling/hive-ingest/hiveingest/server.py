@@ -162,7 +162,8 @@ def build_server(store: JobStore, reader: DoclingReader,
         handler and sheet questions go to the person queue and unsure geometric edges stay in the
         record marked 'unverified' instead of escalating to Claude.
         Returns the run summary. A passage that Jev does not settle stays in its record. Unhandled
-        files and failed checks go to the person queue. A second call asks nothing twice.
+        files and failed checks go to the person queue. A second call asks nothing twice, except
+        that with no_prewriting_llm it asks again what a transient Jev error left open.
         """
         absolute("reference path", reference, ReferenceError)
         return await anyio.to_thread.run_sync(

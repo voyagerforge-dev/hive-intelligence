@@ -354,7 +354,8 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
         asked += last["actor"] == JEV and last.get("outcome") != "reused"
         transient += bool(last.get("transient"))
         reused += last.get("outcome") == "reused"
-        store.save_decision(job_id, decision)
+        if not (llm_free and last.get("transient")):
+            store.save_decision(job_id, decision)
 
     with store.locked(job_id):
         job = store.load(job_id)

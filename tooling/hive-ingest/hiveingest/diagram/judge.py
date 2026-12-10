@@ -110,6 +110,13 @@ class _Run:
             )
             self.transient += any(s["actor"] == JEV and bool(s.get("transient"))
                                   for s in decision.steps)
+            if (self.no_prewriting_llm and decision.kind == EDGE and decision.claim() is None
+                    and decision.status == WAITING_CLAUDE):
+                if decision.steps[-1].get("transient"):
+                    continue
+                why = f"{decision.escalation}; kept in record as unverified (no pre-writing LLM)"
+                decision.step(CODE, "unverified", answer=UNVERIFIED, why=why)
+                decision.decide(CODE, UNVERIFIED, why)
             self.store.save_decision(self.job_id, decision)
 
     def picture(self, picture: Picture) -> None:
@@ -169,15 +176,6 @@ class _Run:
         for start in range(0, len(made), _TOGETHER):
             batch = made[start:start + _TOGETHER]
             self.ask(questions[0].evidence, batch, _SILENT_CLAIM)
-            if self.no_prewriting_llm:
-                for decision, _ in batch:
-                    if (decision.kind == EDGE and decision.claim() is None
-                            and decision.status == WAITING_CLAUDE):
-                        why = (f"{decision.escalation}; kept in record as unverified "
-                               "(no pre-writing LLM)")
-                        decision.step(CODE, "unverified", answer=UNVERIFIED, why=why)
-                        decision.decide(CODE, UNVERIFIED, why)
-                        self.store.save_decision(self.job_id, decision)
 
 
 def classify_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
