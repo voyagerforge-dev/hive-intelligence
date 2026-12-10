@@ -17,18 +17,6 @@ DOC_TYPES = {
     "best-practices", "functional-flow", "documentation",
 }
 STATUSES = {"active", "superseded"}
-# Closed 7-kind typed-link vocabulary. Mirrors hivegen.links.LINK_KINDS
-# (hive-prep does not depend on vf-hive-gen).
-LINK_KINDS: tuple[str, ...] = (
-    "stored_in",
-    "exposed_by",
-    "configured_by",
-    "diagnosed_by",
-    "contradicts",
-    "part_of",
-    "needs",
-)
-LINK_KIND_SET: frozenset[str] = frozenset(LINK_KINDS)
 
 
 class ValidationError(RuntimeError):
@@ -80,46 +68,6 @@ def _has_cycle(edges: list[tuple[str, str]]) -> bool:
     return any(color.get(n, WHITE) == WHITE and visit(n) for n in graph)
 
 
-def validate_links(raw_links: object, label: str = "card") -> tuple[list[tuple[str, str]], list[str]]:
-    """Validate typed ``links:`` frontmatter entries against the closed 7-kind vocabulary.
-
-    Returns ``(valid_pairs, errors)`` where each valid pair is ``(to, kind)``.
-    """
-    if raw_links is None:
-        return [], []
-    if not isinstance(raw_links, list):
-        return [], [f"{label}: 'links' must be a list of link objects"]
-
-    valid: list[tuple[str, str]] = []
-    errors: list[str] = []
-    allowed = ", ".join(LINK_KINDS)
-
-    for idx, entry in enumerate(raw_links):
-        if not isinstance(entry, dict):
-            errors.append(f"{label}: links[{idx}] must be a mapping with 'to' and 'kind'")
-            continue
-        to = entry.get("to")
-        kind = entry.get("kind")
-        source = entry.get("source")
-        entry_ok = True
-        if not isinstance(to, str) or not to.strip():
-            errors.append(f"{label}: links[{idx}] must have a non-empty string 'to'")
-            entry_ok = False
-        if not isinstance(kind, str) or kind not in LINK_KIND_SET:
-            errors.append(
-                f"{label}: links[{idx}] has invalid kind {kind!r} (expected one of: {allowed})"
-            )
-            entry_ok = False
-        if source is not None and not isinstance(source, str):
-            errors.append(f"{label}: links[{idx}] 'source' must be a string when present")
-            entry_ok = False
-        if entry_ok:
-            assert isinstance(to, str) and isinstance(kind, str)
-            valid.append((to.strip(), kind))
-
-    return valid, errors
-
-
 def validate_atomic_dir(atomic_dir: Path) -> ValidationReport:
     report = ValidationReport()
     docs: dict[str, dict] = {}
@@ -155,14 +103,6 @@ def validate_atomic_dir(atomic_dir: Path) -> ValidationReport:
                 report.errors.append(f"{slug}: dangling related link '{rel}'")
             else:
                 report.relations["edges"].append({"from": slug, "to": rel, "type": "related"})
-        if "links" in fm:
-            valid_links, link_errors = validate_links(fm.get("links"), label=slug)
-            report.errors.extend(link_errors)
-            for to, kind in valid_links:
-                if _strip_version(to) not in docs:
-                    report.errors.append(f"{slug}: dangling {kind} link '{to}'")
-                else:
-                    report.relations["edges"].append({"from": slug, "to": to, "type": kind})
         sup = fm.get("supersedes")
         if sup:
             tgt = _strip_version(sup)

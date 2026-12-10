@@ -6,10 +6,8 @@ from pathlib import Path
 
 import pytest
 import yaml
-from hivegen.systemone import SystemOneTransient
 
 from hiveingest.cli import main
-from hiveingest.ladder import LadderError
 from hiveingest.links import LinkBuildError, build_links, verify_proposed_link
 
 
@@ -146,18 +144,17 @@ def test_build_links_deterministic_cross_tier_reverse_and_idempotent(tmp_path):
     card_path = corpus / "concepts" / "acme" / "order-lifecycle.md"
     original_body = card_path.read_text(encoding="utf-8").split("---", 2)[2]
 
-    # Dry run reports changes without modifying files on disk.
-    dry = build_links(corpus, dry_run=True)
-    assert dry["dry_run"] is True
-    assert dry["cards_updated"] == 1
-    assert dry["links_added"] == 6
+    # The default run proposes links without modifying files on disk.
+    proposed = build_links(corpus)
+    assert proposed["applied"] is False
+    assert proposed["cards_proposed"] == 1
+    assert proposed["links_proposed"] == 6
     assert len(_read_fm(card_path)["links"]) == 1
 
-    # Real run writes deterministic typed links and preserves manual link + body verbatim.
-    res = build_links(corpus)
-    assert res["dry_run"] is False
-    assert res["cards_updated"] == 1
-    assert res["links_added"] == 6
+    # Applying writes the proposed links and preserves manual link + body verbatim.
+    res = build_links(corpus, apply=True)
+    assert res["applied"] is True
+    assert res["proposals"] == proposed["proposals"]
     assert res["by_kind"] == {
         "configured_by": 1,
         "diagnosed_by": 1,
@@ -193,9 +190,7 @@ def test_build_links_deterministic_cross_tier_reverse_and_idempotent(tmp_path):
     assert card_path.read_text(encoding="utf-8").split("---", 2)[2] == original_body
 
     # Running a second time is a no-op (idempotent).
-    again = build_links(corpus)
-    assert again["cards_updated"] == 0
-    assert again["links_added"] == 0
+    assert build_links(corpus, apply=True)["proposals"] == []
 
 
 def test_build_links_never_treats_its_own_links_as_evidence(tmp_path):
@@ -224,10 +219,9 @@ def test_build_links_never_treats_its_own_links_as_evidence(tmp_path):
             {"type": "dbobject", "kind": "schema", "product": "acme"},
         )
 
-    first = build_links(tmp_path)
+    first = build_links(tmp_path, apply=True)
     assert first["by_kind"] == {"diagnosed_by": 1, "stored_in": 1}
-    again = build_links(tmp_path)
-    assert again["changes"] == []
+    assert build_links(tmp_path)["proposals"] == []
 
 
 def test_build_links_reads_reverse_role_from_the_leaf_slug_only(tmp_path):
@@ -240,7 +234,7 @@ def test_build_links_reads_reverse_role_from_the_leaf_slug_only(tmp_path):
         )
     _write_card(concepts, "acme/order-lifecycle", {"type": "concept", "product": "acme"})
 
-    assert build_links(tmp_path)["changes"] == []
+    assert build_links(tmp_path)["proposals"] == []
 
 
 _SCHEMA_ID = "acme/db/schemas/orders/Order"
@@ -285,11 +279,11 @@ def test_build_links_changes_only_the_links_block(tmp_path, before, after, newli
     card = concepts / "acme" / "orders.md"
     card.write_bytes(before.replace("\n", newline).encode())
 
-    assert build_links(tmp_path)["links_added"] == 1
+    assert build_links(tmp_path, apply=True)["links_proposed"] == 1
     assert card.read_bytes() == after.replace("\n", newline).encode()
 
 
-@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("apply", [False, True])
 @pytest.mark.parametrize(
     "front",
     [
@@ -298,7 +292,7 @@ def test_build_links_changes_only_the_links_block(tmp_path, before, after, newli
     ],
     ids=["links-not-a-list", "flow-mapping-frontmatter"],
 )
-def test_build_links_refuses_unwritable_card_before_writing_any(tmp_path, front, dry_run):
+def test_build_links_refuses_unwritable_card_before_writing_any(tmp_path, front, apply):
     concepts = tmp_path / "concepts"
     _write_card(concepts, _SCHEMA_ID, {"type": "dbobject", "kind": "schema", "product": "acme"})
     good = _write_card(
@@ -309,7 +303,7 @@ def test_build_links_refuses_unwritable_card_before_writing_any(tmp_path, front,
     originals = (good.read_bytes(), bad.read_bytes())
 
     with pytest.raises(LinkBuildError, match="z-bad"):
-        build_links(tmp_path, dry_run=dry_run)
+        build_links(tmp_path, apply=apply)
     assert (good.read_bytes(), bad.read_bytes()) == originals
 
 
@@ -324,16 +318,32 @@ def test_build_links_refuses_empty_or_missing_corpus(tmp_path):
         build_links(empty_dir)
 
 
-def test_cli_build_links_runs_and_prints_json(tmp_path, capsys):
+def test_cli_build_links_writes_only_with_apply(tmp_path, capsys):
     corpus = _build_synthetic_corpus(tmp_path)
-    rc = main(["build-links", str(corpus), "--dry-run", "--product", "acme"])
-    assert rc == 0
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["dry_run"] is True
-    assert payload["links_added"] == 6
+    changed = corpus / "concepts" / "acme" / "order-lifecycle.md"
 
-    rc_bad = main(["build-links", str(tmp_path / "missing")])
-    assert rc_bad == 1
+    def snapshot() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in corpus.rglob("*.md")}
+
+    def run(*flags: str) -> dict:
+        assert main(["build-links", str(corpus), "--product", "acme", *flags]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    original = snapshot()
+    proposed = run()
+    assert proposed["applied"] is False
+    assert proposed["links_proposed"] == 6
+    assert [p["card_id"] for p in proposed["proposals"]] == ["acme/order-lifecycle"]
+    assert snapshot() == original
+
+    assert run("--apply")["applied"] is True
+    applied = snapshot()
+    assert {path for path in applied if applied[path] != original[path]} == {changed}
+
+    assert run("--apply")["proposals"] == []
+    assert snapshot() == applied
+
+    assert main(["build-links", str(tmp_path / "missing")]) == 1
     assert "error:" in capsys.readouterr().err
 
 
@@ -342,142 +352,26 @@ def test_verify_proposed_link_deterministic_quote_checks():
         "When allocation runs, the batch job reads the\n"
         "tolerance threshold from the calibration profile before sealing."
     )
+    target = "widgets/calibration-profile"
+
     exact = verify_proposed_link(
-        "widgets/allocation",
-        "widgets/calibration-profile",
-        "needs",
-        "tolerance threshold from the calibration profile",
-        source_text,
+        target, "needs", "tolerance threshold from the calibration profile", source_text
     )
     assert exact.verified is True
-    assert exact.actor == "code"
-    assert exact.quote_matched is True
     assert exact.match_mode == "exact"
 
-    normalized = verify_proposed_link(
-        "widgets/allocation",
-        "widgets/calibration-profile",
-        "needs",
-        "reads the   tolerance threshold",
-        source_text,
-    )
+    normalized = verify_proposed_link(target, "needs", "reads the   tolerance threshold", source_text)
     assert normalized.verified is True
     assert normalized.match_mode == "normalized_whitespace"
 
-    missing = verify_proposed_link(
-        "widgets/allocation",
-        "widgets/calibration-profile",
-        "needs",
-        "invented quote not in source",
-        source_text,
-    )
+    missing = verify_proposed_link(target, "needs", "invented quote not in source", source_text)
     assert missing.verified is False
-    assert missing.quote_matched is False
+    assert missing.match_mode == "none"
 
     for bad_kind in ("creates", "precedes", "triggers", "unknown"):
-        bad = verify_proposed_link(
-            "widgets/allocation",
-            "widgets/calibration-profile",
-            bad_kind,
-            "tolerance threshold",
-            source_text,
-        )
+        bad = verify_proposed_link(target, bad_kind, "tolerance threshold", source_text)
         assert bad.verified is False
         assert bad_kind in bad.reason
 
-
-def test_verify_proposed_link_optional_jev_check_with_offline_fake():
-    source_text = "Retry policy overrides the default timeout rule for wave sealing."
-
-    class _FakeSystemOne:
-        def __init__(self, reply=None, error=None):
-            self.reply = reply
-            self.error = error
-            self.calls = []
-
-        def ask(self, state, questions, *, model):
-            self.calls.append((state, questions, model))
-            if self.error is not None:
-                raise self.error
-            return self.reply
-
-    # Quote not in source fails closed before calling Jev.
-    unused = _FakeSystemOne(reply={"answers": {"link_supported": {"type": "noul", "noul": 0.99}}})
-    no_quote = verify_proposed_link(
-        "widgets/retry",
-        "widgets/timeout",
-        "contradicts",
-        "not present in source",
-        source_text,
-        client=unused,
-    )
-    assert no_quote.verified is False
-    assert unused.calls == []
-
-    # High confidence (>= 0.93 calibrated floor) verifies the link.
-    high = _FakeSystemOne(reply={"answers": {"link_supported": {"type": "noul", "noul": 0.97}}})
-    ok = verify_proposed_link(
-        "widgets/retry",
-        "widgets/timeout",
-        "contradicts",
-        "Retry policy overrides the default timeout rule",
-        source_text,
-        target_title="Default Timeout Rule",
-        client=high,
-    )
-    assert ok.verified is True
-    assert ok.actor == "jev"
-    assert ok.jev_verdict == "supported"
-    assert ok.jev_probability == pytest.approx(0.97)
-    assert len(high.calls) == 1
-
-    # Low confidence (<= 0.07) rejects the link.
-    low = _FakeSystemOne(reply={"answers": {"link_supported": {"type": "noul", "noul": 0.02}}})
-    rej = verify_proposed_link(
-        "widgets/retry",
-        "widgets/timeout",
-        "contradicts",
-        "Retry policy overrides the default timeout rule",
-        source_text,
-        client=low,
-    )
-    assert rej.verified is False
-    assert rej.jev_verdict == "unsupported"
-
-    # Middle probability fails closed as uncertain.
-    mid = _FakeSystemOne(reply={"answers": {"link_supported": {"type": "noul", "noul": 0.72}}})
-    unc = verify_proposed_link(
-        "widgets/retry",
-        "widgets/timeout",
-        "contradicts",
-        "Retry policy overrides the default timeout rule",
-        source_text,
-        client=mid,
-    )
-    assert unc.verified is False
-    assert unc.jev_verdict == "uncertain"
-
-    # Transient Jev failure fails closed.
-    err = _FakeSystemOne(error=SystemOneTransient("529 overloaded"))
-    failed = verify_proposed_link(
-        "widgets/retry",
-        "widgets/timeout",
-        "contradicts",
-        "Retry policy overrides the default timeout rule",
-        source_text,
-        client=err,
-    )
-    assert failed.verified is False
-    assert failed.jev_verdict == "failed"
-
-    # Floating alias or uncalibrated model is refused by the calibrated ladder check.
-    with pytest.raises(LadderError):
-        verify_proposed_link(
-            "widgets/retry",
-            "widgets/timeout",
-            "contradicts",
-            "Retry policy overrides the default timeout rule",
-            source_text,
-            client=high,
-            model="jev-latest",
-        )
+    assert verify_proposed_link(" ", "needs", "tolerance threshold", source_text).verified is False
+    assert verify_proposed_link(target, "needs", "  ", source_text).verified is False

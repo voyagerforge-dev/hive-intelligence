@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from typing import Any
 
 # The closed 7-kind typed-link vocabulary shared across hive-gen, hive-serve, and
-# hive-ingest (and mirrored by hive-prep).
+# hive-ingest.
 LINK_KINDS: tuple[str, ...] = (
     "stored_in",
     "exposed_by",

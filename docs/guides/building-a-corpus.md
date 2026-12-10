@@ -91,8 +91,9 @@ uv sync --extra dev
 
    `place` proposes which existing card (or new concept) each element belongs in; your assistant
    session reads `pending_changes` and records proposed `fill a gap`, `extend` or `correct` changes
-   via `write_changes`. `hive-ingest` writes no concept card. Its only corpus write is the API
-   `dbobject` cards that `apispec` puts in its `--out` folder.
+   via `write_changes`. `hive-ingest` writes no concept-card prose. Its corpus writes are the API
+   `dbobject` cards that `apispec` puts in its `--out` folder and, only with `build-links --apply`,
+   the `links:` front-matter block of concept cards.
 
    `place` needs the same [Jev key](../reference/hive-ingest.md#the-jev-key) when an element has a
    candidate card, because that question goes to Jev. Without it the command stops with

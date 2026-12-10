@@ -9,8 +9,7 @@ This module builds typed ``links:`` frontmatter entries in pure code (no LLM cal
   troubleshooting or configuration concept card already links to a concept card.
 
 Where code cannot match names deterministically, ``verify_proposed_link`` checks a proposed
-typed link against a verbatim quote from the source text, with an optional calibrated Jev
-semantic check through the existing ``hivegen.systemone`` / ``hiveingest.ladder`` contract.
+typed link against a verbatim quote from the source text.
 """
 from __future__ import annotations
 
@@ -23,15 +22,6 @@ from typing import Any
 import yaml
 from hivegen.links import LINK_KIND_SET, LINK_KINDS, extract_link_targets
 from hivegen.records import RECORD, TEXT
-from hivegen.systemone import (
-    SystemOne,
-    SystemOneTransient,
-    noul_question,
-    parse_noul,
-    parse_response,
-)
-
-from hiveingest.ladder import EDGE, MODEL, calibration_for
 
 _FRONT_MATTER = re.compile(
     r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL
@@ -91,12 +81,8 @@ class LinkVerification:
     kind: str
     source: str
     verified: bool
-    actor: str
-    quote_matched: bool
     match_mode: str
-    jev_verdict: str | None = None
-    jev_probability: float | None = None
-    reason: str = ""
+    reason: str
 
 
 def _resolve_concepts_dir(corpus: str | Path) -> Path:
@@ -287,10 +273,12 @@ def _with_links(card: _CardDoc, merged: list[Any], added: list[dict[str, str]]) 
 def build_links(
     corpus: str | Path,
     *,
-    dry_run: bool = False,
+    apply: bool = False,
     product: str | None = None,
 ) -> dict[str, Any]:
-    """Deterministically generate and merge cross-tier typed links across a corpus.
+    """Deterministically propose cross-tier typed links across a corpus.
+
+    Writes nothing unless ``apply`` is true, and then only the ``links:`` front-matter block.
 
     Preserves existing manual/verified ``links:`` entries and legacy ``related:`` lists,
     deduplicating by ``(to, kind)``. Writes nothing unless every changed card can be written.
@@ -413,8 +401,8 @@ def build_links(
 
     # Merge with existing links, preserve manual entries, deduplicate by (to, kind).
     by_kind: dict[str, int] = {}
-    changes: list[dict[str, Any]] = []
-    links_added = 0
+    report: list[dict[str, Any]] = []
+    links_proposed = 0
     writes: list[tuple[Path, str]] = []
 
     for cid in sorted(proposals):
@@ -444,13 +432,13 @@ def build_links(
             merged.append(entry)
             added.append(entry)
             by_kind[kind] = by_kind.get(kind, 0) + 1
-            links_added += 1
+            links_proposed += 1
 
         if added:
-            changes.append({"card_id": cid, "added": added})
+            report.append({"card_id": cid, "links": added})
             writes.append((card.path, _with_links(card, merged, added)))
 
-    if not dry_run:
+    if apply:
         for path, text in writes:
             path.write_bytes(text.encode("utf-8"))
 
@@ -461,12 +449,12 @@ def build_links(
     )
     return {
         "corpus": str(concepts_dir),
-        "dry_run": dry_run,
+        "applied": apply,
         "cards_scanned": scanned_count,
-        "cards_updated": len(changes),
-        "links_added": links_added,
+        "cards_proposed": len(report),
+        "links_proposed": links_proposed,
         "by_kind": by_kind,
-        "changes": changes,
+        "proposals": report,
     }
 
 
@@ -475,175 +463,41 @@ def _normalize_ws(text: str) -> str:
 
 
 def verify_proposed_link(
-    from_card_id: str,
     to_card_id: str,
     kind: str,
     quote: str,
     source_text: str,
-    *,
-    target_title: str = "",
-    target_description: str = "",
-    client: SystemOne | None = None,
-    model: str = MODEL,
 ) -> LinkVerification:
     """Verify a proposed typed link against a verbatim quote in ``source_text``.
 
-    Always validates the closed 7-kind link vocabulary and checks that ``quote`` appears
-    verbatim (exact or whitespace-normalized) in ``source_text``. When a ``SystemOne``
-    ``client`` is provided, additionally asks the calibrated Jev model whether the quote
-    directly supports the proposed typed link, failing closed below the calibrated floor.
+    Validates the closed 7-kind link vocabulary and checks that ``quote`` appears verbatim
+    (exact or whitespace-normalized) in ``source_text``. Never calls a model.
     """
     to_clean = to_card_id.strip() if isinstance(to_card_id, str) else ""
     quote_clean = quote.strip() if isinstance(quote, str) else ""
+    match_mode = "none"
 
     if not to_clean:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=False,
-            actor="code",
-            quote_matched=False,
-            match_mode="none",
-            reason="target card id must be a non-empty string",
-        )
-    if not isinstance(kind, str) or kind not in LINK_KIND_SET:
+        reason = "target card id must be a non-empty string"
+    elif not isinstance(kind, str) or kind not in LINK_KIND_SET:
         allowed = ", ".join(LINK_KINDS)
-        return LinkVerification(
-            to=to_clean,
-            kind=str(kind),
-            source=quote_clean,
-            verified=False,
-            actor="code",
-            quote_matched=False,
-            match_mode="none",
-            reason=f"invalid link kind {kind!r} (expected one of: {allowed})",
-        )
-    if not quote_clean:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=False,
-            actor="code",
-            quote_matched=False,
-            match_mode="none",
-            reason="source quote must be non-empty",
-        )
-
-    if quote_clean in source_text:
+        reason = f"invalid link kind {kind!r} (expected one of: {allowed})"
+    elif not quote_clean:
+        reason = "source quote must be non-empty"
+    elif quote_clean in source_text:
         match_mode = "exact"
+        reason = "verbatim quote matched (exact)"
     elif _normalize_ws(quote_clean) in _normalize_ws(source_text):
         match_mode = "normalized_whitespace"
+        reason = "verbatim quote matched (normalized_whitespace)"
     else:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=False,
-            actor="code",
-            quote_matched=False,
-            match_mode="none",
-            reason="quote not found verbatim in source text",
-        )
+        reason = "quote not found verbatim in source text"
 
-    if client is None:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=True,
-            actor="code",
-            quote_matched=True,
-            match_mode=match_mode,
-            reason=f"verbatim quote matched ({match_mode})",
-        )
-
-    floors = calibration_for(model, EDGE)
-    state = {
-        "from_card": from_card_id,
-        "to_card": to_clean,
-        "target_title": target_title,
-        "target_description": target_description,
-        "link_kind": kind,
-        "quote": quote_clean,
-    }
-    question_id = "link_supported"
-    questions = {
-        question_id: noul_question(
-            (
-                f"Does the verbatim `quote` directly support a `{kind}` link from "
-                f"`{from_card_id}` to `{to_clean}`?"
-            ),
-            "The quote directly establishes this typed relationship to the target card.",
-            "The quote does not establish this typed relationship or refers to something else.",
-        )
-    }
-    try:
-        raw = client.ask(state, questions, model=model)
-    except SystemOneTransient as exc:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=False,
-            actor="jev",
-            quote_matched=True,
-            match_mode=match_mode,
-            jev_verdict="failed",
-            reason=f"Jev transient error: {str(exc)[:200]}",
-        )
-
-    response = parse_response(raw, questions)
-    prob = parse_noul(response.answers[question_id]) if response is not None else None
-    if prob is None:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=False,
-            actor="jev",
-            quote_matched=True,
-            match_mode=match_mode,
-            jev_verdict="failed",
-            reason="Jev returned an unusable answer",
-        )
-
-    if prob >= floors.act:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=True,
-            actor="jev",
-            quote_matched=True,
-            match_mode=match_mode,
-            jev_verdict="supported",
-            jev_probability=prob,
-            reason=f"Jev confirmed link (probability {prob:.2f} >= {floors.act:.2f})",
-        )
-    if 1.0 - prob >= floors.act:
-        return LinkVerification(
-            to=to_clean,
-            kind=kind,
-            source=quote_clean,
-            verified=False,
-            actor="jev",
-            quote_matched=True,
-            match_mode=match_mode,
-            jev_verdict="unsupported",
-            jev_probability=prob,
-            reason=f"Jev rejected link (probability {prob:.2f})",
-        )
     return LinkVerification(
         to=to_clean,
-        kind=kind,
+        kind=str(kind),
         source=quote_clean,
-        verified=False,
-        actor="jev",
-        quote_matched=True,
+        verified=match_mode != "none",
         match_mode=match_mode,
-        jev_verdict="uncertain",
-        jev_probability=prob,
-        reason=f"Jev below act floor (probability {prob:.2f} < {floors.act:.2f})",
+        reason=reason,
     )

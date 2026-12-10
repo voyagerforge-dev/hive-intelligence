@@ -86,8 +86,9 @@ authoring**:
   Visio/PowerPoint shapes, metafiles and transcribed pictures; `hive-apispec` turns API
   specifications into `dbobject` cards.
 - **Gap map and placement.** `gaps` shows what a corpus lacks or holds weakly, and `place` proposes
-  which card (or new concept) each record element belongs in. `hive-ingest` writes no concept card;
-  its only corpus write is the API `dbobject` cards that `apispec` puts in its `--out` folder.
+  which card (or new concept) each record element belongs in. `hive-ingest` writes no concept-card
+  prose; its corpus writes are the API `dbobject` cards that `apispec` puts in its `--out` folder
+  and, only with `build-links --apply`, the `links:` front-matter block of concept cards.
   Assistants draft concept cards and file them through the
   [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant).
 
