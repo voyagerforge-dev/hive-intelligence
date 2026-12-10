@@ -833,6 +833,36 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
     assert templates == [] and resources == []
 
 
+def test_get_card_returns_the_text_when_the_asset_notice_cannot_be_computed(tmp_path):
+    concepts = tmp_path / "concepts"
+    assets_dir = tmp_path / "assets"
+    assets_dir.mkdir()
+    (concepts / "widget").mkdir(parents=True)
+    cards = {
+        # Not valid YAML: an unquoted colon.
+        "widget/colon": "---\ntitle: Waves: the basics\n---\n\nColon body.\n",
+        # Valid YAML syntax, but the loader rejects the date with a plain ValueError.
+        "widget/date": "---\nsince: 2026-13-45\n---\n\nDate body.\n",
+        # Parses, but the asset reference is not an encodable file name.
+        "widget/surrogate": '---\nassets:\n  - "shared/\\ud800.png"\n---\n\nSurrogate body.\n',
+    }
+    for card_id, text in cards.items():
+        (concepts / f"{card_id}.md").write_text(text, encoding="utf-8")
+    env = {
+        **get_default_environment(),
+        "TOOL_PROFILE": "retrieval",
+        "CONCEPTS_DIR": str(concepts),
+        "ASSETS_DIR": str(assets_dir),
+    }
+
+    async def session_fn(session: ClientSession):
+        return {cid: await session.call_tool("get_card", {"card_id": cid}) for cid in cards}
+
+    for card_id, res in _over_stdio(tmp_path, env, session_fn).items():
+        assert not res.isError, (card_id, res.content[0].text)
+        assert res.content[0].text == cards[card_id]
+
+
 def test_mcp_get_asset_refuses_when_assets_dir_unset(tmp_path):
     concepts = tmp_path / "concepts"
     concepts.mkdir()

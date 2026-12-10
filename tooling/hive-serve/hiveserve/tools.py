@@ -1,6 +1,7 @@
 """Transport-agnostic read tools over the OKF resolver."""
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -24,6 +25,8 @@ from hiveserve.resolver import (
     parse_frontmatter,
     resolve,
 )
+
+logger = logging.getLogger(__name__)
 
 _LEAN_FIELDS = ("id", "title", "product", "type", "regime", "version",
                 "client", "corrects", "status")
@@ -201,8 +204,12 @@ def get_card_text(concepts_dir, card_id: str, clients_dir=None, *, assets_dir=No
         return f"No card found with id '{card_id}'."
     if not assets_dir:
         return text
-    available = available_card_assets(assets_dir, parse_frontmatter(text),
-                                      client=client_of_id(card_id))
+    try:
+        available = available_card_assets(assets_dir, parse_frontmatter(text),
+                                          client=client_of_id(card_id))
+    except Exception:  # the notice is optional and must never cost the caller the card text
+        logger.warning("no visual asset notice for card %r", card_id, exc_info=True)
+        return text
     if not available:
         return text
     return f"{text.rstrip('\r\n')}\n\n{format_available_assets_notice(available)}\n"
