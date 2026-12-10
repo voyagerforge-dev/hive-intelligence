@@ -177,13 +177,13 @@ def reuse_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
         if match is None:
             continue
         earlier = held.get(picture.sha256)
-        if earlier is None:
-            if _by_code(picture):
-                continue
-        elif (match.match_kind != MATCH_EXACT
-              or authority_rank(str(earlier.get("actor", ""))) > match.entry.authority_rank
-              or (earlier.get("outcome") == TRANSCRIPT
-                  and match.entry.choice == CONTENT_CHOICE)):
+        if _by_code(picture) and (earlier is None or earlier.get("outcome") != TRANSCRIPT):
+            continue
+        if earlier and (
+            match.match_kind != MATCH_EXACT
+            or authority_rank(str(earlier.get("actor", ""))) > match.entry.authority_rank
+            or (earlier.get("outcome") == TRANSCRIPT and match.entry.choice == CONTENT_CHOICE)
+        ):
             continue
         number += 1
         decision = Decision.new(f"d-{number:04d}", PICTURE, picture.paths, PICTURE_OPTIONS)

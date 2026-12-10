@@ -23,7 +23,7 @@ from hiveingest import queues
 from hiveingest.bloat.restore import restore
 from hiveingest.cli import main as cli_main
 from hiveingest.diagram.extract import extract_diagrams
-from hiveingest.diagram.resolve import CONTENT_CHOICE, DECORATION_CHOICE
+from hiveingest.diagram.resolve import CONTENT_CHOICE, DECORATION_CHOICE, TRANSCRIPT
 from hiveingest.diagram.state import DiagramState, Register
 from hiveingest.diagram.transcribe import pending_pictures, transcribe_pictures
 from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
@@ -754,6 +754,61 @@ def test_later_reference_overrides_only_a_lower_ranked_held_picture(tmp_path, co
     store, job = held_then_referenced(
         "kept", PERSON, publish_content("20260716T120000Z-9abcdef0", CLAUDE))
     assert not store.load(job).decisions
+    (entry,) = DiagramState(store.directory / job).ledger()
+    assert entry["state"] == "left out"
+
+
+@pytest.mark.parametrize("command", ["decide", "diagrams"])
+def test_reference_adds_no_decision_where_a_code_rule_already_answers(tmp_path, command):
+    buffer = io.BytesIO()
+    Image.new("RGB", (12, 12), "navy").save(buffer, "PNG")
+    tiny = buffer.getvalue()
+    sha = hashlib.sha256(tiny).hexdigest()
+    transcription = {
+        "sha256": sha, "number": 1, "kind": "diagram", "reason": "one box",
+        "nodes": [{"id": "a", "label": "Order Planner"}], "edges": [], "rows": [],
+        "labels": [], "checked": [1, 1], "masked": [],
+    }
+    checked = {"state": "confirmed", "actor": CODE, "why": "found in the files"}
+
+    def run(name: str, held: dict[str, Any], published_choice: str) -> tuple[int, Any, str]:
+        decision = Decision.new("d-0001", PICTURE, ["old.docx"], {
+            DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
+        })
+        decision.fingerprints = fp.picture_fingerprints(sha, fp.picture_dhash(tiny))
+        decision.person_answers(published_choice, "a person looked")
+        published = tmp_path / "pub" / name
+        published.mkdir(parents=True)
+        (published / "decisions.jsonl").write_text(
+            json.dumps(decision.record()) + "\n", encoding="utf-8")
+
+        store = JobStore(tmp_path / f"jobs-{name}")
+        Register(store, "acme").keep({
+            "sha256": sha, "job": "20260101T000000Z-00000000", "reason": "seen before", **held,
+        })
+        b.write(tmp_path / name / "icon.png", tiny)
+        job = str(scan_folder(tmp_path / name, store)["job"])
+        extract_diagrams(store, job, namespace="acme")
+        if command == "decide":
+            reused = decide(store, job, _never_jev, reference=published)["run"]["reused"]
+        else:
+            reused = extract_diagrams(
+                store, job, namespace="acme", reference=published)["reused_from_reference"]
+        return reused, store, job
+
+    # The code rule leaves the picture out whatever is published, so nothing is reused.
+    reused, store, job = run("ornament", {"actor": CODE, "outcome": "decoration"}, CONTENT_CHOICE)
+    assert reused == 0
+    assert not store.load(job).decisions
+    (entry,) = DiagramState(store.directory / job).ledger()
+    assert entry["state"] == "left out"
+
+    # A person's decoration still cancels a lower-ranked local transcription of such a picture.
+    reused, store, job = run("transcript", {
+        "actor": CLAUDE, "outcome": TRANSCRIPT, "transcription": transcription,
+        "review": checked, "reviews": {"n1": checked},
+    }, DECORATION_CHOICE)
+    assert reused == 1
     (entry,) = DiagramState(store.directory / job).ledger()
     assert entry["state"] == "left out"
 
