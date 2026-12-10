@@ -37,6 +37,7 @@ from hiveingest.ladder import (
     RULE_EDGE_DOUBTED,
     RULE_WITHHELD_PICTURE,
     TEXT,
+    UNVERIFIED,
     WAITING_CLAUDE,
     WAITING_PERSON,
     WRONG,
@@ -61,14 +62,15 @@ TEXT_OPTIONS = {
 
 # What became of a picture.
 DECORATION, TRANSCRIPT, LABELS = "decoration", "transcribed", "labels only"
+TABLE_READ = "read as table"
 PREVIEW, UNREAD = "read from its drawing", "not read"
 NOT_VERIFIED = "not verified"
 WAIT_DECIDE = "waiting for decide"
 WAIT_TRANSCRIPTION = "waiting for transcription"
 WAIT_SECOND_LOOK = "waiting for second look"
 WAIT_PERSON = "waiting for a person"
-PICTURE_STATES = (DECORATION, TRANSCRIPT, LABELS, PREVIEW, UNREAD, NOT_VERIFIED, WAIT_DECIDE,
-                  WAIT_TRANSCRIPTION, WAIT_SECOND_LOOK, WAIT_PERSON)
+PICTURE_STATES = (DECORATION, TRANSCRIPT, LABELS, TABLE_READ, PREVIEW, UNREAD, NOT_VERIFIED,
+                  WAIT_DECIDE, WAIT_TRANSCRIPTION, WAIT_SECOND_LOOK, WAIT_PERSON)
 _WAITING = {
     WAIT_DECIDE: "waits for decide: whether it is content is not judged yet",
     WAIT_TRANSCRIPTION: "waits for transcription",
@@ -86,8 +88,8 @@ _PENDING_JEV = "pending: Jev has not checked its transcription yet: run decide"
 # Where the review of an edge or of a transcribed text stands.
 NOT_NEEDED, UNCHECKED = "not needed", "unchecked"
 REVIEW_CLAUDE, REVIEW_PERSON = "waiting-claude", "waiting-person"
-CONFIRMED, REJECTED = "confirmed", "rejected"
-SETTLED = (NOT_NEEDED, CONFIRMED, REJECTED)
+CONFIRMED, REJECTED, REVIEW_UNVERIFIED = "confirmed", "rejected", "unverified"
+SETTLED = (NOT_NEEDED, CONFIRMED, REJECTED, REVIEW_UNVERIFIED)
 # How much of what Claude read goes into one question.
 _SPOKEN = 1000
 
@@ -127,6 +129,8 @@ class Picture:
     transcription: dict[str, Any] | None = None
     check: Decision | None = None
     reused: dict[str, Any] | None = None
+    kind_hint: str = ""
+    reading: dict[str, Any] | None = None
     # The id that cards cite, once the picture has a record.
     record: str | None = None
 
@@ -261,12 +265,24 @@ def _by_code(picture: Picture) -> bool:
     return True
 
 
+def _kind_hint(decision: Decision | None) -> str:
+    if decision is None:
+        return ""
+    for step in reversed(decision.steps):
+        hint = step.get("kind_hint")
+        if isinstance(hint, str) and hint.strip():
+            return hint.strip()
+    return ""
+
+
 def _verdict(picture: Picture, decisions: Mapping[str, Decision],
              transcriptions: Mapping[str, dict[str, Any]],
-             reused: Mapping[str, dict[str, Any]]) -> None:
+             reused: Mapping[str, dict[str, Any]],
+             readings: Mapping[str, dict[str, Any]] | None = None) -> None:
     own = decisions.get(picture.sha256)
     latest = transcriptions.get(picture.sha256)
     picture.decision = own
+    picture.kind_hint = _kind_hint(own)
     earlier = reused.get(picture.sha256)
     if earlier and own is None and latest is None:
         picture.reused, picture.actor = earlier, earlier["actor"]
@@ -298,6 +314,23 @@ def _verdict(picture: Picture, decisions: Mapping[str, Decision],
         else:
             picture.state, picture.actor, picture.reason = TRANSCRIPT, CLAUDE, latest["reason"]
             return
+    elif readings and (reading := readings.get(picture.sha256)):
+        picture.reading = reading
+        if reading.get("gap"):
+            picture.state = UNREAD
+            picture.reason = str(reading["gap"])
+            return
+        if reading.get("kind") == "labels" and reading.get("labels"):
+            picture.state, picture.actor = LABELS, CODE
+            picture.reason = "labels only: machine-read flat raster diagram; edges are not read"
+            return
+        if reading.get("kind") == "table" and reading.get("tables"):
+            picture.state, picture.actor = TABLE_READ, CODE
+            picture.reason = "table grid read locally by reader"
+            return
+        picture.state = UNREAD
+        picture.reason = "code reads no text of this picture, and does not read its drawing"
+        return
     elif own is None and not _classed(picture, _INFORMATIVE) and picture.evidence():
         picture.state = WAIT_DECIDE
     elif own is None and picture.secret:
@@ -317,6 +350,8 @@ def _review(derivation: str, decision: Decision | None) -> dict[str, Any]:
         return {"state": REVIEW_CLAUDE}
     if decision.status == WAITING_PERSON:
         return {"state": REVIEW_PERSON}
+    if decision.choice == UNVERIFIED:
+        return {"state": REVIEW_UNVERIFIED, "actor": decision.actor, "why": decision.why}
     result: dict[str, Any] = {
         "state": CONFIRMED if decision.choice == HOLDS else REJECTED,
         "actor": decision.actor, "why": decision.why}
@@ -569,11 +604,105 @@ def _transcribed_record(picture: Picture, namespace: str, decisions: Mapping[str
     return record
 
 
+def _raster_label_record(picture: Picture, reading: Mapping[str, Any], namespace: str,
+                         ledger: list[dict[str, Any]]) -> dict[str, Any]:
+    """A machine-read flat raster diagram: saved as a `labels-only` record with `#edges` marked
+    as a gap, matching metafile handling."""
+    identity, version = _identity(picture, namespace)
+    cite = f"{identity}@{version}"
+    elements: list[dict[str, Any]] = []
+    labels: list[dict[str, Any]] = []
+    for number, item in enumerate(reading.get("labels") or [], 1):
+        key = str(item.get("id") or number)
+        text = str(item.get("text") or "")
+        if not text:
+            continue
+        label_entry: dict[str, Any] = {"id": key, "text": text, "role": str(item.get("role", "text"))}
+        if item.get("x") is not None and item.get("y") is not None:
+            label_entry["x"] = item["x"]
+            label_entry["y"] = item["y"]
+        labels.append(label_entry)
+        _unique(elements, {
+            "id": f"{cite}#{key}", "kind": "text", "role": "label", "state": RECORDED,
+            "reason": None, "actor": None, "text": text, "path": picture.paths[0], "record": cite})
+    for number, masked in enumerate(reading.get("masked") or [], 1):
+        _unique(elements, {
+            "id": f"{picture.id}#mask-{number}", "kind": MASKED, "state": LEFT_OUT,
+            "reason": f"a secret value is masked: {masked['detector']}", "actor": CODE,
+            **masked, "path": picture.paths[0], "record": cite})
+    _unique(elements, {
+        "id": f"{cite}#edges", "kind": "edges", "state": GAP, "actor": None, "record": cite,
+        "reason": ("labels only: flat raster diagram read locally without edge extraction, "
+                   "so no edge is known"),
+        "path": picture.paths[0]})
+    ledger.extend(elements)
+    record: dict[str, Any] = {
+        "type": "diagram-record", "id": identity, "version": version, "cite": cite,
+        "kind": "labels", "derivation": LABELS_ONLY, "source": _source(picture),
+        "shapes": _counted(elements), "nodes": [], "edges": [], "labels": labels,
+        "mermaid": "",
+    }
+    if reading.get("converter"):
+        record["converter"] = dict(reading["converter"])
+    return record
+
+
+def _table_rows_from_grids(tables: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    row_number = 0
+    for table in tables:
+        by_row: dict[int, list[tuple[int, str]]] = {}
+        for idx, cell in enumerate(table.get("cells") or []):
+            r = cell.get("row")
+            c = cell.get("col")
+            r_key = r if isinstance(r, int) else 0
+            c_key = c if isinstance(c, int) else idx
+            by_row.setdefault(r_key, []).append((c_key, str(cell.get("text") or "")))
+        for r_key in sorted(by_row):
+            ordered = [text for _, text in sorted(by_row[r_key])]
+            if any(ordered):
+                row_number += 1
+                rows.append({"id": f"r{row_number}", "cells": ordered})
+    return rows
+
+
+def _table_read_record(picture: Picture, reading: Mapping[str, Any], namespace: str,
+                       ledger: list[dict[str, Any]]) -> dict[str, Any]:
+    """A machine-read table picture: compact sorted `(row, col)` grids with converter metadata."""
+    identity, version = _identity(picture, namespace)
+    cite = f"{identity}@{version}"
+    tables = list(reading.get("tables") or [])
+    elements: list[dict[str, Any]] = []
+    for number, table in enumerate(tables, 1):
+        _unique(elements, {
+            "id": f"{cite}#t{number}", "kind": "table", "role": "table", "state": RECORDED,
+            "reason": None, "actor": None, "text": None, "path": picture.paths[0], "record": cite})
+    for number, masked in enumerate(reading.get("masked") or [], 1):
+        _unique(elements, {
+            "id": f"{picture.id}#mask-{number}", "kind": MASKED, "state": LEFT_OUT,
+            "reason": f"a secret value is masked: {masked['detector']}", "actor": CODE,
+            **masked, "path": picture.paths[0], "record": cite})
+    ledger.extend(elements)
+    labels = [{"id": f"l{n}", "text": str(text), "role": "text"}
+              for n, text in enumerate(reading.get("lines") or [], 1) if str(text).strip()]
+    record: dict[str, Any] = {
+        "type": "diagram-record", "id": identity, "version": version, "cite": cite,
+        "kind": "table", "derivation": "ocr", "source": _source(picture),
+        "nodes": [], "edges": [], "labels": labels,
+        "tables": tables, "rows": _table_rows_from_grids(tables),
+        "mermaid": "",
+    }
+    if reading.get("converter"):
+        record["converter"] = dict(reading["converter"])
+    return record
+
+
 def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
     sources = state.sources()
     decisions = {d.ref: d for d in job.decisions if d.ref}
     transcriptions = {t["sha256"]: t for t in state.transcriptions()}
     reused = state.reused()
+    readings = state.readings()
     records: list[dict[str, Any]] = []
     ledger: list[dict[str, Any]] = []
     questions: list[Question] = []
@@ -592,9 +721,17 @@ def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
                 records.append(record)
     pictures = _gathered(sources)
     for picture in pictures.values():
-        _verdict(picture, decisions, transcriptions, reused)
+        _verdict(picture, decisions, transcriptions, reused, readings)
         if picture.state == LABELS:
-            records.append(_label_record(picture, namespace, ledger))
+            if picture.page:
+                records.append(_label_record(picture, namespace, ledger))
+            else:
+                assert picture.reading is not None
+                records.append(_raster_label_record(picture, picture.reading, namespace, ledger))
+            picture.record = records[-1]["cite"]
+        elif picture.state == TABLE_READ:
+            assert picture.reading is not None
+            records.append(_table_read_record(picture, picture.reading, namespace, ledger))
             picture.record = records[-1]["cite"]
         elif picture.transcription is not None:
             record = _transcribed_record(picture, namespace, decisions, questions,
@@ -608,7 +745,7 @@ def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
                     "reason": f"a secret value is masked: {masked['detector']}", "actor": CODE,
                     **masked, "path": picture.paths[0], "record": picture.record})
         state_of = {DECORATION: LEFT_OUT, TRANSCRIPT: RECORDED, LABELS: RECORDED,
-                    PREVIEW: RECORDED}.get(picture.state, GAP)
+                    TABLE_READ: RECORDED, PREVIEW: RECORDED}.get(picture.state, GAP)
         reason = {LEFT_OUT: f"decoration: {picture.reason}", GAP: picture.reason}.get(state_of)
         rule = ((picture.check.rule if picture.check and picture.check.rule else None)
                 or (picture.decision.rule if picture.decision and picture.decision.rule else None))

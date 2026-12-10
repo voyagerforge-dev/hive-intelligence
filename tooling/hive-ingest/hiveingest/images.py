@@ -133,3 +133,23 @@ def for_reader(data: bytes) -> tuple[bytes, str]:
         out = io.BytesIO()
         picture.convert("RGBA").save(out, format="PNG")
         return out.getvalue(), "png"
+
+
+def for_picture_api(data: bytes) -> tuple[bytes, str]:
+    """Validate raster bytes and return an opaque RGB PNG (transparent PNG/GIF composited onto
+    white) suitable for local CLIP and PaddleOCR-VL picture endpoints."""
+    with _opened(data) as picture:
+        has_alpha = (
+            picture.mode in ("RGBA", "LA", "PA")
+            or (picture.mode == "P" and "transparency" in picture.info)
+            or "A" in picture.getbands()
+        )
+        if has_alpha:
+            rgba = picture.convert("RGBA")
+            backdrop = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+            rgb = Image.alpha_composite(backdrop, rgba).convert("RGB")
+        else:
+            rgb = picture.convert("RGB")
+        out = io.BytesIO()
+        rgb.save(out, format="PNG")
+        return out.getvalue(), "png"

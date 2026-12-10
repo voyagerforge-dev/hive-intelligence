@@ -55,7 +55,7 @@ hiveingest coverage <job>
 |---|---|
 | `scan <folder> [--routing FILE]` | scans every file into a new job and prints the run summary |
 | `coverage <job>` | prints the summary of a job, and fails if a ledger has a hole |
-| `decide <job> [--model ID] [--reference PATH]` | settles the open questions with code, optional [decision reuse](#reusing-published-decision-records), then Jev: handlers, diagrams, [bloat](#bloat-removal) and [sheets](#sheet-questions) |
+| `decide <job> [--model ID] [--reference PATH] [--[no-]prewriting-llm]` | settles open questions with code, optional [decision reuse](#reusing-published-decision-records), local CLIP when available, then Jev |
 | `pending <job> [--limit N]` | prints the decisions that wait for Claude (`--limit` defaults to 5) |
 | `answer <job> <decision> <choice> --reason TEXT [--confirmed LABEL ...]` | records the answer of Claude; `--confirmed` lists the flagged labels confirmed by a second look at a failed picture check |
 | `queue <job>` | prints the items that wait for a person |
@@ -64,7 +64,7 @@ hiveingest coverage <job>
 | `extract <job> [PATH ...] [--namespace NAME]` | makes [document records](#document-records) and prints what it made |
 | `extract-sheets <job> [PATH ...] [--namespace NAME]` | makes [mapping records and table records](#mapping-and-table-records) and prints what it made |
 | `elements <job> <document> [--state STATE] [--offset N] [--limit N]` | prints a page of the elements of one record (`--offset` 0, `--limit` 20, max 100) |
-| `diagrams <job> [PATH ...] [--namespace NAME] [--reference PATH]` | makes [diagram records](#diagram-records) and prints what it made |
+| `diagrams <job> [PATH ...] [--namespace NAME] [--reference PATH] [--[no-]flat-diagrams]` | makes [diagram records](#diagram-records) and prints what it made |
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | prints a page of the shapes and pictures (`--offset` 0, `--limit` 20, max 100) |
 | `pictures <job> [--limit N]` | prints the pictures that wait for [transcription](#transcription) (`--limit` defaults to 5, max 20) |
 | `transcribe <job> <file>` | takes a JSON file with a list of transcriptions |
@@ -85,8 +85,10 @@ These options go before the command.
 |---|---|
 | `--version` | prints the installed `vf-hive-ingest` version and exits |
 | `--jobs-dir DIR` | the directory that holds the jobs. The default is `$XDG_STATE_HOME/hive-ingest/jobs`, or `~/.local/state/hive-ingest/jobs` |
-| `--docling-url URL` | the docling-serve that reads the files. See [Docling](#docling) |
-| `--docling-api-key-file FILE` | a file that holds the API key of docling-serve |
+| `--reader-url URL` | the unified reader service (or legacy docling-serve) that reads files and pictures. See [Docling and the unified reader](#docling) |
+| `--reader-api-key-file FILE` | a file that holds the API key of the unified reader service |
+| `--docling-url URL` | legacy alias for `--reader-url`. Pass one or the other, not both |
+| `--docling-api-key-file FILE` | legacy alias for `--reader-api-key-file`. Pass one or the other, not both |
 
 A command that refuses prints the reason and exits with a nonzero status.
 
@@ -104,12 +106,12 @@ claude mcp add hive-ingest -- hiveingest --docling-url http://127.0.0.1:5001 ser
 | `extract_documents` | `job`, optional `namespace`, optional `paths` | [what the run made](#what-an-extraction-returns): the first left-out elements and gaps, counts, [bloat](#bloat-removal) counts, [tracked change](#tracked-changes) counts, short lists and the directory of the records |
 | `extract_sheets` | `job`, optional `namespace`, optional `paths` | [what the run made](#what-a-sheet-extraction-returns): the first left-out elements and gaps, the counts of rows and pairs, and a short list of records |
 | `list_elements` | `job`, `document`, optional `state`, `offset`, `limit` | a page of at most 100 elements of one record |
-| `extract_diagrams` | `job`, optional `namespace`, optional `paths`, optional `reference` | counts of drawings, edges and pictures, the first gaps and left-out elements, and the documents that still need a record |
+| `extract_diagrams` | `job`, optional `namespace`, optional `paths`, optional `reference`, optional `flat_diagrams` | counts of drawings, edges and pictures, the first gaps and left-out elements, and the documents that still need a record |
 | `list_diagram_elements` | `job`, optional `state`, `offset`, `limit` | a page of at most 100 shapes and pictures |
 | `pending_pictures` | `job`, optional `limit` | a few pictures that wait for the assistant, each with the path of its file and the text around it |
 | `transcribe_pictures` | `job`, `pictures` | the state of each picture after the label check. One bad item applies none |
 | `coverage` | `job` | the run summary of that job, with the [bloat counts](#bloat-counts) |
-| `decide` | `job`, optional `reference` | the run summary after code, optional [decision reuse](#reusing-published-decision-records) and Jev, and the run counts |
+| `decide` | `job`, optional `reference`, optional `no_prewriting_llm` | the run summary after code, optional [decision reuse](#reusing-published-decision-records), local CLIP and Jev, and the run counts |
 | `pending_decisions` | `job`, optional `limit` | a few decisions that wait for Claude, each with its options and a short excerpt |
 | `answer_decisions` | `job`, `answers` (each an `id`, `choice`, `reason` and optional `confirmed` labels for a picture check) | counts after the answers. One bad answer applies none |
 | `person_queue` | `job` | the items for a person, each with the path of its draft card |
@@ -990,17 +992,29 @@ the counts for all records of the job under `sheets`.
 
 ## Docling
 
-Docling is the reader. The run uses Docling 2.155.0 or later, on a docling-serve and on this
-machine. It refuses an older release. We measured the records with Docling 2.156.0, and we checked
-a Word file again with Docling 2.155.0 on a docling-serve 1.41.0.
+`hive-ingest` supports a unified remote reader (`--reader-url`, `--reader-api-key-file`).
+It stays backwards-compatible with `--docling-url` and `--docling-api-key-file`.
+Both URL options are CLI-only, and no MCP tool can change the endpoint or key.
 
-1. If you give `--docling-url`, the run sends each file to that docling-serve. It uses no proxy
-   from the environment, and it follows no redirect. For a private certificate authority, set
-   `SSL_CERT_FILE`.
-2. If you give no URL, or if the server fails, runs a Docling older than 2.155.0 or returns no
-   document, the Docling on this machine converts the file.
-3. The record names the converter under `converter`. After a fallback, it also gives the
-   `fallback_reason`.
+The client probes `GET /capabilities` first to read advertised features (`docling`, `clip`, `paddleocr_vl`) and pinned model versions.
+When `GET /capabilities` returns HTTP 404, the client calls `GET /version` instead.
+It then runs in legacy Docling-only mode (`clip=false`, `paddleocr_vl=false`).
+
+The run requires Docling 2.155.0 or later on the server and on this machine.
+It refuses any older release before it uploads bytes.
+
+1. Pass `--reader-url` or `--docling-url` to send files to the remote service.
+2. The client uses no environment proxy and follows no redirects.
+3. Set `SSL_CERT_FILE` for a private certificate authority.
+4. The client sends an optional `X-Api-Key` header and uploads files as `source.<format>`.
+5. On a unified reader, document conversion calls `POST /v1/read/file`.
+6. On a legacy server, document conversion uses the async `docling-serve` endpoints.
+7. If no URL is set, or if the server fails or disables `docling`, local Docling converts the file.
+8. Each saved record stores exact `converter` metadata and pinned model versions.
+9. After a fallback, the record also stores `fallback_reason`.
+
+Before picture uploads (`/v1/picture/classify`, `/v1/picture/table`, `/v1/picture/positions`, `/v1/picture/read`), the client validates raster bytes and converts them to RGB PNG.
+Transparent PNG and GIF images composite onto a solid white background.
 
 The Docling on this machine is an optional extra, because it brings a large machine learning
 stack:
@@ -1012,8 +1026,7 @@ pip install "vf-hive-ingest[local-docling]"
 It runs in a process of its own. Office files, HTML, Markdown and plain text need no model. For PDF, Docling runs its
 own layout and OCR models, and it downloads them on first use. It calls no remote service.
 
-It also classifies each picture. A picture file goes to Docling only for the
-[label check](#transcription) of a transcription, and Docling then reads all of it by OCR.
+It also classifies each picture. When `paddleocr_vl` is off, a picture file goes to Docling for OCR and label checking.
 
 ## Diagram records
 
@@ -1095,19 +1108,43 @@ that writes the diagram records closes it.
 1. **Code** settles what it can. A picture in a page header, a page footer, a slide template or a
    background is decoration. So is a picture of at most 16 pixels on one side or at most 2,304
    pixels in all, and a picture that Docling classes as a logo, icon, signature, stamp, bar code or
-   QR code with a confidence of 0.9 or more. A metafile with text becomes a labels-only record. A
-   picture that Docling classes as a chart, diagram, table or screenshot with that confidence goes
-   to transcription.
-2. **Jev** gets a Choice question about each other picture that some text speaks of: decoration,
+   QR code with a confidence of 0.9 or more. A metafile with text becomes a labels-only record.
+2. **Local CLIP** runs when the configured reader advertises `features.clip`.
+   It classifies each non-code-settled, non-reference-settled, non-credential picture via `POST /v1/picture/classify`.
+   A top probability of 0.90 or more settles `content` or `decoration` directly (`actor: code`).
+   The decision step records the CLIP model, probabilities, and `kind_hint`.
+   Below 0.90, code settles `content` as the safe default.
+   Nothing is silently dropped as decoration, and no pre-writing LLM turn is needed.
+   Credential-flagged pictures never leave the host and keep `withheld-picture`.
+   When CLIP is off or fails, the ladder falls back to Docling and Jev triage below.
+3. **Jev** gets a Choice question about each remaining picture that some text speaks of: decoration,
    content or "the texts do not say". The state holds the caption, the section, the text around
    the picture and the text in it. Jev does not see the picture.
-3. **Claude** gets each picture that no text speaks of and each picture that Jev does not settle.
-   It sees the picture.
-4. **A person** gets a picture when a failed label check is withheld as credential-like or not
+4. **Claude** gets each picture that no text speaks of and each picture that Jev does not settle
+   when CLIP is unavailable. It sees the picture.
+5. **A person** gets a picture when a failed label check is withheld as credential-like or not
    confirmed by a second look. A person also gets a picture when Claude contradicts an earlier
    verdict that did not come from Jev, for example after a person rejected a label check. A
    disagreement between Jev and Claude about a picture never reaches a person. See
    [Standing disagreement rules](#standing-disagreement-rules).
+
+### Local table grids and flat raster diagrams
+
+When the reader advertises `features.paddleocr_vl`, code reads table pictures via `POST /v1/picture/table`.
+It accepts only `finish_reason == "stop"`.
+It rejects `"length"` or `"repetition"` outputs and falls back to Docling.
+When Docling is also unavailable, code records an honest `gap` in the ledger.
+Code saves tables as compact sorted `(row, col)` grids and omits default cell keys.
+If the reader omits header flags, code sets `column_header: true` on the first non-banner multi-column row.
+Code masks secrets in every cell and text span before saving.
+It also records exact `converter` metadata and pinned model versions.
+
+Code can save flat raster diagrams locally as `labels-only` records without any external image API.
+This runs by default with a unified reader, or with `hiveingest diagrams --flat-diagrams`.
+Code reads text spans via `POST /v1/picture/positions` when `paddleocr_vl` is enabled.
+When `paddleocr_vl` is off or fails, code falls back to Docling OCR.
+Code masks secrets, writes a `labels-only` record, and marks `<cite>#edges` as a `gap`.
+Pass `--no-flat-diagrams` to keep raster pictures waiting for manual transcription.
 
 ### Transcription
 
@@ -1121,12 +1158,16 @@ gives one of these to `transcribe_pictures`.
 | `table` | rows of cells |
 | `screenshot` | the labels that the screen shows |
 
-Each label is checked against the text of the files that show the picture, and against the flat
-texts that Docling reads in the picture by OCR. So a transcription other than `decoration` needs
-Docling. Code [masks the secrets](#secrets-inside-text) in the transcription and in the OCR texts,
-table cells included, before it compares or keeps them. Case, punctuation and line breaks do not
-count, and a few characters that OCR misreads do not either. If a label is nowhere, the label check
-fails. A non-secret failed check waits in `pending_decisions` for a second fresh look by Claude.
+Each label is checked against the file texts and against the OCR text from the picture.
+When `paddleocr_vl` is advertised, table pictures use `POST /v1/picture/table` and fall back to Docling.
+Code [masks the secrets](#secrets-inside-text) in the transcription and OCR texts before it compares or saves them.
+Case, punctuation, and line breaks do not count.
+Checkmark symbols (`✓`, `✔`) and cross symbols (`✗`, `✘`, `×`) map to canonical tokens first.
+Missing status symbols therefore fail the label check instead of passing silently.
+Matching runs exact-first.
+Fuzzy matching (`SequenceMatcher >= 0.85`) requires identical digit sequences and status symbols.
+Sibling identifiers such as `INV-10004` and `INV-10007` therefore never blur together.
+If a label is nowhere, the label check fails. A non-secret failed check waits in `pending_decisions` for a second fresh look by Claude.
 `pending_decisions` lists the flagged labels of the check in its `excerpt`, and
 `flagged_labels_not_listed` counts the flagged labels that did not fit and so were not shown.
 Claude answers `confirm` and passes `confirmed`, the list of flagged labels that its look at the
@@ -1170,10 +1211,14 @@ gets the same outcome with no decision: it is not
 in `pending_pictures`, it waits for no transcription, and the diagram ledger lists it as a `gap`
 with the reason `not verified`.
 
-Claude answers a waiting `geometric` edge with `answer_decisions`. A rejected edge or text stays in
-the record with that state. The Mermaid rendering leaves out a rejected edge, and it draws a node
-with a rejected label under its id. If the texts of a drawing may hold credentials, no edge of it
-goes to Jev, and the tools return none of its texts.
+Claude answers a waiting `geometric` edge with `answer_decisions`.
+When `decide` runs with `--no-prewriting-llm` (default with a unified reader), unsure geometric edges stay in the record.
+Code marks each unsure geometric edge with `review.state` set to `"unverified"` (`actor: code`).
+These edges stay in the Mermaid output and never escalate to Claude or the person queue.
+A credential-withheld `geometric` edge still settles `wrong` under `withheld-edge`.
+A rejected edge or text stays in the record with that state. The Mermaid rendering leaves out a rejected edge, and
+it draws a node with a rejected label under its id. If the texts of a drawing may hold credentials,
+no edge of it goes to Jev, and the tools return none of its texts.
 
 ### Where the diagram records are
 
@@ -1185,7 +1230,8 @@ goes to Jev, and the tools return none of its texts.
     sources.jsonl         what code read in each file and record
     transcriptions.jsonl  what Claude read
     reused.jsonl          decisions that an earlier job made
-    ocr/                  what OCR read in a picture (texts, plus table grids when Docling finds tables)
+    readings.jsonl        machine-read flat diagrams and table grids
+    ocr/                  what OCR read in a picture (texts, compact table grids, and converter metadata)
 <jobs>/pictures/<namespace>/<sha256>.json
                           the settled decision about one picture, for later jobs
 ```
@@ -1364,9 +1410,12 @@ needs no Anthropic key.
 2. **Jev** gets a Choice question. The options are the candidate handlers and `none`. The state
    holds the relative path, the format, the sheet names and the first rows, or the first lines of a
    text file. A question holds at most 12,000 bytes of state.
-3. **Claude** gets each decision that Jev does not settle. Claude is not shown the answer of Jev.
-   A file that the [credential check](#what-the-credential-check-keeps-from-a-model) holds back
-   skips both models.
+3. **Claude** gets each decision that Jev does not settle when a pre-writing LLM is used.
+   Claude does not see the answer of Jev.
+   When `--no-prewriting-llm` is active (default with a unified reader), unsure routing and [sheet questions](#sheet-questions) go to the [person queue](#the-person-queue).
+   They enter as `unhandled-file` items offering the candidate options.
+   Pass `--prewriting-llm` to keep legacy Claude escalation.
+   A file that the [credential check](#what-the-credential-check-keeps-from-a-model) holds back skips both models.
 4. **A person** gets only the [four kinds](#the-person-queue) of item.
 
 #### The header rule of code
@@ -2085,7 +2134,7 @@ creates each job directory with access for its owner only.
 | `links.py` | deterministic cross-tier typed link builder (`build-links`) and verbatim quote verification (`verify_proposed_link`) |
 | `jobs.py` | the job store |
 | `summary.py` | the run summary |
-| `docling.py`, `docling_local.py` | docling-serve, and the Docling on this machine |
+| `docling.py`, `docling_local.py`, `reader.py` | the unified remote reader client (`GET /capabilities`, `/v1/read/file`, `/v1/picture/*`), legacy docling-serve, and local Docling |
 | `selection.py` | which files each extraction takes |
 | `extraction.py` | what the extractions share: record identities, the checked read, failures and the element pages |
 | `records.py` | the document, mapping and table records of a job on disk |

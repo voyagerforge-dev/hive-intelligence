@@ -148,21 +148,26 @@ def build_server(store: JobStore, reader: DoclingReader,
         return await anyio.to_thread.run_sync(job_coverage, store, job)
 
     @server.tool()
-    async def decide(job: str, reference: str | None = None) -> dict[str, object]:
-        """Settle the open questions of a job with code, optional published decision reuse, then
-        Jev: which handler takes a file, whether a picture is decoration, whether an edge of a
-        drawing is right, whether the edges and texts of a transcription are right, which passages
-        of the document records are bloat, and the sheet questions that extract_sheets raised.
+    async def decide(job: str, reference: str | None = None,
+                     no_prewriting_llm: bool | None = None) -> dict[str, object]:
+        """Settle the open questions of a job with code, optional published decision reuse, local
+        reader CLIP triage when available, then Jev: which handler takes a file, whether a picture
+        is decoration, whether an edge of a drawing is right, whether the edges and texts of a
+        transcription are right, which passages of the document records are bloat, and the sheet
+        questions that extract_sheets raised.
 
         reference: optional absolute path of a compiled reference index, a published
         decisions.jsonl file, or a corpus directory holding ingest-runs/.
-        Returns the run summary. Decisions that Jev cannot settle wait for you, but a passage
-        that Jev does not settle stays in its record. Unhandled files and failed checks go to the
-        person queue. A second call asks nothing twice.
+        no_prewriting_llm: optional boolean; when true (the default with a unified reader), unsure
+        handler and sheet questions go to the person queue and unsure geometric edges stay in the
+        record marked 'unverified' instead of escalating to Claude.
+        Returns the run summary. A passage that Jev does not settle stays in its record. Unhandled
+        files and failed checks go to the person queue. A second call asks nothing twice.
         """
         absolute("reference path", reference, ReferenceError)
         return await anyio.to_thread.run_sync(
-            partial(run_ladder, store, job, jev, reference=reference))
+            partial(run_ladder, store, job, jev, reference=reference, reader=reader,
+                    no_prewriting_llm=no_prewriting_llm))
 
     @server.tool()
     async def pending_decisions(job: str, limit: int = queues.PENDING_LIMIT) -> dict[str, object]:
@@ -323,20 +328,25 @@ def build_server(store: JobStore, reader: DoclingReader,
     @server.tool(name="extract_diagrams")
     async def diagrams(job: str, namespace: str | None = None,
                        paths: list[str] | None = None,
-                       reference: str | None = None) -> dict[str, object]:
+                       reference: str | None = None,
+                       flat_diagrams: bool | None = None) -> dict[str, object]:
         """Read the drawings and pictures of a job: Visio VSDX, PowerPoint PPTX, EMF, WMF and
         picture files, and the pictures of its document records.
 
         Make the document records first: the summary lists the documents that have none. A
-        second call reads only what is new.
+        second call reads only what is new. When the configured reader advertises local CLIP or
+        PaddleOCR-VL, pictures are triaged and table or flat-diagram pictures are read locally.
         namespace: the client or product that owns the records. One job keeps one namespace.
         paths: optional ledger paths. Without it, every file that is not read yet.
         reference: optional absolute path of a compiled reference index, a published
         decisions.jsonl file, or a corpus directory holding ingest-runs/.
+        flat_diagrams: optional boolean; when true (the default with a unified reader), machine-read
+        flat raster diagrams save as labels-only records with #edges marked as a gap.
         """
         absolute("reference path", reference, ReferenceError)
         return await anyio.to_thread.run_sync(
-            partial(extract_diagrams, store, job, namespace, paths, reference=reference))
+            partial(extract_diagrams, store, job, namespace, paths, reference=reference,
+                    reader=reader, flat_diagrams=flat_diagrams))
 
     @server.tool(name="list_diagram_elements")
     async def diagram_elements(job: str, state: str | None = None, offset: int = 0,

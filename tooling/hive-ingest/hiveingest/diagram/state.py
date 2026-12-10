@@ -28,8 +28,8 @@ from hiveingest.jobs import JobStore
 
 DIAGRAMS = "diagrams"
 LEDGER, RECORDS, PICTURES = "ledger.jsonl", "records", "pictures"
-_SOURCES, _TRANSCRIPTIONS, _REUSED, _OCR = (
-    "sources.jsonl", "transcriptions.jsonl", "reused.jsonl", "ocr")
+_SOURCES, _TRANSCRIPTIONS, _REUSED, _OCR, _READINGS = (
+    "sources.jsonl", "transcriptions.jsonl", "reused.jsonl", "ocr", "readings.jsonl")
 
 
 def _lines(path: Path) -> list[dict[str, Any]]:
@@ -93,6 +93,13 @@ class DiagramState:
     def add_reused(self, entry: Mapping[str, Any]) -> None:
         self._add(_REUSED, entry)
 
+    def readings(self) -> dict[str, dict[str, Any]]:
+        """Machine-read picture records (flat raster diagrams and table reads), keyed by sha256."""
+        return {str(r["sha256"]): r for r in _lines(self.directory / _READINGS) if "masked" in r}
+
+    def add_reading(self, reading: Mapping[str, Any]) -> None:
+        self._add(_READINGS, reading)
+
     def save_picture(self, sha256: str, data: bytes, extension: str) -> str:
         """Keep a picture. Returns its path inside the job."""
         self.create()
@@ -112,11 +119,24 @@ class DiagramState:
         raw = json.loads(file.read_text(encoding="utf-8"))
         return raw if isinstance(raw, list) else list(raw.get("texts") or [])
 
+    def ocr_reading(self, sha256: str) -> dict[str, Any] | None:
+        """Full OCR reading dict (`texts`, `tables`, optional `converter`), or None."""
+        file = self.directory / _OCR / f"{sha256}.json"
+        if not file.is_file():
+            return None
+        raw = json.loads(file.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return {"texts": list(raw), "tables": []}
+        return dict(raw)
+
     def save_ocr(self, sha256: str, texts: Sequence[str],
-                 tables: Sequence[Mapping[str, Any]]) -> None:
+                 tables: Sequence[Mapping[str, Any]],
+                 converter: Mapping[str, str] | None = None) -> None:
         directory = self.directory / _OCR
         directory.mkdir(mode=0o700, exist_ok=True)
-        payload = {"texts": list(texts), "tables": [dict(t) for t in tables]}
+        payload: dict[str, Any] = {"texts": list(texts), "tables": [dict(t) for t in tables]}
+        if converter:
+            payload["converter"] = dict(converter)
         replace_text(directory / f"{sha256}.json", json.dumps(payload))
 
     def ledger(self) -> list[dict[str, Any]]:

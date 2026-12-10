@@ -23,7 +23,7 @@ from hiveingest.diagram.transcribe import (
     pending_pictures,
     transcribe_pictures,
 )
-from hiveingest.docling import ConverterUnavailable, DoclingReader, DoclingServe
+from hiveingest.docling import URL_SETTING, ConverterUnavailable, DoclingReader
 from hiveingest.document.extract import extract_documents
 from hiveingest.extraction import ExtractError, list_elements
 from hiveingest.jev import connect
@@ -37,6 +37,7 @@ from hiveingest.placement.changes import pending_changes, write_changes
 from hiveingest.placement.corpus import PlacementError
 from hiveingest.placement.gaps import find_gaps
 from hiveingest.placement.place import place_record
+from hiveingest.reader import READER_URL_SETTING, ReaderClient
 from hiveingest.reference import ReferenceError, build_reference
 from hiveingest.registry import ClaimConflictError
 from hiveingest.replay import (
@@ -67,9 +68,14 @@ def _parser() -> argparse.ArgumentParser:
                         version=f"hiveingest {version('vf-hive-ingest')}")
     parser.add_argument("--jobs-dir", default=None,
                         help=f"directory that holds ingest jobs (default {default_jobs_dir()})")
+    parser.add_argument("--reader-url", default="",
+                        help="URL of the unified reader service; falls back to legacy "
+                             "docling-serve or local Docling")
+    parser.add_argument("--reader-api-key-file",
+                        help="file that holds the API key of the unified reader service")
     parser.add_argument("--docling-url", default="",
-                        help="URL of docling-serve; without it, or when it fails, the local "
-                             "Docling converts")
+                        help="URL of docling-serve (legacy alias for --reader-url); without it, "
+                             "or when it fails, the local Docling converts")
     parser.add_argument("--docling-api-key-file",
                         help="file that holds the API key of docling-serve")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -101,6 +107,10 @@ def _parser() -> argparse.ArgumentParser:
         "--reference", default=None,
         help="compiled reference index, published decisions.jsonl, or corpus directory with "
              "ingest-runs/ for cross-run decision reuse")
+    diagrams.add_argument(
+        "--flat-diagrams", action=argparse.BooleanOptionalAction, default=None,
+        help="save machine-read flat raster diagrams as labels-only records with #edges as a gap "
+             "(default: enabled when using a unified reader)")
     shapes = commands.add_parser("diagram-elements", help="a page of the shapes and pictures")
     shapes.add_argument("job")
     shapes.add_argument("--state", help="'recorded', 'left out' or 'gap'")
@@ -121,6 +131,11 @@ def _parser() -> argparse.ArgumentParser:
         "--reference", default=None,
         help="compiled reference index, published decisions.jsonl, or corpus directory with "
              "ingest-runs/ for cross-run decision reuse")
+    ladder.add_argument(
+        "--prewriting-llm", action=argparse.BooleanOptionalAction, default=None,
+        help="with --no-prewriting-llm, route unsure handler and sheet questions to the person "
+             "queue and mark unsure geometric edges unverified instead of escalating to Claude "
+             "(default: --no-prewriting-llm when using a unified reader)")
     waiting = commands.add_parser("pending", help="the decisions that wait for Claude")
     waiting.add_argument("job")
     waiting.add_argument("--limit", type=int, default=queues.PENDING_LIMIT)
@@ -222,17 +237,30 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _reader(url: str, key_file: str | None) -> DoclingReader:
+def _reader(reader_url: str, reader_key_file: str | None,
+            docling_url: str = "", docling_key_file: str | None = None) -> DoclingReader:
+    r_url, d_url = reader_url.strip(), docling_url.strip()
+    if r_url and d_url:
+        raise ConverterUnavailable("pass either --reader-url or --docling-url, not both")
+    if reader_key_file and docling_key_file:
+        raise ConverterUnavailable(
+            "pass either --reader-api-key-file or --docling-api-key-file, not both")
+    url, setting = (r_url, READER_URL_SETTING) if r_url else (d_url, URL_SETTING)
+    key_file, key_setting = (
+        (reader_key_file, "--reader-api-key-file")
+        if reader_key_file
+        else (docling_key_file, "--docling-api-key-file")
+    )
     key = None
     if key_file:
         try:
             key = Path(key_file).expanduser().read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError) as error:
             raise ConverterUnavailable(
-                f"--docling-api-key-file {key_file!r} cannot be read: {error}") from error
+                f"{key_setting} {key_file!r} cannot be read: {error}") from error
         if not key:
-            raise ConverterUnavailable(f"--docling-api-key-file {key_file!r} is empty")
-    return DoclingReader(DoclingServe(url.strip(), key) if url.strip() else None)
+            raise ConverterUnavailable(f"{key_setting} {key_file!r} is empty")
+    return DoclingReader(ReaderClient(url, key, setting=setting) if url else None)
 
 
 def _listed(file: str, what: str, refusal: type[ValueError]) -> list[dict]:
@@ -245,11 +273,18 @@ def _listed(file: str, what: str, refusal: type[ValueError]) -> list[dict]:
     return given
 
 
+def _configured_reader(args: argparse.Namespace) -> DoclingReader:
+    return _reader(
+        args.reader_url, args.reader_api_key_file,
+        args.docling_url, args.docling_api_key_file,
+    )
+
+
 def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "scan":
         return scan_folder(args.folder, store, args.routing)
     if args.command == "extract":
-        reader = _reader(args.docling_url, args.docling_api_key_file)
+        reader = _configured_reader(args)
         return extract_documents(store, args.job, reader, args.namespace, args.paths or None)
     if args.command == "extract-sheets":
         return extract_sheets(store, args.job, args.namespace, args.paths or None)
@@ -257,14 +292,17 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
         return list_elements(
             store, args.job, args.document, args.state, args.offset, args.limit)
     if args.command == "diagrams":
+        has_url = bool(args.reader_url.strip() or args.docling_url.strip())
+        diagram_reader = _configured_reader(args) if (has_url or args.flat_diagrams) else None
         return extract_diagrams(
-            store, args.job, args.namespace, args.paths or None, reference=args.reference)
+            store, args.job, args.namespace, args.paths or None,
+            reference=args.reference, reader=diagram_reader, flat_diagrams=args.flat_diagrams)
     if args.command == "diagram-elements":
         return list_diagram_elements(store, args.job, args.state, args.offset, args.limit)
     if args.command == "pictures":
         return pending_pictures(store, args.job, args.limit)
     if args.command == "transcribe":
-        reader = _reader(args.docling_url, args.docling_api_key_file)
+        reader = _configured_reader(args)
         given = _listed(args.file, "transcriptions", TranscriptionError)
         return transcribe_pictures(store, args.job, reader, given)
     if args.command == "coverage":
@@ -272,7 +310,12 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "apispec":
         return run_apispec(store, args.job, args.out, args.product, args.id_prefix, args.plugin)
     if args.command == "decide":
-        return decide(store, args.job, connect, model=args.model, reference=args.reference)
+        has_url = bool(args.reader_url.strip() or args.docling_url.strip())
+        decide_reader = _configured_reader(args) if has_url else None
+        no_llm = None if args.prewriting_llm is None else not args.prewriting_llm
+        return decide(
+            store, args.job, connect, model=args.model, reference=args.reference,
+            reader=decide_reader, no_prewriting_llm=no_llm)
     if args.command == "pending":
         return queues.pending(store, args.job, args.limit)
     if args.command == "queue":
@@ -316,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             from hiveingest.server import build_server
 
-            reader = _reader(args.docling_url, args.docling_api_key_file)
+            reader = _configured_reader(args)
             build_server(store, reader).run("stdio")
             return 0
         summary = _run(args, store)

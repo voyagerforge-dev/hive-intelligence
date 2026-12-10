@@ -72,7 +72,7 @@ NEW_CONCEPT, DUPLICATE = "new concept", "duplicate, skip"
 KEEP, REMOVE = "keep", "remove"
 # The choices on diagram pictures, edges, texts and label checks.
 DECORATION_CHOICE, CONTENT_CHOICE = "decoration", "content"
-HOLDS, WRONG = "holds", "wrong"
+HOLDS, WRONG, UNVERIFIED = "holds", "wrong", "unverified"
 ACCEPT, REJECT = "accept", "reject"
 CHECK_CONFIRM, CHECK_UNCONFIRMED = "confirm", "unconfirmed"
 CHECK_SECOND_LOOK_OPTIONS = {
