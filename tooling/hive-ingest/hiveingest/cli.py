@@ -39,8 +39,6 @@ from hiveingest.placement.place import place_record
 from hiveingest.registry import ClaimConflictError
 from hiveingest.replay import (
     DEFAULT_MAX_SPEND,
-    DEFAULT_MIN_ITEMS,
-    PRICE_PER_MILLION_INPUT_TOKENS,
     replay_calibrate,
 )
 from hiveingest.routing import decide
@@ -163,7 +161,12 @@ def _parser() -> argparse.ArgumentParser:
                        help=f"exact calibrated Jev model id (default {MODEL})")
     replay = commands.add_parser(
         "replay-calibrate",
-        help="replay person/Claude decisions from decisions.jsonl against a candidate Jev model")
+        help="replay person/Claude decisions from decisions.jsonl against a candidate Jev model",
+        description="Replay the person and Claude answers of a decisions.jsonl file against a "
+                    "candidate Jev model. Boilerplate is keep-only, so new runs hold no person or "
+                    "Claude answer on it: calibrate boilerplate from decision records published "
+                    "before keep-only. A model with no boilerplate measurement gets "
+                    "insufficient_data for it and is refused, which is the safe result.")
     replay.add_argument("decisions", help="path to a published decisions.jsonl file")
     replay.add_argument("--model", required=True, help="exact Jev model id to measure")
     replay.add_argument("--out", required=True, help="local JSON file for metrics and proposal")
@@ -175,17 +178,6 @@ def _parser() -> argparse.ArgumentParser:
                         help="optional cap on total decisions replayed")
     replay.add_argument("--max-items-per-kind", type=int, default=None,
                         help="optional cap on decisions replayed per decision kind")
-    replay.add_argument("--kinds", nargs="+", default=None,
-                        help="optional subset of decision kinds to replay")
-    replay.add_argument("--min-items", type=int, default=DEFAULT_MIN_ITEMS,
-                        help=f"minimum measured items to propose calibration "
-                             f"(default {DEFAULT_MIN_ITEMS})")
-    replay.add_argument("--price-per-million", type=float,
-                        default=PRICE_PER_MILLION_INPUT_TOKENS,
-                        help=f"USD per 1M input tokens "
-                             f"(default {PRICE_PER_MILLION_INPUT_TOKENS})")
-    replay.add_argument("--workers", type=int, default=4,
-                        help="concurrent request workers, 1-16 (default 4)")
     changes = commands.add_parser("changes", help="the placements that wait for a change")
     changes.add_argument("job")
     changes.add_argument("--limit", type=int, default=CHANGES_LIMIT)
@@ -268,8 +260,6 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
             args.decisions, args.model, args.out, connect,
             cache_path=args.cache, max_spend=args.max_spend,
             max_items=args.max_items, max_items_per_kind=args.max_items_per_kind,
-            kinds=args.kinds, min_items=args.min_items,
-            price_per_million=args.price_per_million, workers=args.workers,
         )
     if args.command == "changes":
         return pending_changes(store, args.job, args.limit)

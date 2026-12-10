@@ -291,9 +291,9 @@ def test_default_model_and_113_calibration_reproduce_baseline():
 
 def _synthetic_decisions_file(path: Path) -> Path:
     records: list[dict[str, Any]] = []
-    # 25 bloat decisions: 15 keep (5 person, 10 claude), 10 remove (claude)
-    for i in range(1, 26):
-        is_keep = i <= 15
+    # 40 bloat decisions: 30 keep (5 person, 25 claude), 10 remove (claude)
+    for i in range(1, 41):
+        is_keep = i <= 30
         actor = PERSON if i <= 5 else CLAUDE
         passage = f"Synthetic passage marker BLOAT_TEXT_{i:03d} about widget scheduling."
         records.append({
@@ -319,7 +319,7 @@ def _synthetic_decisions_file(path: Path) -> Path:
                 },
             }],
         })
-    # 5 handler decisions (below min_items=10 -> insufficient_data)
+    # 5 handler decisions (too few -> insufficient_data)
     for i in range(1, 6):
         records.append({
             "id": f"d-h{i:03d}",
@@ -341,8 +341,8 @@ def _synthetic_decisions_file(path: Path) -> Path:
                 },
             }],
         })
-    # 12 text decisions (all holds; 4 person, 8 claude)
-    for i in range(1, 13):
+    # 40 text decisions (all holds; 4 person, 36 claude)
+    for i in range(1, 41):
         records.append({
             "id": f"d-t{i:03d}",
             "kind": TEXT,
@@ -439,9 +439,9 @@ class _ReplayFakeJev:
             if q["type"] == "noul":
                 passage = q["instructions"]["passage"]
                 # Person items d-0001..d-0005 get remove @ 0.96 (1.14-style hazard!)
-                # Claude keeps d-0006..d-0015 get keep @ 0.95; Claude removes get remove @ 0.96.
+                # Claude keeps d-0006..d-0030 get keep @ 0.95; Claude removes get remove @ 0.96.
                 num = int(passage.split("BLOAT_TEXT_")[1][:3])
-                if 6 <= num <= 15:
+                if 6 <= num <= 30:
                     answers[qid] = {"type": "noul", "noul": 0.95}
                 else:
                     answers[qid] = {"type": "noul", "noul": 0.04}
@@ -470,17 +470,17 @@ def test_replay_calibrate_measures_caches_proposes_and_hides_passage_text(tmp_pa
 
     summary = replay_calibrate(
         decisions, "jev-1.14.0", out, fake,
-        cache_path=cache, max_spend=5.0, min_items=10, workers=1,
+        cache_path=cache, max_spend=5.0,
     )
     assert fake.calls > 0
     assert summary["cap_reached"] is False
     assert summary["skipped_credentials"] == {BLOAT: 2}
-    # Bloat has 25 measured, keep-only allowlist hits 100% precision on keep @ 0.95 (0 person errors)
+    # Bloat has 40 measured, keep-only allowlist hits 100% precision on keep @ 0.95 (0 person errors)
     assert summary["proposed_calibration"][BLOAT]["alone"] == [KEEP]
     assert summary["proposed_calibration"][BLOAT]["act"] <= 0.95
-    # Text has 12 measured, holds-only allowlist hits 100% precision on holds (0 person errors)
+    # Text has 40 measured, holds-only allowlist hits 100% precision on holds (0 person errors)
     assert summary["proposed_calibration"][TEXT]["alone"] == [HOLDS]
-    # Handler only had 5 items (< min_items=10) -> omitted from proposed calibration
+    # Handler only had 5 items -> omitted from proposed calibration
     assert HANDLER not in summary["proposed_calibration"]
     assert summary["kinds"][HANDLER]["proposal_status"] == "insufficient_data"
 
@@ -494,7 +494,7 @@ def test_replay_calibrate_measures_caches_proposes_and_hides_passage_text(tmp_pa
     calls_before = fake.calls
     summary2 = replay_calibrate(
         decisions, "jev-1.14.0", out, fake,
-        cache_path=cache, max_spend=5.0, min_items=10, workers=1,
+        cache_path=cache, max_spend=5.0,
     )
     assert fake.calls == calls_before
     assert summary2["usage"]["cache_hits"] == summary["usage"]["selected_items"]
@@ -525,14 +525,44 @@ def test_replay_measures_against_the_answer_of_claude_or_a_person(tmp_path: Path
                             for d in (ruled, unhandled, excluded)), encoding="utf-8")
     candidate = b.BatchJev(lambda q, s: (
         DECORATION_CHOICE if DECORATION_CHOICE in q["criteria"] else "none", 0.96))
-    replay_calibrate(path, "jev-1.14.0", tmp_path / "report.json", candidate, min_items=1)
+    replay_calibrate(path, "jev-1.14.0", tmp_path / "report.json", candidate)
     kinds = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["kinds"]
 
     assert (kinds[PICTURE]["claude_total"], kinds[PICTURE]["top1"]["claude_agree"]) == (1, 0)
     assert kinds[PICTURE]["floors"]["0.95"]["alone_allowed"]["disagree"] == 1
-    assert kinds[PICTURE]["proposal"]["entry"]["alone"] == []
     assert (kinds[HANDLER]["person_total"], kinds[HANDLER]["top1"]["person_agree"]) == (1, 1)
-    assert PLACEMENT not in kinds
+    assert kinds[PLACEMENT]["selected"] == 0
+
+
+@pytest.mark.parametrize(("agreeing", "disagreeing", "status", "alone", "act_bound"), [
+    (19, 0, "insufficient_data", None, None),
+    # 0.8389 is the 95% Wilson lower bound of 20 successes in 20 trials.
+    (20, 0, "calibrated", ["document", "mapping", "table", "diagram", "api", "xml-schema",
+                           "dbobject", "none"], 0.8389),
+    (20, 1, "no_safe_floor", [], None),
+])
+def test_replay_proposes_a_floor_only_from_twenty_decided_answers(
+        tmp_path: Path, agreeing: int, disagreeing: int, status: str,
+        alone: list[str] | None, act_bound: float | None):
+    records = []
+    for number in range(agreeing + disagreeing):
+        decision = Decision.new(f"d-{number:04d}", HANDLER, [f"{number}.xlsx"],
+                                {"table": "t", "mapping": "m", "none": "n"})
+        decision.ask_jev(b.FakeJev(lambda s: ("table", 0.5)), {"path": f"{number}.xlsx"}, "Pick.")
+        decision.claude_answers("table" if number < agreeing else "mapping", "read the sheet")
+        records.append(decision.record())
+    path = tmp_path / "decisions.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+
+    summary = replay_calibrate(path, "jev-1.14.0", tmp_path / "report.json",
+                               b.BatchJev(lambda q, s: ("table", 0.96)))
+
+    handler = summary["kinds"][HANDLER]
+    assert handler["proposal_status"] == status
+    entry = summary["proposed_calibration"].get(HANDLER)
+    assert (entry and entry["alone"]) == alone
+    bounds = handler["precision_lower_95"]
+    assert (bounds and bounds["act"]) == act_bound
 
 
 def test_replay_calibrate_respects_spend_cap_and_item_cap(tmp_path: Path):
@@ -542,7 +572,7 @@ def test_replay_calibrate_respects_spend_cap_and_item_cap(tmp_path: Path):
     summary = replay_calibrate(
         decisions, "jev-1.14.0", tmp_path / "cap.json", fake,
         cache_path=tmp_path / "cap.cache.jsonl",
-        max_spend=0.01, price_per_million=0.042, min_items=10, workers=1,
+        max_spend=0.01,
     )
     assert summary["cap_reached"] is True
     assert summary["stopped_reason"] == "spend_cap_reached"
@@ -553,7 +583,7 @@ def test_replay_calibrate_respects_spend_cap_and_item_cap(tmp_path: Path):
     summary_items = replay_calibrate(
         decisions, "jev-1.14.0", tmp_path / "items.json", fake2,
         cache_path=tmp_path / "items.cache.jsonl",
-        max_items_per_kind=6, min_items=1, workers=1,
+        max_items_per_kind=6,
     )
     assert summary_items["kinds"][BLOAT]["selected"] == 6
     report = json.loads((tmp_path / "items.json").read_text(encoding="utf-8"))

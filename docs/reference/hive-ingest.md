@@ -1426,9 +1426,17 @@ ask. A kind on which Jev may never answer alone
 has an empty `alone` allowlist. `decide` and `place` refuse any other model, and a floating alias
 such as `jev-latest`, before they call Jev or save a decision.
 
-Measure a candidate Jev version first with `hiveingest replay-calibrate`. For a measured kind with no
-safe floor, it proposes an empty `alone` allowlist. It proposes nothing for a kind with fewer items
-than `--min-items`, so that version cannot be added until the kind is measured.
+Measure a candidate Jev version first with `hiveingest replay-calibrate`. It proposes an `act` floor
+for a kind only when at least 20 items are decided at that floor with an answer of the allowlist,
+and none of them disagrees. For each proposed floor, it reports the 95% Wilson lower bound on the
+precision. If no floor of 0.80 or more has 20 decided items, the kind is `insufficient_data` and
+gets no entry. If a floor has 20 decided items but each such floor has a disagreement, the proposed
+`alone` allowlist is empty. A version cannot be added until every kind has an entry.
+
+Boilerplate is keep-only, so new runs produce no answer of a person or of Claude on a boilerplate
+passage. Calibrate boilerplate from decision records published before keep-only. The tool accepts
+any published record. A version with no boilerplate measurement gets `insufficient_data` for it and
+is refused, which is the safe result.
 
 The first calibration runs asked one set of spreadsheet questions. They started at the
 points that the [Jev confidence documentation](https://docs.typesafe.ai/confidence) gives for a

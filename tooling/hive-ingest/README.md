@@ -66,7 +66,9 @@ hiveingest replay-calibrate path/to/decisions.jsonl \
 
 The command skips credential-bearing records, caches answers in `<out>.cache.jsonl` (or `--cache`)
 without storing passage text, prints only counts and proposed floors to stdout, and writes per-kind
-agreement, floor precision, and a proposed calibration entry to `--out`.
+agreement, floor precision, and a proposed calibration entry to `--out`. A proposed `act` floor
+needs at least 20 decided items with no disagreement, and the output gives the 95% Wilson lower
+bound on its precision.
 
 ## Install
 

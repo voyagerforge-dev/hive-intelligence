@@ -15,7 +15,6 @@ import math
 import os
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -56,14 +55,15 @@ from hiveingest.ladder import (
     is_floating_alias,
 )
 
-PRICE_PER_MILLION_INPUT_TOKENS = 0.042
 CANDIDATE_FLOORS = (0.70, 0.75, 0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99)
-DEFAULT_MIN_ITEMS = 20
+MIN_DECIDED = 20
 DEFAULT_MAX_SPEND = 15.0
+PRICE_PER_MILLION_INPUT_TOKENS = 0.042
 ABSTAIN_OPTION = "silent"
 _BLOAT_BATCH_BYTES = 24_000
 _CHOICE_BATCH_SIZE = 20
 _ESTIMATED_BYTES_PER_TOKEN = 3.5
+
 
 class ReplayError(LadderError):
     """A replay calibration request that cannot run."""
@@ -121,17 +121,6 @@ def _validate_model(model: str) -> str:
     return model
 
 
-def _validate_kinds(kinds: Sequence[str] | None) -> tuple[str, ...]:
-    if not kinds:
-        return JEV_KINDS
-    unknown = [k for k in kinds if k not in JEV_KINDS]
-    if unknown:
-        raise ReplayError(
-            f"unsupported decision kind(s): {', '.join(unknown)}. "
-            f"Supported: {', '.join(JEV_KINDS)}")
-    return tuple(dict.fromkeys(kinds))
-
-
 def _stable_rank(decision_id: str) -> str:
     return hashlib.sha256(decision_id.encode("utf-8")).hexdigest()
 
@@ -158,13 +147,11 @@ def load_replay_items(
     decisions_path: Path,
     model: str,
     *,
-    kinds: Sequence[str] | None = None,
     max_items: int | None = None,
     max_items_per_kind: int | None = None,
 ) -> tuple[list[ReplayItem], dict[str, int]]:
     """Select the decisions of `decisions.jsonl` that hold an answer of a person or Claude."""
     _validate_model(model)
-    selected_kinds = _validate_kinds(kinds)
     if max_items is not None and max_items < 1:
         raise ReplayError(f"--max-items must be 1 or more, got {max_items}")
     if max_items_per_kind is not None and max_items_per_kind < 1:
@@ -189,7 +176,7 @@ def load_replay_items(
     skipped_credentials: dict[str, int] = defaultdict(int)
     for decision_id, record in latest.items():
         kind = str(record.get("kind", ""))
-        if kind not in selected_kinds:
+        if kind not in JEV_KINDS:
             continue
         if record.get("status") != DECIDED:
             continue
@@ -243,7 +230,7 @@ def load_replay_items(
     # Deterministic ordering: all person-settled decisions first, then a uniform hash order of
     # Claude-settled decisions so caps keep every hard person boundary and sample Claude evenly.
     ordered_by_kind: dict[str, list[ReplayItem]] = {}
-    for kind in selected_kinds:
+    for kind in JEV_KINDS:
         items = by_kind.get(kind, [])
         items.sort(key=lambda item: (
             0 if item.gold_actor == PERSON else 1,
@@ -255,14 +242,14 @@ def load_replay_items(
             ordered_by_kind[kind] = items
 
     if max_items is None:
-        selected = [item for kind in selected_kinds for item in ordered_by_kind.get(kind, [])]
+        selected = [item for kind in JEV_KINDS for item in ordered_by_kind.get(kind, [])]
     else:
         # Round-robin across kinds so low-volume kinds are never starved by high-volume ones.
         selected = []
         indices = {kind: 0 for kind in ordered_by_kind}
         while len(selected) < max_items:
             progressed = False
-            for kind in selected_kinds:
+            for kind in JEV_KINDS:
                 kind_items = ordered_by_kind.get(kind)
                 if not kind_items or indices[kind] >= len(kind_items):
                     continue
@@ -484,57 +471,52 @@ def _floor_stats(
     }
 
 
+def _wilson_lower_95(agree: int, decided: int) -> float | None:
+    """The lower bound of the 95% Wilson score interval of `agree` out of `decided`."""
+    if not decided:
+        return None
+    z = 1.959964
+    share = agree / decided
+    spread = z * math.sqrt(share * (1 - share) / decided + z * z / (4 * decided * decided))
+    return round((share + z * z / (2 * decided) - spread) / (1 + z * z / decided), 4)
+
+
 def _propose_entry(
     kind: str,
-    measured: int,
     floors_report: dict[str, dict[str, Any]],
-    min_items: int,
-) -> tuple[str, dict[str, Any] | None, str]:
-    proposed_alone = ALONE[kind]
-    if measured < min_items:
+) -> tuple[str, dict[str, Any] | None, str, dict[str, float | None] | None]:
+    """(status, calibration entry, reason, precision bound of each proposed floor)."""
+    stats = {floor: floors_report[f"{floor:.2f}"]["alone_allowed"]
+             for floor in CANDIDATE_FLOORS if floor >= 0.80}
+    enough = [floor for floor, found in stats.items() if found["decided"] >= MIN_DECIDED]
+    if not enough:
         return (
             "insufficient_data",
             None,
-            f"measured {measured} item(s), below minimum {min_items}",
+            f"fewer than {MIN_DECIDED} items decided with an allowed answer at 0.80 or more",
+            None,
         )
-    min_decided = min(5, max(1, measured // 10))
-    chosen_act: float | None = None
-    for floor in (0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.99):
-        stats = floors_report[f"{floor:.2f}"]["alone_allowed"]
-        decided = int(stats["decided"])
-        precision = stats["precision"]
-        person_disagree = int(stats["person_disagree"])
-        disagree = int(stats["disagree"])
-        if decided < min_decided or precision is None or person_disagree > 0 or disagree > 0:
-            continue
-        chosen_act = floor
-        break
     status = "calibrated"
-    alone = list(proposed_alone) if proposed_alone is not None else None
-    if chosen_act is None:
-        status, chosen_act, alone = "no_safe_floor", CANDIDATE_FLOORS[-1], []
-    chosen_lean = chosen_act
-    for floor in (0.80, 0.85, 0.90, 0.93, 0.95):
-        if floor > chosen_act:
-            break
-        stats = floors_report[f"{floor:.2f}"]["alone_allowed"]
-        precision = stats["precision"]
-        if stats["decided"] >= min_decided and precision is not None and precision >= 0.90:
-            chosen_lean = floor
-            break
-    reason = (f"act={chosen_act:.2f}, lean={chosen_lean:.2f} with zero person disagreements"
+    allowed = ALONE[kind]
+    alone = None if allowed is None else list(allowed)
+    act = next((floor for floor in enough if not stats[floor]["disagree"]), None)
+    if act is None:
+        status, act, alone = "no_safe_floor", CANDIDATE_FLOORS[-1], []
+    lean = next(
+        (floor for floor in enough if floor <= act and stats[floor]["precision"] >= 0.90), act)
+    reason = (f"act={act:.2f}, lean={lean:.2f} with zero disagreements"
               if status == "calibrated" else
-              "no candidate floor achieved safe precision with zero person disagreements; "
+              f"each floor with {MIN_DECIDED} or more decided items has a disagreement; "
               "Jev answers nothing alone")
-    return status, {"act": chosen_act, "lean": chosen_lean, "alone": alone}, reason
+    bounds = {name: _wilson_lower_95(stats[floor]["agree"], stats[floor]["decided"])
+              for name, floor in (("act", act), ("lean", lean))}
+    return status, {"act": act, "lean": lean, "alone": alone}, reason, bounds
 
 
 def evaluate_kind(
     kind: str,
     items: Sequence[ReplayItem],
     results_by_key: dict[str, dict[str, Any]],
-    *,
-    min_items: int = DEFAULT_MIN_ITEMS,
 ) -> dict[str, Any]:
     """Compute agreement, per-answer breakdown, floor precision, and proposed calibration."""
     proposed_alone = ALONE[kind]
@@ -581,7 +563,7 @@ def evaluate_kind(
             "alone_allowed": _floor_stats(measured_rows, floor, allowed=proposed_alone),
         }
 
-    status, proposed, reason = _propose_entry(kind, measured, floors_report, min_items)
+    status, proposed, reason, bounds = _propose_entry(kind, floors_report)
     return {
         "selected": len(items),
         "measured": measured,
@@ -613,6 +595,7 @@ def evaluate_kind(
             "status": status,
             "reason": reason,
             "entry": proposed,
+            "precision_lower_95": bounds,
         },
     }
 
@@ -627,29 +610,18 @@ def replay_calibrate(
     max_spend: float = DEFAULT_MAX_SPEND,
     max_items: int | None = None,
     max_items_per_kind: int | None = None,
-    kinds: Sequence[str] | None = None,
-    min_items: int = DEFAULT_MIN_ITEMS,
-    price_per_million: float = PRICE_PER_MILLION_INPUT_TOKENS,
-    workers: int = 4,
 ) -> dict[str, Any]:
     """Run replay calibration on `decisions_path` for `model` and write results to `out_path`."""
     _validate_model(model)
     if max_spend <= 0:
         raise ReplayError(f"--max-spend must be positive, got {max_spend}")
-    if min_items < 1:
-        raise ReplayError(f"--min-items must be 1 or more, got {min_items}")
-    if price_per_million < 0:
-        raise ReplayError(f"--price-per-million must be non-negative, got {price_per_million}")
-    if workers < 1 or workers > 16:
-        raise ReplayError(f"--workers must be between 1 and 16, got {workers}")
-
     decisions_file = Path(decisions_path).expanduser().resolve()
     output_file = Path(out_path).expanduser().resolve()
     cache_file = (Path(cache_path).expanduser().resolve() if cache_path is not None
                   else output_file.with_suffix(output_file.suffix + ".cache.jsonl"))
 
     items, skipped_credentials = load_replay_items(
-        decisions_file, model, kinds=kinds, max_items=max_items,
+        decisions_file, model, max_items=max_items,
         max_items_per_kind=max_items_per_kind,
     )
     cached = _load_cache(cache_file)
@@ -668,67 +640,39 @@ def replay_calibrate(
     new_input_tokens = 0
     transient_errors = 0
     cap_reached = False
-    stopped_reason = ""
-    cost_per_token = price_per_million / 1_000_000.0
+    cost_per_token = PRICE_PER_MILLION_INPUT_TOKENS / 1_000_000.0
 
     if uncached:
         client = jev()
-        batches = iter(_batches(uncached))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            while not cap_reached:
-                reserved = new_input_tokens * cost_per_token
-                wave: list[tuple[dict[str, Any], list[ReplayItem]]] = []
-                for state, batch in batches:
-                    questions = _question_map(batch)[0]
-                    reserved += _estimate_batch_tokens(state, questions) * cost_per_token
-                    if reserved > max_spend:
-                        cap_reached = True
-                        stopped_reason = "spend_cap_reached"
-                        break
-                    wave.append((state, batch))
-                    if len(wave) == workers:
-                        break
-                if not wave:
-                    break
-                futures = {
-                    pool.submit(_ask_batch, client, model, state, batch): batch
-                    for state, batch in wave
-                }
-                permanent_error: SystemOnePermanent | None = None
-                for future in as_completed(futures):
-                    batch = futures[future]
-                    try:
-                        batch_results, tokens, transient = future.result()
-                    except SystemOnePermanent as error:
-                        permanent_error = error
-                        continue
-                    requests_sent += 1
-                    new_input_tokens += tokens
-                    if transient:
-                        transient_errors += len(batch)
-                    else:
-                        _append_cache(cache_file, batch_results)
-                    for result in batch_results:
-                        results_by_key[result["key"]] = result
-                if permanent_error is not None:
-                    raise LadderStopped(
-                        f"Jev refused replay request for model {model!r}: "
-                        f"{permanent_error}") from None
-                if new_input_tokens * cost_per_token >= max_spend:
-                    cap_reached = True
-                    stopped_reason = "spend_cap_reached"
+        for state, batch in _batches(uncached):
+            estimate = _estimate_batch_tokens(state, _question_map(batch)[0]) * cost_per_token
+            if new_input_tokens * cost_per_token + estimate > max_spend:
+                cap_reached = True
+                break
+            try:
+                batch_results, tokens, transient = _ask_batch(client, model, state, batch)
+            except SystemOnePermanent as error:
+                raise LadderStopped(
+                    f"Jev refused replay request for model {model!r}: {error}") from None
+            requests_sent += 1
+            new_input_tokens += tokens
+            if transient:
+                transient_errors += len(batch)
+            else:
+                _append_cache(cache_file, batch_results)
+            for result in batch_results:
+                results_by_key[result["key"]] = result
+        cap_reached = cap_reached or new_input_tokens * cost_per_token >= max_spend
+    stopped_reason = "spend_cap_reached" if cap_reached else ""
 
-    selected_kinds = _validate_kinds(kinds)
     items_by_kind: dict[str, list[ReplayItem]] = defaultdict(list)
     for item in items:
         items_by_kind[item.kind].append(item)
 
     kinds_report: dict[str, dict[str, Any]] = {}
     proposed_calibration: dict[str, dict[str, Any]] = {}
-    for kind in selected_kinds:
-        if kind not in items_by_kind:
-            continue
-        evaluated = evaluate_kind(kind, items_by_kind[kind], results_by_key, min_items=min_items)
+    for kind in JEV_KINDS:
+        evaluated = evaluate_kind(kind, items_by_kind[kind], results_by_key)
         kinds_report[kind] = evaluated
         if evaluated["proposal"]["entry"] is not None:
             proposed_calibration[kind] = evaluated["proposal"]["entry"]
@@ -744,9 +688,9 @@ def replay_calibrate(
         "model": model,
         "decisions_file": str(decisions_file),
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "min_items": min_items,
+        "min_decided": MIN_DECIDED,
         "max_spend_usd": max_spend,
-        "price_per_million_input_tokens": price_per_million,
+        "price_per_million_input_tokens": PRICE_PER_MILLION_INPUT_TOKENS,
         "cap_reached": cap_reached,
         "stopped_reason": stopped_reason,
         "usage": {
@@ -786,6 +730,7 @@ def replay_calibrate(
                 "errors": data["errors"],
                 "top1_rate": data["top1"]["rate"],
                 "proposal_status": data["proposal"]["status"],
+                "precision_lower_95": data["proposal"]["precision_lower_95"],
             }
             for kind, data in kinds_report.items()
         },
