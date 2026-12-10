@@ -18,7 +18,7 @@ hiveserve serve --stdio     # MCP over stdio, for any client that speaks it
 
 Both transports refuse to start without `CONCEPTS_DIR`, with an invalid or empty `TOOL_PROFILE`,
 with a `RECORDS_DIR` that is not a directory or holds no shared records, with an `ASSETS_DIR` that
-is not a directory, or without `LEDGER_DSN` under the default `full` [tool profile](#tool-profiles).
+is not a directory or overlaps the corpus, or without `LEDGER_DSN` under the default `full` [tool profile](#tool-profiles).
 Each startup refusal names the setting and exits 1 without a traceback. Neither `CONCEPTS_DIR` nor
 `LEDGER_DSN` has a default: see [the ledger](#the-ledger) and
 [`CONCEPTS_DIR` has no default](configuration.md#concepts_dir-has-no-default). The `retrieval`
@@ -132,7 +132,7 @@ return exactly the eight retrieval tools.
 | `semantic.py` | optional key-gated System One layer: privacy projection, facet routing, batched relevance reranking, circuit breaker, TTL cache, and consequential-judgment seams |
 | `dbobjects.py` | keyword search over the per-product database-object manifests; backs `find_db_objects` |
 | `records.py` | keyword search over [records](#records) and the read of one element; backs `find_records` and `get_record` |
-| `assets.py` | external [visual asset](#visual-assets) store, held-back deny lists, MIME checks and card notices; backs `get_asset` and `hive://assets/{+asset_id}` |
+| `assets.py` | external [visual asset](#visual-assets) store, held-back deny lists, MIME checks and card notices; backs `get_asset` |
 | `ledger.py` | Postgres objectives, entries and personal memory, with enum validation and owner-scoped access |
 | `identity.py` | resolve the caller's owner id from the trusted header, else the configured default |
 | `app.py` | the REST door |
@@ -319,23 +319,27 @@ assistants fetch images on demand.
   blocks. When `ASSETS_DIR` is set and a card links to valid visual assets, `get_card` appends a
   short plain-text list of those asset ids. When `ASSETS_DIR` is empty, `get_card` returns the
   exact card markdown unchanged.
-- **Tier 2 (`get_asset` and `hive://assets/{+asset_id}`)** returns one verified image on demand.
-  The REST door does not serve visual assets.
+- **Tier 2 (`get_asset`)** returns one verified image on demand. The REST door does not serve
+  visual assets.
 
 ### Where visual assets live
 
 Store visual assets outside the corpus Git repository and point `ASSETS_DIR` at that directory.
-Leave `ASSETS_DIR` empty to disable visual asset serving. If `ASSETS_DIR` is set and does not name
-a directory, the server refuses to start.
+Leave `ASSETS_DIR` empty to disable visual asset serving. The server refuses to start if
+`ASSETS_DIR` is not a directory. It also refuses if `ASSETS_DIR` equals, contains or sits inside
+`CONCEPTS_DIR`, `CLIENTS_DIR` or `RECORDS_DIR`.
 
 ```text
-<ASSETS_DIR>/held-back.txt                   optional global deny list
-<ASSETS_DIR>/shared/held-back.txt            optional shared deny list
-<ASSETS_DIR>/shared/<relative-path>          shared assets (`shared/<path>` or `<path>`)
-<ASSETS_DIR>/<relative-path>                 shared assets (`<path>`)
-<ASSETS_DIR>/clients/<client>/held-back.txt  optional client deny list
+<ASSETS_DIR>/held-back.txt                    optional global deny list
+<ASSETS_DIR>/shared/held-back.txt             optional shared deny list
+<ASSETS_DIR>/shared/<relative-path>           shared assets (`shared/<path>`)
+<ASSETS_DIR>/clients/<client>/held-back.txt   optional client deny list
 <ASSETS_DIR>/clients/<client>/<relative-path> client assets (`clients/<client>/<path>`)
 ```
+
+Each asset has one id: its path below `ASSETS_DIR`. The server serves nothing outside `shared/`
+and `clients/<client>/`. A card links an asset by that id, as a string in `assets:` or as `asset`
+on a `sources:` entry.
 
 Shared assets resolve with or without `client`. Client assets under `clients/<client>/...` require
 that exact `client` value. Requests without a matching `client` fail before the server checks disk.
@@ -347,29 +351,26 @@ Every asset read and every `get_card` notice applies the same checks:
 
 - **Path containment:** Asset ids must be relative POSIX paths. The server rejects absolute paths,
   `..`, `.`, hidden dot-segments, backslashes, colons and control bytes. It also rejects symlinks
-  that escape `ASSETS_DIR`, symlinks that cross between shared and client scope, and symlinked
-  client folders. An asset id must spell every folder and file name exactly as it is on disk,
-  including letter case, even on a case-insensitive filesystem.
+  that leave the asset's own scope folder, and symlinked `shared`, `clients` or client folders.
 - **Held-back deny lists:** Put one entry per line in `held-back.txt`. The parser ignores blank
-  lines and `#` comments. Entries match by asset id, relative path, file name, stem, SHA-256 hex
-  digest, or `pic-<12 hex>` content id. `get_asset` refuses matching assets, and `get_card` omits
-  them. If a `held-back.txt` file exists but cannot be read or parsed, the server fails closed and
-  serves no assets for that scope.
+  lines and `#` comments. An entry is a full asset id, a file name, a stem, a SHA-256 hex digest or
+  a `pic-<12 hex>` content id. Matching ignores letter case and Unicode normalization form.
+  `get_asset` refuses matching assets, and `get_card` omits them. The server fails closed for a
+  `held-back.txt` that it cannot read or parse, including a path entry that is not an asset id.
 - **Magic-byte MIME verification:** The server verifies the file bytes, not the file extension. It
   allows only `image/png`, `image/jpeg`, `image/webp` and `image/gif`. It refuses SVG, HTML, PDF
   and other files.
 - **Size cap:** The server refuses files larger than 5 MiB (5,242,880 bytes).
 
-### Tool and resource template
+For `get_card` notices, the server remembers each image digest and each parsed `held-back.txt`
+until the file's size or timestamps change.
+
+### The `get_asset` tool
 
 `get_asset(asset_id, client?)` is a read-only tool in both `retrieval` and `full` profiles. On
 success, it returns a `TextContent` block and an `ImageContent` block. The text block holds JSON
 metadata (`asset_id`, `mime_type`, `size_bytes`, `sha256`, and optional `client`). The image block
 holds base64 bytes and the verified MIME type.
-
-The server also exposes a read-only MCP resource template at `hive://assets/{+asset_id}` for
-shared visual assets. It returns binary image data with the verified MIME type. This resource URI
-never serves client assets. Call `get_asset` with `client` instead.
 
 ## Browse and search explanations (Python)
 

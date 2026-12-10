@@ -71,9 +71,9 @@ class Settings(BaseSettings):
     # sit under its folder of CLIENTS_DIR and need no setting of their own.
     records_dir: str = ""
     # External visual asset store (flat diagrams, screenshots, floorplans, photos) outside the
-    # corpus Git repository, for `get_asset`, the `hive://assets/{+asset_id}` resource template,
-    # and the optional plain-text availability notice on `get_card`. Empty disables visual asset
-    # serving cleanly; a value that does not name an existing directory refuses at startup.
+    # corpus Git repository, for `get_asset` and the optional plain-text availability notice on
+    # `get_card`. Empty disables visual asset serving cleanly; a value that does not name an
+    # existing directory, or that overlaps a corpus directory, refuses at startup.
     assets_dir: str = ""
     # Labelled eval sets, for the evaluation harness only. No default, deliberately: sets
     # name real card ids, so they ship with a corpus and there is nowhere here they could

@@ -48,7 +48,7 @@ flagged where they appear.
 | `CONCEPTS_DIR` | empty | **required**. Corpus concept cards; the server refuses to start unless it names a directory. No default since 0.7.0 - see below |
 | `CLIENTS_DIR` | empty | client-scoped cards and [records](hive-serve.md#records). Leave empty to disable client memory and client records entirely; never a startup refusal |
 | `RECORDS_DIR` | empty | shared [records](hive-serve.md#records), one folder for each product, for `find_records` and `get_record`. Empty means no shared records. A value that is not a directory, or holds no record in a product folder, refuses at startup. The records of a client are under `CLIENTS_DIR` and need no setting |
-| `ASSETS_DIR` | empty | external [visual assets](hive-serve.md#visual-assets) outside the corpus Git repository, for `get_asset`, `hive://assets/{+asset_id}` and `get_card` asset notices. Empty disables visual asset serving cleanly. A value that is not a directory refuses at startup |
+| `ASSETS_DIR` | empty | external [visual assets](hive-serve.md#visual-assets) outside the corpus Git repository, for `get_asset` and `get_card` asset notices. Empty disables visual asset serving cleanly. A value that is not a directory, or that equals, contains or sits inside `CONCEPTS_DIR`, `CLIENTS_DIR` or `RECORDS_DIR`, refuses at startup |
 | `EVAL_DIR` | empty | labelled eval sets, used by `run_eval` and `python -m hiveserve.calibrate`. No default: they ship with a corpus |
 | `LEDGER_DSN` | empty | **required** by the default `full` tool profile, and not read under `retrieval`. Postgres for the objective and memory ledger. **The only state not in git** |
 | `OKF_DATA_DIR` | `./.data` | non-ledger scratch, including `run_eval` reports |

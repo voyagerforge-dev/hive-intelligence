@@ -1,18 +1,12 @@
 """MCP door: read + ledger tools over one resolver+ledger core."""
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
 
 from hivegen.corpus import require_dir
 from hivegen.records import require_shared_records
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.resources.base import Resource
-from mcp.server.fastmcp.resources.templates import ResourceTemplate
-from mcp.server.fastmcp.resources.types import FunctionResource
 from mcp.types import ImageContent, TextContent, ToolAnnotations
-from pydantic import Field
 
 from hiveserve import assets, dbobjects, ledger, records, tools
 from hiveserve.identity import resolve_owner
@@ -86,50 +80,6 @@ def owner_from_ctx(ctx: Context, settings) -> str:
     return resolve_owner(headers, settings)
 
 
-class _AssetResourceTemplate(ResourceTemplate):
-    """Read-only MCP resource template for shared visual assets (`hive://assets/{+asset_id}`).
-
-    FastMCP's default template matches single path segments with one static MIME type. This
-    subclass matches multi-segment shared asset ids and sets each response's verified raster
-    MIME type while enforcing the same held-back, path-containment and size checks as
-    `get_asset` and refusing all client-scoped assets.
-    """
-
-    assets_dir: Path | None = Field(default=None, exclude=True)
-
-    def matches(self, uri: str) -> dict[str, Any] | None:
-        if not uri.startswith(assets.ASSET_URI_PREFIX):
-            return None
-        rest = uri[len(assets.ASSET_URI_PREFIX):]
-        if not rest or "?" in rest or "#" in rest:
-            return None
-        return {"asset_id": unquote(rest)}
-
-    async def create_resource(
-        self,
-        uri: str,
-        params: dict[str, Any],
-        context: Any = None,
-    ) -> Resource:
-        loaded = assets.load_shared_asset(self.assets_dir, str(params["asset_id"]))
-        payload = loaded.data
-
-        def _read() -> bytes:
-            return payload
-
-        return FunctionResource(
-            uri=uri,  # type: ignore[arg-type]
-            name=self.name,
-            title=self.title,
-            description=self.description,
-            mime_type=loaded.mime_type,
-            icons=self.icons,
-            annotations=self.annotations,
-            meta=self.meta,
-            fn=_read,
-        )
-
-
 def build_mcp(settings, conn_factory, semantic=None) -> FastMCP:
     """The MCP server for the configured TOOL_PROFILE.
 
@@ -151,9 +101,12 @@ def build_mcp(settings, conn_factory, semantic=None) -> FastMCP:
         require_shared_records(rdir)
     except ValueError as error:
         raise SystemExit(str(error)) from None
-    # Visual assets are optional: empty is off, and a non-directory path refuses at startup.
+    # Visual assets are optional: empty is off, and a path that is not a directory or that
+    # overlaps the corpus refuses at startup.
     try:
-        adir = assets.require_assets_dir(settings.assets_dir)
+        adir = assets.require_assets_dir(
+            settings.assets_dir,
+            corpus_dirs={"CONCEPTS_DIR": cdir, "CLIENTS_DIR": cldir, "RECORDS_DIR": rdir})
     except ValueError as error:
         raise SystemExit(str(error)) from None
     # The semantic layer is built once so its cache and circuit breaker persist across tool
@@ -260,39 +213,14 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
     @track_tool("get_asset")
     def get_asset(asset_id: str, client: str | None = None) -> list[TextContent | ImageContent]:
         """Return one visual asset (PNG, JPEG, WebP or GIF) by asset id as metadata text plus an
-        image block. Shared assets resolve with or without `client`. Client-scoped assets
-        (`clients/<client>/...`) require that `client`. Requires `ASSETS_DIR` to be configured;
+        image block. Shared assets (`shared/<path>`) resolve with or without `client`.
+        Client-scoped assets (`clients/<client>/<path>`) require that `client`. Requires `ASSETS_DIR` to be configured;
         held-back, oversized or non-image assets are refused."""
         loaded = assets.load_asset(adir, asset_id, client=client)
         return [
             TextContent(type="text", text=loaded.metadata_json()),
             ImageContent(type="image", data=loaded.base64_data, mimeType=loaded.mime_type),
         ]
-
-    # Read-only MCP Resource URI template for shared (non-client) visual assets only.
-    # Client-scoped paths are explicitly refused by `assets.load_shared_asset`.
-    def _shared_asset_placeholder(asset_id: str) -> bytes:
-        return assets.load_shared_asset(adir, asset_id).data
-
-    asset_template = _AssetResourceTemplate(
-        uri_template="hive://assets/{+asset_id}",
-        name="shared_asset",
-        title="Shared Visual Asset",
-        description=(
-            "Read a shared visual asset (PNG, JPEG, WebP or GIF) from ASSETS_DIR. "
-            "Held-back and client-scoped assets are refused."
-        ),
-        mime_type="image/*",
-        fn=_shared_asset_placeholder,
-        parameters={
-            "type": "object",
-            "properties": {"asset_id": {"type": "string"}},
-            "required": ["asset_id"],
-        },
-        context_kwarg=None,
-        assets_dir=adir,
-    )
-    mcp._resource_manager._templates[asset_template.uri_template] = asset_template
 
     dbobjects.warm(cdir)   # parse the manifests now, off the request path, rather than on a user's first search
 

@@ -1,4 +1,4 @@
-"""Tests for two-tier visual asset serving (`get_card` notice, `get_asset`, resource template)."""
+"""Tests for two-tier visual asset serving (`get_card` notice and `get_asset`)."""
 from __future__ import annotations
 
 import base64
@@ -8,6 +8,7 @@ import os
 import shutil
 import struct
 import sys
+import unicodedata
 import zlib
 from pathlib import Path
 
@@ -16,8 +17,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.shared.exceptions import McpError
-from mcp.types import BlobResourceContents, ImageContent, TextContent
+from mcp.types import ImageContent, TextContent
 
 from hiveserve import metrics, tools
 from hiveserve.assets import (
@@ -27,7 +27,6 @@ from hiveserve.assets import (
     detect_image_mime,
     extract_card_asset_refs,
     load_asset,
-    load_shared_asset,
     require_assets_dir,
 )
 from hiveserve.config import Settings
@@ -127,16 +126,57 @@ def test_build_mcp_refuses_invalid_assets_dir_and_allows_empty(tmp_path):
     assert "ASSETS_DIR" in str(exc.value)
 
 
+@pytest.mark.parametrize("setting", ["CONCEPTS_DIR", "CLIENTS_DIR", "RECORDS_DIR"])
+@pytest.mark.parametrize("assets_at", ["equal", "inside", "contains"])
+def test_build_mcp_refuses_assets_dir_overlapping_the_corpus(tmp_path, setting, assets_at):
+    corpus = tmp_path / "corpus"
+    dirs = {name: corpus / name.lower() for name in ("CONCEPTS_DIR", "CLIENTS_DIR")}
+    dirs["RECORDS_DIR"] = corpus / "records_dir"
+    shutil.copytree(Path(__file__).parent / "fixtures" / "records" / "shared",
+                    dirs["RECORDS_DIR"])
+    dirs["CONCEPTS_DIR"].mkdir()
+    dirs["CLIENTS_DIR"].mkdir()
+    assets_dir = {
+        "equal": dirs[setting],
+        "inside": dirs[setting] / "images",
+        "contains": corpus,
+    }[assets_at]
+    assets_dir.mkdir(exist_ok=True)
+    configured = {name.lower(): str(path) for name, path in dirs.items() if name == setting}
+    configured.setdefault("concepts_dir", str(tmp_path / "elsewhere"))
+    (tmp_path / "elsewhere").mkdir()
+
+    with pytest.raises(SystemExit, match=f"ASSETS_DIR.*overlaps {setting}"):
+        build_mcp(
+            Settings(_env_file=None, tool_profile="retrieval", assets_dir=str(assets_dir),
+                     **configured),
+            None,
+        )
+
+
+def test_build_mcp_allows_assets_dir_beside_the_corpus_with_client_memory_off(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "concepts").mkdir()
+    (tmp_path / "assets").mkdir()
+    monkeypatch.chdir(tmp_path)
+    assert build_mcp(
+        Settings(_env_file=None, tool_profile="retrieval", concepts_dir="concepts",
+                 assets_dir="assets", clients_dir="", records_dir=""),
+        None,
+    )
+
+
 # --------------------------------------------------------------------------
 # Magic-byte MIME verification & size cap
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name,data,expected_mime", [
-    ("diagrams/arch.png", PNG_A, "image/png"),
-    ("photos/bench.jpg", JPEG_BYTES, "image/jpeg"),
-    ("screens/ui.webp", WEBP_BYTES, "image/webp"),
-    ("anim/flow.gif", GIF89_BYTES, "image/gif"),
-    ("anim/legacy.gif", GIF87_BYTES, "image/gif"),
+    ("shared/diagrams/arch.png", PNG_A, "image/png"),
+    ("shared/photos/bench.jpg", JPEG_BYTES, "image/jpeg"),
+    ("shared/screens/ui.webp", WEBP_BYTES, "image/webp"),
+    ("shared/anim/flow.gif", GIF89_BYTES, "image/gif"),
+    ("shared/anim/legacy.gif", GIF87_BYTES, "image/gif"),
     ("shared/pic-0123456789ab", PNG_A, "image/png"),          # extensionless verified by magic bytes
     ("shared/misnamed.jpg", PNG_A, "image/png"),              # magic bytes beat file extension
 ])
@@ -151,14 +191,14 @@ def test_supported_raster_images_verified_from_magic_bytes(tmp_path, name, data,
 
 
 @pytest.mark.parametrize("name,payload", [
-    ("diagrams/vector.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>'),
-    ("diagrams/disguised-svg.png", b"<svg><rect width='10' height='10'/></svg>"),
-    ("diagrams/disguised-html.png", b"<!DOCTYPE html><html><body>hi</body></html>"),
-    ("diagrams/doc.pdf", b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"),
-    ("diagrams/archive.png", b"PK\x03\x04\x14\x00\x00\x00"),
-    ("diagrams/plain.png", b"just some plain text bytes"),
-    ("diagrams/empty.png", b""),
-    ("diagrams/short.png", b"\x89PNG"),
+    ("shared/vector.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>'),
+    ("shared/disguised-svg.png", b"<svg><rect width='10' height='10'/></svg>"),
+    ("shared/disguised-html.png", b"<!DOCTYPE html><html><body>hi</body></html>"),
+    ("shared/doc.pdf", b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"),
+    ("shared/archive.png", b"PK\x03\x04\x14\x00\x00\x00"),
+    ("shared/plain.png", b"just some plain text bytes"),
+    ("shared/empty.png", b""),
+    ("shared/short.png", b"\x89PNG"),
 ])
 def test_non_raster_and_disguised_files_are_rejected(tmp_path, name, payload):
     assert detect_image_mime(payload) is None
@@ -181,22 +221,30 @@ def test_size_cap_allows_exact_limit_and_refuses_oversized(tmp_path):
 # Addressing, path traversal & symlink escape prevention
 # --------------------------------------------------------------------------
 
-def test_shared_assets_resolve_under_root_and_shared_subdir(tmp_path):
-    _write(tmp_path / "root-diagram.png", PNG_A)
+def test_shared_assets_resolve_with_or_without_a_client(tmp_path):
     _write(tmp_path / "shared/nested/flow.webp", WEBP_BYTES)
 
-    a = load_asset(tmp_path, "root-diagram.png")
-    assert a.data == PNG_A and a.client is None
+    for client in (None, "alpha"):
+        loaded = load_asset(tmp_path, "shared/nested/flow.webp", client=client)
+        assert loaded.data == WEBP_BYTES and loaded.client is None
 
-    # Shared assets under `<ASSETS_DIR>/shared/...` resolve with or without `shared/` prefix.
-    b1 = load_asset(tmp_path, "shared/nested/flow.webp")
-    b2 = load_asset(tmp_path, "nested/flow.webp")
-    assert b1.data == WEBP_BYTES and b2.data == WEBP_BYTES
-    assert b1.mime_type == "image/webp" and b2.mime_type == "image/webp"
 
-    # Shared assets remain readable when any client context is selected.
-    b3 = load_asset(tmp_path, "shared/nested/flow.webp", client="alpha")
-    assert b3.data == WEBP_BYTES and b3.client is None
+@pytest.mark.parametrize(
+    "asset_id",
+    [
+        "root-diagram.png",
+        "nested/flow.png",
+        "Shared/nested/flow.png",
+        "Clients/alpha/secret.png",
+        " shared/nested/flow.png",
+    ],
+)
+def test_only_the_canonical_id_reaches_a_file(tmp_path, asset_id):
+    _write(tmp_path / asset_id, PNG_A)
+    _write(tmp_path / "shared/nested/flow.png", PNG_A)
+
+    with pytest.raises(AssetError, match="expected 'shared/<path>'"):
+        load_asset(tmp_path, asset_id)
 
 
 @pytest.mark.parametrize("bad_id", [
@@ -257,6 +305,16 @@ def test_symlink_escapes_and_cross_scope_symlinks_are_rejected(tmp_path):
     with pytest.raises(AssetError, match="escapes"):
         load_asset(assets_dir, "clients/gamma/secret.png", client="gamma")
 
+    # Symlinked shared directory
+    (assets_dir / "elsewhere").mkdir()
+    _write(assets_dir / "elsewhere/real.png", PNG_A)
+    (assets_dir / "shared").rename(assets_dir / "moved")
+    (assets_dir / "shared").symlink_to(assets_dir / "elsewhere")
+    with pytest.raises(AssetError, match="escapes"):
+        load_asset(assets_dir, "shared/real.png")
+    (assets_dir / "shared").unlink()
+    (assets_dir / "moved").rename(assets_dir / "shared")
+
     # Broken symlink
     (assets_dir / "shared/broken.png").symlink_to(tmp_path / "does-not-exist.png")
     with pytest.raises(AssetError):
@@ -268,34 +326,32 @@ def test_symlink_escapes_and_cross_scope_symlinks_are_rejected(tmp_path):
         load_asset(assets_dir, "shared/folder")
 
 
-@pytest.mark.parametrize(
-    "asset_id, client, target, listed_as",
-    [
-        ("Clients/alpha/secret.png", None, None, ("Clients", "clients")),
-        ("Shared/diagrams/x.png", None, None, ("Shared", "shared")),
-        ("diagrams/SECRET.png", None, None, ("SECRET.png", "secret.png")),
-        ("clients/ALPHA/open.png", "ALPHA", None, ("ALPHA", "alpha")),
-        ("linked.png", None, "Clients/alpha/open.png", ("Clients", "clients")),
-    ],
-)
-def test_spelling_the_directory_does_not_list_is_refused(
-    tmp_path, monkeypatch, asset_id, client, target, listed_as
-):
-    root = tmp_path / "assets"
-    _write(root / (target or asset_id), PNG_A)
-    if target:
-        (root / asset_id).symlink_to(target)
-    assert load_asset(root, asset_id, client=client).data == PNG_A
+def test_client_folder_spelled_differently_on_disk_is_refused(tmp_path, monkeypatch):
+    _write(tmp_path / "clients/ALPHA/open.png", PNG_A)
+    assert load_asset(tmp_path, "clients/ALPHA/open.png", client="ALPHA").data == PNG_A
 
     real_listdir = os.listdir
-    requested, listed = listed_as
-    monkeypatch.setattr(
-        os,
-        "listdir",
-        lambda path: [listed if name == requested else name for name in real_listdir(path)],
-    )
+    monkeypatch.setattr(os, "listdir", lambda path: [n.lower() for n in real_listdir(path)])
     with pytest.raises(AssetError, match="was not found"):
-        load_asset(root, asset_id, client=client)
+        load_asset(tmp_path, "clients/ALPHA/open.png", client="ALPHA")
+
+
+@pytest.mark.parametrize(
+    "entry, on_disk",
+    [
+        ("secret.png", "shared/diagrams/SECRET.png"),
+        ("shared/diagrams/secret.png", "shared/Diagrams/secret.png"),
+        ("Secret", "shared/secret.png"),
+        (unicodedata.normalize("NFC", "plan-é.png"),
+         "shared/" + unicodedata.normalize("NFD", "plan-é.png")),
+    ],
+)
+def test_held_back_matching_ignores_case_and_unicode_form(tmp_path, entry, on_disk):
+    _write(tmp_path / on_disk, PNG_A)
+    (tmp_path / "held-back.txt").write_text(f"{entry}\n", encoding="utf-8")
+
+    with pytest.raises(AssetError, match="held back"):
+        load_asset(tmp_path, on_disk)
 
 
 def test_held_back_blocks_by_pic_id_sha256_path_and_per_client(tmp_path):
@@ -345,7 +401,7 @@ def test_held_back_also_matches_stem_and_shared_subdir_deny_list(tmp_path):
     _write(tmp_path / "shared/diagrams/pic-abcdef012345.png", PNG_A)
     (tmp_path / "shared/held-back.txt").write_text("pic-abcdef012345\n", encoding="utf-8")
     with pytest.raises(AssetError, match="held back"):
-        load_asset(tmp_path, "diagrams/pic-abcdef012345.png")
+        load_asset(tmp_path, "shared/diagrams/pic-abcdef012345.png")
 
 
 @pytest.mark.parametrize("case", [
@@ -355,6 +411,7 @@ def test_held_back_also_matches_stem_and_shared_subdir_deny_list(tmp_path):
     "broken-symlink",
     "symlink-escape",
     "is-directory",
+    "path-that-is-not-an-asset-id",
 ])
 def test_held_back_fails_closed_when_unreadable_or_malformed(tmp_path, case):
     assets_dir = tmp_path / "assets"
@@ -375,6 +432,8 @@ def test_held_back_fails_closed_when_unreadable_or_malformed(tmp_path, case):
         hb.symlink_to(outside)
     elif case == "is-directory":
         hb.mkdir()
+    elif case == "path-that-is-not-an-asset-id":
+        hb.write_text("diagrams/ok.png\n", encoding="utf-8")
 
     with pytest.raises(AssetPolicyError, match="held-back"):
         load_asset(assets_dir, "shared/ok.png")
@@ -398,9 +457,8 @@ def test_held_back_fails_closed_on_permission_error(tmp_path):
 # Client scope isolation
 # --------------------------------------------------------------------------
 
-def test_client_scope_isolation_for_get_asset_and_shared_resource(tmp_path):
+def test_client_scope_isolation_for_get_asset(tmp_path):
     _write(tmp_path / "clients/alpha/floorplan.png", PNG_A)
-    _write(tmp_path / "shared/overview.png", PNG_B)
 
     loaded = load_asset(tmp_path, "clients/alpha/floorplan.png", client="alpha")
     assert loaded.client == "alpha" and loaded.data == PNG_A
@@ -414,43 +472,58 @@ def test_client_scope_isolation_for_get_asset_and_shared_resource(tmp_path):
     with pytest.raises(AssetError, match="scoped to client"):
         load_asset(tmp_path, "clients/alpha/nonexistent.png", client="beta")
 
-    # Unscoped shared resource loader always refuses client-scoped paths
-    assert load_shared_asset(tmp_path, "shared/overview.png").data == PNG_B
-    with pytest.raises(AssetError, match="shared asset resource URI"):
-        load_shared_asset(tmp_path, "clients/alpha/floorplan.png")
-
 
 # --------------------------------------------------------------------------
 # Tier 1 (`get_card`) frontmatter discovery and text-only notice
 # --------------------------------------------------------------------------
 
-def test_extract_card_asset_refs_supports_assets_and_sources_only():
+def test_extract_card_asset_refs_reads_only_the_documented_fields():
     fm = {
-        "title": "Bench Layout",
-        "assets": [
-            "diagrams/bench.png",
-            {"asset": "shared/ui/panel.webp"},
-            {"id": "hive://assets/diagrams/bench.png"},  # duplicate -> deduplicated
-            {"path": "photos/unit.jpg"},
-        ],
+        "assets": ["shared/bench.png", {"asset": "shared/mapping.png"}],
         "sources": [
-            {"kind": "document", "ref": "bench-guide.md", "path": "docs/bench-guide.md"},
-            {"kind": "card", "resource": "/card/widget/other"},
-            {"kind": "diagram", "asset": "diagrams/flow.gif"},
-            {"kind": "figure", "path": "shared/figures/fig01.png"},
-            {"kind": "image", "resource": "hive://assets/shared/figures/fig02.webp"},
-            {"kind": "asset", "ref": "diagrams/explicit-ref.png"},
+            {"kind": "diagram", "asset": "shared/flow.gif"},
+            {"kind": "diagram", "asset": "shared/bench.png"},
+            {"kind": "figure", "path": "shared/path.png"},
+            {"kind": "image", "resource": "shared/resource.webp"},
+            {"kind": "asset", "ref": "shared/ref.png"},
         ],
     }
-    assert extract_card_asset_refs(fm) == [
-        "diagrams/bench.png",
-        "shared/ui/panel.webp",
-        "photos/unit.jpg",
-        "diagrams/flow.gif",
-        "shared/figures/fig01.png",
-        "shared/figures/fig02.webp",
-        "diagrams/explicit-ref.png",
-    ]
+    assert extract_card_asset_refs(fm) == ["shared/bench.png", "shared/flow.gif"]
+    assert extract_card_asset_refs({"assets": "shared/bare-string.png"}) == []
+
+
+def test_get_card_notice_follows_changes_to_images_and_held_back(tmp_path, monkeypatch):
+    concepts = tmp_path / "concepts"
+    assets_dir = tmp_path / "assets"
+    image = _write(assets_dir / "shared/bench.png", PNG_A)
+    (concepts / "widget").mkdir(parents=True)
+    (concepts / "widget/bench.md").write_text(
+        "---\ntitle: Bench\nassets:\n  - shared/bench.png\n---\n\nBody.\n", encoding="utf-8"
+    )
+
+    hashed = []
+    real_sha256 = hashlib.sha256
+    monkeypatch.setattr(
+        hashlib, "sha256", lambda data=b"": hashed.append(data) or real_sha256(data)
+    )
+
+    def advertised() -> bool:
+        text = tools.get_card_text(concepts, "widget/bench", assets_dir=assets_dir)
+        return "Available visual assets" in text
+
+    assert advertised() and advertised()
+    assert hashed == [PNG_A]
+
+    image.write_bytes(b"no longer an image")
+    assert not advertised()
+    image.write_bytes(PNG_B)
+    assert advertised()
+
+    deny = assets_dir / "shared/held-back.txt"
+    deny.write_text("bench.png\n", encoding="utf-8")
+    assert not advertised()
+    deny.write_text("some-other-file.png\n", encoding="utf-8")
+    assert advertised()
 
 
 def test_get_card_text_is_byte_identical_when_assets_dir_unset_or_no_available_assets(tmp_path):
@@ -570,8 +643,7 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
     - Tier 1 (`find_concepts`, `get_card`, `resolve`) emit strictly TextContent (no ImageContent).
     - `get_card` appends a plain-text visual asset notice omitting held-back assets.
     - Tier 2 (`get_asset`) emits genuine `[TextContent, ImageContent]` (NOT JSON-stringified).
-    - Resource template `hive://assets/{+asset_id}` serves shared assets with verified MIME type
-      and refuses client-scoped and held-back assets.
+    - No MCP resource or resource template offers a second read path.
     """
     concepts = tmp_path / "concepts"
     clients = tmp_path / "clients"
@@ -584,8 +656,8 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
         "description: Calibration bench layout diagram\n"
         "product: widget\n"
         "assets:\n"
-        "  - diagrams/bench.png\n"
-        "  - diagrams/held.png\n"
+        "  - shared/diagrams/bench.png\n"
+        "  - shared/diagrams/held.png\n"
         "---\n\nBench calibration notes.\n",
         encoding="utf-8",
     )
@@ -628,13 +700,15 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
 
         # Tier 2: get_asset on shared and client assets
         shared_asset_res = await session.call_tool(
-            "get_asset", {"asset_id": "diagrams/bench.png"}
+            "get_asset", {"asset_id": "shared/diagrams/bench.png"}
         )
         client_asset_res = await session.call_tool(
             "get_asset", {"asset_id": "clients/alpha/floor.webp", "client": "alpha"}
         )
         # Refusals
-        held_refusal = await session.call_tool("get_asset", {"asset_id": "diagrams/held.png"})
+        held_refusal = await session.call_tool(
+            "get_asset", {"asset_id": "shared/diagrams/held.png"}
+        )
         scope_refusal = await session.call_tool(
             "get_asset", {"asset_id": "clients/alpha/floor.webp", "client": "beta"}
         )
@@ -642,48 +716,21 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
             "get_asset", {"asset_id": "clients/alpha/floor.webp"}
         )
 
-        # MCP Resource template
         templates = (await session.list_resource_templates()).resourceTemplates
-        shared_resource = await session.read_resource("hive://assets/diagrams/bench.png")
-
-        client_resource_err: str | None = None
-        try:
-            await session.read_resource("hive://assets/clients/alpha/floor.webp")
-        except McpError as exc:
-            client_resource_err = str(exc)
-
-        held_resource_err: str | None = None
-        try:
-            await session.read_resource("hive://assets/diagrams/held.png")
-        except McpError as exc:
-            held_resource_err = str(exc)
-
-        encoded_client_err: str | None = None
-        try:
-            await session.read_resource("hive://assets/clients%2Falpha%2Ffloor.webp")
-        except McpError as exc:
-            encoded_client_err = str(exc)
-
-        traversal_resource_err: str | None = None
-        try:
-            await session.read_resource("hive://assets/shared/%2e%2e/clients/alpha/floor.webp")
-        except McpError as exc:
-            traversal_resource_err = str(exc)
+        resources = (await session.list_resources()).resources
 
         return (
             find_res, card_res, resolve_res, client_card_res,
             shared_asset_res, client_asset_res,
             held_refusal, scope_refusal, unscoped_refusal,
-            templates, shared_resource, client_resource_err, held_resource_err,
-            encoded_client_err, traversal_resource_err,
+            templates, resources,
         )
 
     (
         find_res, card_res, resolve_res, client_card_res,
         shared_asset_res, client_asset_res,
         held_refusal, scope_refusal, unscoped_refusal,
-        templates, shared_resource, client_resource_err, held_resource_err,
-        encoded_client_err, traversal_resource_err,
+        templates, resources,
     ) = _over_stdio(tmp_path, env, session_fn)
 
     # Tier 1 must never emit ImageContent
@@ -695,7 +742,7 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
     # Tier 1 notice lists available asset and omits held-back asset
     card_text = card_res.content[0].text
     _, notice = card_text.split("Available visual assets (call get_asset to inspect):\n", 1)
-    assert notice == "- diagrams/bench.png\n"
+    assert notice == "- shared/diagrams/bench.png\n"
     _, client_notice = client_card_res.content[0].text.split(
         "Available visual assets (call get_asset to inspect):\n", 1
     )
@@ -709,7 +756,7 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
     assert isinstance(shared_asset_res.content[1], ImageContent)
     meta = json.loads(shared_asset_res.content[0].text)
     assert meta == {
-        "asset_id": "diagrams/bench.png",
+        "asset_id": "shared/diagrams/bench.png",
         "mime_type": "image/png",
         "size_bytes": len(PNG_A),
         "sha256": hashlib.sha256(PNG_A).hexdigest(),
@@ -732,22 +779,10 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
     assert scope_refusal.isError and "scoped to client" in scope_refusal.content[0].text
     assert unscoped_refusal.isError and "scoped to client" in unscoped_refusal.content[0].text
 
-    # MCP Resource URI template
-    assert any(t.uriTemplate == "hive://assets/{+asset_id}" for t in templates)
-    assert len(shared_resource.contents) == 1
-    blob = shared_resource.contents[0]
-    assert isinstance(blob, BlobResourceContents)
-    assert blob.mimeType == "image/png"
-    assert base64.b64decode(blob.blob) == PNG_A
-
-    # Client-scoped, encoded client-scoped, traversal and held-back assets refused via resource URI
-    assert client_resource_err is not None and "shared asset resource URI" in client_resource_err
-    assert encoded_client_err is not None and "shared asset resource URI" in encoded_client_err
-    assert traversal_resource_err is not None
-    assert held_resource_err is not None and "held back" in held_resource_err
+    assert templates == [] and resources == []
 
 
-def test_mcp_get_asset_and_resource_refuse_when_assets_dir_unset(tmp_path):
+def test_mcp_get_asset_refuses_when_assets_dir_unset(tmp_path):
     concepts = tmp_path / "concepts"
     concepts.mkdir()
     env = {
@@ -757,17 +792,10 @@ def test_mcp_get_asset_and_resource_refuse_when_assets_dir_unset(tmp_path):
     }
 
     async def session_fn(session: ClientSession):
-        tool_res = await session.call_tool("get_asset", {"asset_id": "diagrams/bench.png"})
-        res_err: str | None = None
-        try:
-            await session.read_resource("hive://assets/diagrams/bench.png")
-        except McpError as exc:
-            res_err = str(exc)
-        return tool_res, res_err
+        return await session.call_tool("get_asset", {"asset_id": "shared/diagrams/bench.png"})
 
-    tool_res, res_err = _over_stdio(tmp_path, env, session_fn)
+    tool_res = _over_stdio(tmp_path, env, session_fn)
     assert tool_res.isError and "ASSETS_DIR" in tool_res.content[0].text
-    assert res_err is not None and "ASSETS_DIR" in res_err
 
 
 def test_get_asset_increments_prometheus_metrics_on_ok_and_error(tmp_path):

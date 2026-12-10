@@ -324,11 +324,12 @@ sources:
 
 A card can also reference external [visual assets](../reference/hive-serve.md#visual-assets) such
 as diagrams, screenshots or floorplans. Keep the image binaries outside the corpus Git repository,
-and list their relative asset ids in `assets:` or on a `sources:` entry:
+and list their asset ids as strings in `assets:`, or as `asset` on a `sources:` entry. An id is
+`shared/<path>` or `clients/<client>/<path>`:
 
 ```yaml
 assets:
-  - diagrams/bench-layout.png
+  - shared/diagrams/bench-layout.png
 sources:
   - kind: diagram
     asset: shared/figures/calibration-flow.webp
