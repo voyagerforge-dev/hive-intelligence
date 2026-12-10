@@ -1,6 +1,6 @@
 """Lint OKF client-memory cards. Structural errors (exit 1): bad client/product, dangling
-related target, bad supersedes, status inconsistency. Also emits conflict CANDIDATES (same
-client + shared related/tag) for the LLM conflict scorer to judge, candidates do NOT fail.
+link target, bad supersedes, status inconsistency. Also emits conflict CANDIDATES (same
+client + shared link target/tag) for the LLM conflict scorer to judge, candidates do NOT fail.
 Usage: hivegen-memory-lint <clients_dir> <concepts_dir>"""
 import argparse
 import glob
@@ -11,6 +11,7 @@ from datetime import date
 import yaml
 
 from hivegen.corpus import require_dir
+from hivegen.links import extract_link_targets
 from hivegen.profile import load_profile
 
 # Valid `product:` facet values, from the corpus profile. An empty set means the profile
@@ -75,6 +76,11 @@ def _as_list(v):
     return [v] if isinstance(v, str) else list(v)
 
 
+def _link_targets(fm):
+    typed = extract_link_targets({"links": fm.get("links")})
+    return list(dict.fromkeys(_as_list(fm.get("related")) + typed))
+
+
 def _valid_optional_day(value: object) -> bool:
     if value in (None, ""):
         return True
@@ -98,9 +104,9 @@ def lint(clients_dir, concepts_dir):
                 errors.append(f"{cid}: {field} must be empty or a valid YYYY-MM-DD date")
         if ALLOWED_PRODUCTS and fm.get("product") not in ALLOWED_PRODUCTS:
             errors.append(f"{cid}: bad or missing product '{fm.get('product')}'")
-        for rid in _as_list(fm.get("related")):
+        for rid in _link_targets(fm):
             if rid not in concept_ids:
-                errors.append(f"{cid}: dangling related target '{rid}'")
+                errors.append(f"{cid}: dangling link target '{rid}'")
         for sid in _as_list(fm.get("supersedes")):
             sup = mems.get(sid)
             if sup is None:
@@ -123,7 +129,7 @@ def lint(clients_dir, concepts_dir):
         for i in range(len(items)):
             for j in range(i + 1, len(items)):
                 (a, fa), (b, fb) = items[i], items[j]
-                shared_rel = set(_as_list(fa.get("related"))) & set(_as_list(fb.get("related")))
+                shared_rel = set(_link_targets(fa)) & set(_link_targets(fb))
                 shared_tag = set(_as_list(fa.get("tags"))) & set(_as_list(fb.get("tags")))
                 if shared_rel or shared_tag:
                     candidates.append((a, b))

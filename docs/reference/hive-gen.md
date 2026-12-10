@@ -290,11 +290,12 @@ The gate-3 mechanism, and it refuses more than it accepts:
 |---|---|
 | `status` is not `approved` | drafts are not knowledge |
 | a card already exists at the target path | promotion never overwrites |
-| any `related:` id does not resolve | a dangling edge is a broken graph |
+| any `related:` or `links:` id does not resolve | a dangling edge is a broken graph |
+| a `links:` entry is malformed or its `kind` is unknown | the link vocabulary is [closed](../concepts/cards.md#links-and-citations) |
 | required frontmatter missing | the card cannot be indexed |
 
 It returns `(promoted, invalid)` rather than raising, so one bad draft does not block a batch. The
-last three land in `invalid` with their reason; a draft that is not `approved` is passed over
+last four land in `invalid` with their reason; a draft that is not `approved` is passed over
 silently, named in neither list.
 
 ### `llm.py`

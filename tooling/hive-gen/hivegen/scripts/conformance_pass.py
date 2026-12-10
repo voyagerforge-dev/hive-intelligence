@@ -2,7 +2,7 @@
 For every concept card:
   - frontmatter: set `resource` to the served-card URI; add `timestamp` (from distilled_at).
   - body: append a `## Related` section with bundle-relative markdown links (from the
-    `related` frontmatter) and a `# Citations` section (from the `sources` frontmatter),
+    `links` and `related` frontmatter) and a `# Citations` section (from the `sources` frontmatter),
     so relationships and citations are expressed in OKF-idiomatic body markdown, not only
     in custom frontmatter. Existing frontmatter keys are preserved.
 Usage: hivegen-conformance-pass <concepts_dir>
@@ -15,6 +15,7 @@ import re
 import yaml
 
 from hivegen.corpus import require_dir
+from hivegen.links import extract_link_targets
 
 # The base a card id resolves under. A PATH by default, deliberately.
 #
@@ -59,7 +60,7 @@ def _edit_frontmatter(fm_text, cid, timestamp):
 
 def _related_section(related, titles):
     rows = []
-    for rid in related or []:
+    for rid in related:
         if rid in titles:
             rows.append(f"- [{titles[rid]}](/{rid}.md)")
     return ("## Related\n\n" + "\n".join(rows) + "\n") if rows else ""
@@ -96,7 +97,7 @@ def process(concepts_dir):
         new_fm = _edit_frontmatter(parts[1], cid, fm.get("distilled_at"))
         body = _strip_generated(parts[2])  # remove any prior generated sections
         add = ""
-        rs = _related_section(fm.get("related"), titles)
+        rs = _related_section(extract_link_targets(fm), titles)
         if rs:
             add += "\n\n" + rs.rstrip("\n")
             rel += 1
