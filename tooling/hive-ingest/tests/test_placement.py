@@ -872,10 +872,10 @@ def test_placement_state_budget_trims_bodies_without_dropping_candidate_cards(
         long_body = "\n".join(
             f"Paragraph {k} about pallet staging card {n} with extra operational detail."
             for k in range(120)
-        )
+        ) + "\n## Queues\nInbound queue VENDORS_IN_Q holds the pallets."
         c.memory(root, f"clients/acme/memory/b{n:02d}-pallet", long_body,
                  title=f"Pallet staging {n}")
-    job = job_of(store, tmp_path, ["Pallet staging", "", "", "", ""])
+    job = job_of(store, tmp_path, ["Pallet staging", "VENDORS_IN_Q", "", "", ""])
     jev = b.FakeJev(lambda s: (NEW, 0.99))
 
     place(store, job, root, jev, c.row(1))
@@ -886,7 +886,9 @@ def test_placement_state_budget_trims_bodies_without_dropping_candidate_cards(
     assert {card["card"] for card in sent_state["cards"]} == (
         set(question["criteria"]) - {NEW, DUPLICATE}
     )
-    assert all(card.get("body") for card in sent_state["cards"])
+    assert all("VENDORS_IN_Q" in card["body"] for card in sent_state["cards"])
+    assert all("## Queues" in card["body"]
+               for card in sent_state["cards"] if card["card"].endswith("-pallet"))
 
 
 def test_withheld_card_body_is_never_sent_and_maskable_body_secret_is_masked(

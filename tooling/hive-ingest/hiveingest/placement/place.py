@@ -13,6 +13,7 @@ A job places against one corpus and one scope. Each element is placed once in a 
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Callable
 from functools import cache
@@ -159,31 +160,6 @@ def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> 
     return excerpt
 
 
-def _bounded_placement(question: dict[str, Any],
-                       limit: int = PLACEMENT_STATE_BYTES) -> dict[str, Any]:
-    """Fit a placement state into `limit` bytes by shrinking candidate bodies before dropping items."""
-    state_copy = json.loads(json.dumps(question))
-    cards = state_copy.get("cards")
-    if isinstance(cards, list):
-        while json_bytes(state_copy) > limit:
-            with_body = [card for card in cards if isinstance(card, dict) and card.get("body")]
-            if not with_body:
-                break
-            excess = json_bytes(state_copy) - limit
-            longest = max(with_body, key=lambda card: len(str(card["body"])))
-            body = str(longest["body"])
-            step = max(64, (excess + len(with_body) - 1) // len(with_body))
-            if step >= len(body):
-                longest.pop("body", None)
-            else:
-                trimmed = body[:-step].rstrip()
-                if trimmed:
-                    longest["body"] = trimmed
-                else:
-                    longest.pop("body", None)
-    return bounded(state_copy, limit)
-
-
 def _element(item: elements.Item) -> dict:
     held: dict = {"record": item.record, "section": item.section, "kind": item.type}
     if item.fields:
@@ -193,7 +169,8 @@ def _element(item: elements.Item) -> dict:
     return held
 
 
-def _cards(found: list[Candidate], item: elements.Item) -> list[dict[str, object]]:
+def _cards(found: list[Candidate], item: elements.Item,
+           body_chars: int) -> list[dict[str, object]]:
     entries: list[dict[str, object]] = []
     for candidate in found:
         card = candidate.card
@@ -206,11 +183,26 @@ def _cards(found: list[Candidate], item: elements.Item) -> list[dict[str, object
         }
         if candidate.codes:
             entry["codes"] = list(candidate.codes)
-        excerpt = _body_excerpt(card, item, _BODY_CHARS)
+        excerpt = _body_excerpt(card, item, body_chars)
         if excerpt:
             entry["body"] = excerpt
         entries.append(entry)
     return entries
+
+
+def _question(element: dict | None, found: list[Candidate],
+              item: elements.Item) -> dict[str, Any]:
+    """The state of a placement question. If it is over its budget, the body excerpts get a
+    shorter limit, so that their lines of least priority go first."""
+    limit = _BODY_CHARS
+    while True:
+        cards = _cards(found, item, limit)
+        question = {"task": TASK, "element": element, "cards": cards}
+        excess = json_bytes(question) - PLACEMENT_STATE_BYTES
+        if excess <= 0 or limit <= 0:
+            return bounded(question, PLACEMENT_STATE_BYTES)
+        longest = max((len(str(card.get("body", ""))) for card in cards), default=0)
+        limit = max(0, longest - math.ceil(excess / max(1, len(cards))))
 
 
 def _holding_of(item: elements.Item, card: Card) -> tuple[list[str], list[str]]:
@@ -245,8 +237,7 @@ def _decision(number: int, item: elements.Item, scope: Scope,
     if decision.placement["element"] is not None:
         decision.fingerprints = fingerprints.placement_fingerprints(
             scope.name, list(decision.options), decision.placement["element"])
-    question = {"task": TASK, "element": decision.placement["element"], "cards": _cards(found, item)}
-    return decision, question
+    return decision, _question(decision.placement["element"], found, item)
 
 
 def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[], SystemOne],
@@ -272,8 +263,7 @@ def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[
             state.check_duplicate(decision)
             return
     decision.step(CODE, "escalated", why=f"{len(cards)} candidate card(s)")
-    decision.ask_jev(
-        jev(), _bounded_placement(question, PLACEMENT_STATE_BYTES), INSTRUCTIONS, floors, model=model)
+    decision.ask_jev(jev(), question, INSTRUCTIONS, floors, model=model)
     if decision.status == WAITING_CLAUDE:
         # Defer unsettled placements straight to pending_changes so the card writer picks target
         # and writes the change in one pass, with no separate pre-writing decision turn.
