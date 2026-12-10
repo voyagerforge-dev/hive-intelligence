@@ -206,6 +206,7 @@ Each entry holds these fields.
 | `decided_by` | the actor that decided the state: `code`, `pin`, `jev`, `claude` or `person`. Empty while the file is `ambiguous` |
 | `decision` | the id of the [ladder decision](#the-escalation-ladder) on the file, if one exists |
 | `failed_handler` | the handler that failed on the file, kept on an `unhandled` entry after an extraction failure until a later run or decision clears it |
+| `reused` | the [provenance](#authority-order-cancellation-and-provenance) of a handler answer that came from a published record |
 
 ### The gate
 
@@ -1080,7 +1081,8 @@ failed check. The diagram ledger lists it as a `gap` with the role `content chec
 
 The SHA-256 of its bytes names a picture. Every copy of it, in any file, is one picture with one
 decision. A later job of the same jobs directory and namespace uses the settled decision and
-transcription of an earlier job.
+transcription of an earlier job. It does not keep a `decoration` that came from a
+[published record](#reusing-published-decision-records) for later jobs.
 
 A transcription that a job kept before code [masked secrets](#secrets-inside-text) is not read.
 This applies to the job that made it and to every later job. Its picture waits to be judged or
@@ -1300,6 +1302,8 @@ handler takes an `ambiguous` file, [whether a picture is decoration](#how-a-pict
 transcribed text is right, whether a [grey-zone passage](#the-grey-zone) of a record is bloat,
 the two [sheet questions](#sheet-questions), and [where an element of a record belongs](#placement).
 `decisions.jsonl` also records three direct person/queue kinds (`check`, `restore` and `card`).
+With `--reference`, a [published answer](#reusing-published-decision-records) can settle a decision
+before it goes to a model.
 The diagram of this section shows the first kind.
 
 ```mermaid
@@ -1669,7 +1673,16 @@ Corrections and cancellations stop errors from replaying:
 - A person `restore` decision supersedes an earlier `bloat` removal on that passage with `keep`.
 - A handler answer of `exclude`, `needs-handler` or `rescan`, and a placement answer of `exclude`, cancel earlier lower-or-equal-authority answers.
 
-Every reused decision writes full provenance into `decisions.jsonl` and its ledger (`ledger.jsonl`, `diagrams/ledger.jsonl`, element ledgers or `placements.jsonl`).
+Every reused decision writes full provenance into `decisions.jsonl`.
+These outputs hold it too:
+
+- `ledger.jsonl`, for a handler;
+- `diagrams/ledger.jsonl`, for a picture or a rejected edge;
+- a diagram record, in the review of an edge or a transcribed text;
+- an element ledger, for a removed passage;
+- `placements.jsonl`, for a placement.
+
+A kept passage and a sheet question hold it only in `decisions.jsonl`.
 Provenance names `source_job_id`, `source_decision_id`, `original_actor`, `match_kind` (`exact`, `perceptual` or `near`), and `model` plus `confidence` for Jev decisions.
 The run summary counts reused decisions under `ladder.reused`.
 
@@ -1931,8 +1944,11 @@ A [placement](#placement) adds `placement.json`, which names its corpus and scop
 [`placements.jsonl`](#the-placement-ledger). Each line of `decisions.jsonl` is the state of one
 decision: its kind, its files, its options, its status and its steps. A decision on a passage, a
 restore or a placement also names its elements. A placement also holds its masked element, what
-code found in the corpus and the change. A step names its actor. A Jev step also holds the model,
-the question, the state that was sent, the answer and the probabilities. The last line of a decision
+code found in the corpus and the change. A line also holds the
+[content fingerprints](#content-fingerprints) that code computed, and the provenance of a
+[reused](#reusing-published-decision-records) answer. A step names its actor. The step of a Jev call
+also holds the model, the question, the state that was sent, the answer and the probabilities. A
+`reused` step holds the answer and its provenance. The last line of a decision
 counts. After each ladder command and each extraction, `ledger.jsonl` holds the current states and
 their actors. The diagram run adds
 [`diagrams/`](#where-the-diagram-records-are).
