@@ -21,7 +21,6 @@ from mcp.types import ImageContent, TextContent
 
 from hiveserve import metrics, tools
 from hiveserve.assets import (
-    MAX_ASSET_BYTES,
     AssetError,
     AssetPolicyError,
     detect_image_mime,
@@ -207,14 +206,31 @@ def test_non_raster_and_disguised_files_are_rejected(tmp_path, name, payload):
         load_asset(tmp_path, name)
 
 
-def test_size_cap_allows_exact_limit_and_refuses_oversized(tmp_path):
-    assert MAX_ASSET_BYTES == 5 * 1024 * 1024
-    _write(tmp_path / "shared/exact.png", PNG_A)
-    loaded = load_asset(tmp_path, "shared/exact.png", max_bytes=len(PNG_A))
-    assert loaded.size_bytes == len(PNG_A)
+@pytest.mark.parametrize("size, served", [(3_932_160, True), (3_932_161, False)])
+def test_size_cap_keeps_the_base64_image_within_5_mib(tmp_path, size, served):
+    concepts = tmp_path / "concepts"
+    assets_dir = tmp_path / "assets"
+    _write(assets_dir / "shared/large.png", PNG_A.ljust(size, b"\0"))
+    (concepts / "widget").mkdir(parents=True)
+    (concepts / "widget/large.md").write_text(
+        "---\ntitle: Large\nassets:\n  - shared/large.png\n---\n\nBody.\n", encoding="utf-8"
+    )
+    mcp = build_mcp(
+        Settings(_env_file=None, tool_profile="retrieval",
+                 concepts_dir=str(concepts), assets_dir=str(assets_dir)),
+        None,
+    )
 
-    with pytest.raises(AssetError, match="maximum allowed size"):
-        load_asset(tmp_path, "shared/exact.png", max_bytes=len(PNG_A) - 1)
+    def get_asset():
+        return anyio.run(lambda: mcp.call_tool("get_asset", {"asset_id": "shared/large.png"}))
+
+    card = tools.get_card_text(concepts, "widget/large", assets_dir=assets_dir)
+    assert ("Available visual assets" in card) is served
+    if served:
+        assert len(get_asset()[1].data) <= 5_242_880
+    else:
+        with pytest.raises(ToolError, match="maximum allowed size"):
+            get_asset()
 
 
 # --------------------------------------------------------------------------

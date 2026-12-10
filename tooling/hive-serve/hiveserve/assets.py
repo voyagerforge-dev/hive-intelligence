@@ -22,7 +22,8 @@ Security invariants enforced on every read and advertisement:
   hex digest or `pic-<12 hex>` content id, ignoring letter case and Unicode normalization form.
 - Allowed MIME types (`image/png`, `image/jpeg`, `image/webp`, `image/gif`) are verified from
   actual file magic bytes, never file extensions alone.
-- Bounded file read up to `MAX_ASSET_BYTES` (5 MiB) on a regular file.
+- Bounded file read up to `MAX_ASSET_BYTES` (3.75 MiB, 5 MiB once base64-encoded) on a regular
+  file.
 - Client scope isolation matches `resolver.py` and `records.py`: shared assets are readable with
   any or no `client`; `clients/<client>/...` requires an exact matching `client`.
 """
@@ -40,7 +41,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-MAX_ASSET_BYTES = 5 * 1024 * 1024  # 5 MiB cap per visual asset
+MAX_ASSET_BYTES = 3_932_160  # base64 of this is 5 MiB, the host's limit on an encoded image
 HELD_BACK_FILENAME = "held-back.txt"
 ALLOWED_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 
@@ -290,38 +291,38 @@ def _verified_mime(assets_root: Path, asset_id: str, resolved: Path, held_back: 
     return mime_type
 
 
-def _read_bounded_file(resolved: Path, asset_id: str, max_bytes: int) -> bytes:
+def _read_bounded_file(resolved: Path, asset_id: str) -> bytes:
     try:
         with resolved.open("rb") as handle:
             st = os.fstat(handle.fileno())
             if not stat.S_ISREG(st.st_mode):
                 raise AssetError(f"Asset {asset_id!r} is not a regular file.")
-            if st.st_size > max_bytes:
+            if st.st_size > MAX_ASSET_BYTES:
                 raise AssetError(
-                    f"Asset {asset_id!r} exceeds the maximum allowed size of {max_bytes} bytes."
+                    f"Asset {asset_id!r} exceeds the maximum allowed size of "
+                    f"{MAX_ASSET_BYTES} bytes."
                 )
-            data = handle.read(max_bytes + 1)
+            data = handle.read(MAX_ASSET_BYTES + 1)
     except AssetError:
         raise
     except IsADirectoryError as exc:
         raise AssetError(f"Asset {asset_id!r} is not a regular file.") from exc
     except OSError as exc:
         raise AssetError(f"Asset {asset_id!r} could not be read.") from exc
-    if len(data) > max_bytes:
+    if len(data) > MAX_ASSET_BYTES:
         raise AssetError(
-            f"Asset {asset_id!r} exceeds the maximum allowed size of {max_bytes} bytes."
+            f"Asset {asset_id!r} exceeds the maximum allowed size of {MAX_ASSET_BYTES} bytes."
         )
     return data
 
 
-def load_asset(assets_dir: object, asset_id: str, *, client: str | None = None,
-               max_bytes: int = MAX_ASSET_BYTES) -> LoadedAsset:
+def load_asset(assets_dir: object, asset_id: str, *, client: str | None = None) -> LoadedAsset:
     """Load and verify one visual asset from `assets_dir`."""
     assets_root = _assets_root(assets_dir)
     if assets_root is None:
         raise AssetError("Visual asset serving is disabled because ASSETS_DIR is not configured.")
     resolved, asset_client, held_back = _locate_asset(assets_root, asset_id, client)
-    data = _read_bounded_file(resolved, asset_id, max_bytes)
+    data = _read_bounded_file(resolved, asset_id)
     sha256 = hashlib.sha256(data).hexdigest()
     mime_type = _verified_mime(
         assets_root, asset_id, resolved, held_back, sha256, detect_image_mime(data)
@@ -350,7 +351,7 @@ def extract_card_asset_refs(frontmatter: dict[str, Any]) -> list[str]:
 
 @lru_cache(maxsize=1024)
 def _image_digest(path: Path, mtime_ns: int, ctime_ns: int, size: int) -> tuple[str, str | None]:
-    data = _read_bounded_file(path, path.name, MAX_ASSET_BYTES)
+    data = _read_bounded_file(path, path.name)
     return hashlib.sha256(data).hexdigest(), detect_image_mime(data)
 
 

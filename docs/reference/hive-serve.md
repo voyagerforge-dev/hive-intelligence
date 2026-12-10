@@ -360,7 +360,9 @@ Every asset read and every `get_card` notice applies the same checks:
 - **Magic-byte MIME verification:** The server verifies the file bytes, not the file extension. It
   allows only `image/png`, `image/jpeg`, `image/webp` and `image/gif`. It refuses SVG, HTML, PDF
   and other files.
-- **Size cap:** The server refuses files larger than 5 MiB (5,242,880 bytes).
+- **Size cap:** The server refuses files larger than 3.75 MiB (3,932,160 bytes), and `get_card`
+  omits them. Base64 encoding makes such a file at most 5 MiB (5,242,880 bytes), which is the
+  image limit of the Anthropic Messages API.
 
 For `get_card` notices, the server remembers each image digest and each parsed `held-back.txt`
 until the file's size or timestamps change.
