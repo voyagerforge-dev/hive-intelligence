@@ -1818,6 +1818,7 @@ The state holds the masked element and each candidate card's id, title, descript
 matched codes, citation flag and bounded masked body excerpt.
 Code builds each body excerpt from headings and lines that hold the element's technical names first.
 It then adds leading body prose up to the per-card character budget.
+If a line with a technical name is too long for the budget, code cuts it around that name.
 A placement question uses a dedicated 48,000-byte state budget.
 When the payload exceeds that budget, code lowers the per-card character budget.
 Leading body prose drops out first, then other headings.
@@ -1836,6 +1837,7 @@ These safety checks also apply:
 - If an element reads like it holds a credential, it goes to a person as a failed check.
   No model sees it.
 - If a card reads like it holds a credential, code omits its body excerpt and withholds its path.
+  A table cell that labels a credential counts, because its value stands in another cell.
 - Code filters credential-like lines and masks secrets in every included card title, description and
   body excerpt before Jev sees the question.
 - If Jev or the writer chooses `duplicate, skip` while a technical name is missing, the check fails.

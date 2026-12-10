@@ -953,6 +953,43 @@ def test_withheld_card_body_is_never_sent_and_maskable_body_secret_is_masked(
     assert "credential" in cands[withheld_id]["card_withheld"]
 
 
+@pytest.mark.parametrize(("table", "secret"), [
+    ("| User | Password |\n|---|---|\n| svc_widget | Zq9colPass |", "Zq9colPass"),
+    ("| Setting | Value |\n|---|---|\n| **Password** | Zq9rowPass |", "Zq9rowPass"),
+    ("| System | API key |\n|---|---|\n| widget | Zq9apiKeyValue123 |", "Zq9apiKeyValue123"),
+    ("Client id | Client secret\n---|---\nabc | Zq9clientSecretValue", "Zq9clientSecretValue"),
+])
+def test_a_card_with_a_credential_in_a_table_is_withheld(store, tmp_path, root, table, secret):
+    c.memory(root, c.VENDOR_CARD, f"Vendor queue VENDORS_IN_Q.\n\n## Logins\n\n{table}\n",
+             title="Vendor interfaces")
+    job = job_of(store, tmp_path, c.VENDOR)
+    jev = sure(probability=0.5)
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    by_id = {card["card"]: card for card in sent_state["cards"]}
+    assert "body" not in by_id[c.VENDOR_CARD]
+    dumped = json.dumps([jev.asked, pending_changes(store, job)]) + everything_written(store, job)
+    assert secret not in dumped
+
+
+@pytest.mark.parametrize("name", ["VENDORS_IN_Q", r"VENDORS\_IN\_Q"])
+def test_a_name_late_in_a_line_longer_than_the_card_limit_stays_in_the_excerpt(
+        store, tmp_path, root, name):
+    line = "Routine words about staging buffers and bins. " * 160 + f"Queue {name} is inbound."
+    c.memory(root, c.VENDOR_CARD, line, title="Vendor interfaces")
+    job = job_of(store, tmp_path, c.VENDOR)
+    jev = sure()
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    by_id = {card["card"]: card for card in sent_state["cards"]}
+    assert name in by_id[c.VENDOR_CARD]["body"]
+    assert json_bytes(sent_state) <= PLACEMENT_STATE_BYTES
+
+
 # -- deferred card-writer ranking, corrections, validation, replay and reuse ---------------------
 
 def test_pending_changes_does_not_rank_candidates_by_what_jev_leaned_to(store, tmp_path, root):

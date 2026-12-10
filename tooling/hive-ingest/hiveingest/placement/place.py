@@ -20,6 +20,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from hiveapispec import mask
 from hivegen.systemone import SystemOne, SystemOnePermanent, json_bytes
 
 from hiveingest import fingerprints, masking
@@ -67,8 +68,11 @@ _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 
 
 def withheld(card: Card) -> bool:
-    """Whether a card reads like it holds a credential, so that no model is sent to it."""
-    return holds_credentials(card.text.split("\n"))
+    """Whether a card reads like it holds a credential, so that no model is sent to it. A table
+    cell that labels a credential counts: its value stands in another cell."""
+    lines = card.text.split("\n")
+    cells = [cell.strip(" \t*_`") for line in lines if "|" in line for cell in line.split("|")]
+    return holds_credentials([*lines, *cells]) or any(map(mask.names_secrets, cells))
 
 
 def _line(text: str, limit: int) -> str:
@@ -98,6 +102,9 @@ def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> 
         return ""
 
     wanted = {name.casefold() for name in item.names}
+    # Where a name stands in a line, also as Markdown writes it: `VENDORS\\_IN\\_Q`.
+    named = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(
+        re.escape(name).replace("_", r"\\?_") for name in wanted), re.IGNORECASE)
     is_heading: list[bool] = []
     nearest_heading: list[int | None] = []
     has_name: list[bool] = []
@@ -129,7 +136,11 @@ def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> 
             used += sep + len(line)
             return True
         if avail >= _MIN_PARTIAL_LINE:
-            clipped = line[:avail].rstrip()
+            # A line too long for the room is cut around its first technical name.
+            found = named.search(line) if has_name[pos] else None
+            start = 0 if found is None else max(
+                0, min(found.start() - (avail - len(found.group())) // 2, len(line) - avail))
+            clipped = line[start:start + avail].strip()
             if clipped:
                 selected[pos] = clipped
                 used += sep + len(clipped)
