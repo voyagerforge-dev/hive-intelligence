@@ -971,6 +971,12 @@ def test_withheld_card_body_is_never_sent_and_maskable_body_secret_is_masked(
     ("```csv\nsystem,user,password\nwms,svc,Zq9trailLeak,\n```", "Zq9trailLeak"),
     ("```csv\nsystem,user,password,note\nwms,svc,Zq9shortLeak\n```", "Zq9shortLeak"),
     ("```csv\nsystem,user,password\n# production\nwms,svc,Zq9splitLeak\n```", "Zq9splitLeak"),
+    ("- Logins\n    - Production:\n\n      ```\n      user,password\n      svc,Zq9listPass\n      ```",
+     "Zq9listPass"),
+    ("- ```\n  user,password\n  svc,Zq9bulletPass\n  ```", "Zq9bulletPass"),
+    ("> ```\n> user,password\n> svc,Zq9quotePass\n> ```", "Zq9quotePass"),
+    ("    user,password\n    svc,Zq9indentPass", "Zq9indentPass"),
+    (">     user,password\n>\n>     svc,Zq9quotedIndentPass", "Zq9quotedIndentPass"),
 ])
 def test_a_card_with_a_credential_in_a_table_is_withheld(store, tmp_path, root, table, secret):
     c.memory(root, c.VENDOR_CARD, f"Vendor queue VENDORS_IN_Q.\n\n## Logins\n\n{table}\n",
@@ -993,6 +999,9 @@ def test_a_card_with_a_credential_in_a_table_is_withheld(store, tmp_path, root, 
     "<table><tr><th>Next token</th><td>warehouse code</td></tr></table>",
     "```\nfirst token,warehouse\nsecond token,bin\n```",
     "```\nconnect(host, password, timeout)\n```",
+    "```python\nfor line, number in rows:\n    handle(line, token, offset)\n    store(queue, batch)\n```",
+    "```python\nsend(\n    parse(line, offset),\n    token,\n    queue,\n)\n```",
+    "- Receiving\n    - Enter the user, password, and site\n    - Press F4, then Enter",
 ])
 def test_a_card_with_an_ordinary_table_keeps_its_excerpt_and_its_path(
         store, tmp_path, root, table):

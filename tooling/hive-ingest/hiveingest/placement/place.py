@@ -66,7 +66,13 @@ _CELLS, _CELL_CHARS, _TEXT_CHARS, _TITLE_CHARS, _ABOUT_CHARS, _NAMES = 40, 300, 
 _BODY_CHARS = 4_000
 _MIN_PARTIAL_LINE = 80
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+\S")
-_FENCE = re.compile(r"\s{0,3}(?:```|~~~)")
+# What Markdown puts before a line that is nested in a quote or a list.
+_NESTING = re.compile(r"^(?:\s|>|(?:[-*+]|\d{1,9}[.)])(?=\s))*")
+_FENCE = re.compile(r"```|~~~")
+# A line of an indented code block, also in a quote. A nested list item is not one.
+_CODE_INDENT = re.compile(r"(?:[ \t]*>[ \t]?)*(?: {4}|\t)(?![ \t]*(?:[-*+]|\d{1,9}[.)])\s)")
+# The arguments of a call in code. They are not cells of a row.
+_ARGUMENTS = re.compile(r"(?<=\w)\([^()]*\)")
 _DELIMITER = re.compile(r"[,;\t]")
 _HTML_TABLE = re.compile(r"(?i)<table\b")
 _HTML_ROW = re.compile(r"(?i)<tr\b")
@@ -75,30 +81,41 @@ _HTML_CELL = re.compile(
 _TAG = re.compile(r"<[^>]*>")
 
 
+def _delimited(code: list[str]) -> list[list[str]]:
+    """The rows that the lines of a code block hold, with delimiters between their cells."""
+    text = "\n".join(code)
+    while (shorter := _ARGUMENTS.sub("", text)) != text:
+        text = shorter
+    return [fields for line in text.split("\n")
+            if len(fields := _DELIMITER.split(line.strip())) > 1]
+
+
 def _tables(text: str) -> Iterator[list[list[str]]]:
     """The tables of a card as rows of cells: Markdown pipe tables, HTML tables and the
-    delimiter-separated lines of fenced blocks."""
+    delimiter-separated lines of code blocks, also of a block nested in a quote or a list."""
     piped: list[list[str]] = []
-    delimited: list[list[str]] = []
+    code: list[str] = []
     fenced = False
     # The fence at the end closes the last table, also in a block that nothing closed.
-    for line in [*text.split("\n"), "```"]:
+    for raw in [*text.split("\n"), "```"]:
+        line = _NESTING.sub("", raw).rstrip()
         fence = bool(_FENCE.match(line))
         fenced ^= fence
-        row = line.strip().strip("|").split("|") if "|" in line else []
+        row = line.strip("|").split("|") if "|" in line else []
         if not row and piped:
             yield piped
             piped = []
         if row:
             piped.append(row)
-        # A fenced block is one table, also when its rows differ in width. A delimited line on
+        # A code block is one table, also when its rows differ in width. A delimited line on
         # its own is one only as a name and its value.
-        if fence:
-            if len(delimited) > 1 or [len(r) for r in delimited] == [2]:
-                yield delimited
-            delimited = []
-        elif fenced and len(fields := _DELIMITER.split(line.strip())) > 1:
-            delimited.append(fields)
+        if fence or (line and not fenced and not _CODE_INDENT.match(raw)):
+            rows = _delimited(code)
+            if len(rows) > 1 or [len(r) for r in rows] == [2]:
+                yield rows
+            code = []
+        elif line:
+            code.append(line)
     for markup in _HTML_TABLE.split(text):
         rows = [[html.unescape(_TAG.sub("", cell)) for cell in _HTML_CELL.findall(row)]
                 for row in _HTML_ROW.split(markup)]

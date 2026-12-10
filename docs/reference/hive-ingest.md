@@ -1838,7 +1838,9 @@ These safety checks also apply:
   No model sees it.
 - If a card reads like it holds a credential, code omits its body excerpt and withholds its path.
   A table cell that labels a credential counts, because its value stands in another cell.
-  This applies to Markdown tables, HTML tables and delimiter-separated lines in fenced blocks.
+  This applies to Markdown tables, HTML tables and delimiter-separated lines in code blocks.
+  A code block is fenced or indented, and it can be nested in a quote or a list.
+  The arguments of a call in code are not table cells.
   A label such as `First token` counts only if a value beside or below it looks like a secret.
 - Code filters credential-like lines and masks secrets in every included card title, description and
   body excerpt before Jev sees the question.
