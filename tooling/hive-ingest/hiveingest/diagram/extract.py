@@ -212,11 +212,8 @@ class _Run:
                 if earlier and (
                     match.match_kind != MATCH_EXACT
                     or local_rank > match.entry.authority_rank
-                    or (
-                        earlier.get("outcome") == TRANSCRIPT
-                        and match.entry.choice == CONTENT_CHOICE
-                        and local_rank >= match.entry.authority_rank
-                    )
+                    or (earlier.get("outcome") == TRANSCRIPT
+                        and match.entry.choice == CONTENT_CHOICE)
                 ):
                     self.state.add_reused(earlier)
                     held[sha256] = earlier

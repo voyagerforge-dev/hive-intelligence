@@ -656,6 +656,54 @@ def test_picture_content_is_reused_on_a_perceptual_match(tmp_path):
     assert dec.reused["distance"] <= fp.PICTURE_DHASH_MAX_DISTANCE
 
 
+def test_transcription_of_a_reused_content_picture_is_not_asked_for_again(tmp_path):
+    img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
+
+    def publish_content(job_name: str, actor: str) -> Path:
+        decision = Decision.new("d-0001", PICTURE, ["old.docx"], {
+            DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
+        })
+        decision.fingerprints = fp.picture_fingerprints(
+            hashlib.sha256(img).hexdigest(), fp.picture_dhash(img))
+        answer = decision.person_answers if actor == PERSON else decision.claude_answers
+        answer(CONTENT_CHOICE, "an architecture diagram")
+        directory = tmp_path / "pub" / job_name
+        directory.mkdir(parents=True)
+        (directory / "decisions.jsonl").write_text(
+            json.dumps(decision.record()) + "\n", encoding="utf-8")
+        return directory
+
+    store = JobStore(tmp_path / "jobs")
+
+    def extract(name: str, reference: Path | None) -> tuple[str, dict[str, Any]]:
+        b.write(tmp_path / name / "design.png", img)
+        job = str(scan_folder(tmp_path / name, store)["job"])
+        return job, extract_diagrams(store, job, namespace="acme", reference=reference)
+
+    job1, first = extract("in1", publish_content("20260715T120000Z-12345678", CLAUDE))
+    assert first["reused_from_reference"] == 1
+    ocr = Doc()
+    ocr.text("Order Planner")
+    ocr.text("Warehouse Broker")
+    with serving(FakeServe(ocr.json(), pending_polls=0)) as server:
+        transcribe_pictures(
+            store, job1, DoclingReader(DoclingServe(server.url),
+                                       LocalDocling(version=lambda: None)),
+            [{"id": pending_pictures(store, job1)["pictures"][0]["id"], "kind": "diagram",
+              "reason": "two boxes", "edges": [],
+              "nodes": [{"id": "a", "label": "Order Planner"},
+                        {"id": "b", "label": "Warehouse Broker"}]}])
+    decide(store, job1, lambda: FakeJev(
+        lambda _s, q, _id: _choice_answer(HOLDS, list(q["criteria"]))))
+
+    job2, _ = extract("in2", None)
+    assert pending_pictures(store, job2)["pictures"] == []
+
+    job3, third = extract("in3", publish_content("20260716T120000Z-9abcdef0", PERSON))
+    assert third["reused_from_reference"] == 0
+    assert pending_pictures(store, job3)["pictures"] == []
+
+
 def test_local_picture_register_remains_backwards_compatible_without_reference(tmp_path):
     store = JobStore(tmp_path / "jobs")
     img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
