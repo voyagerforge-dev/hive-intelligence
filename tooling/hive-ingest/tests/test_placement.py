@@ -460,8 +460,7 @@ def test_a_writer_duplicate_is_checked_too(store, tmp_path, root):
         {"id": waiting[c.row(2)]["id"], "target": DUPLICATE, "reason": "all names held"},
     ])
 
-    assert written["skipped"] == 1
-    assert written["written"] == 0
+    assert (written["written"], written["skipped"], written["disputed"]) == (0, 1, 1)
     (item,) = queues.person_queue(store, job)["items"]
     assert item["kind"] == "failed-check"
     assert c.placements(store, job)[c.row(1)]["target"] is None

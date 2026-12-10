@@ -182,8 +182,8 @@ def write_changes(store: JobStore, job_id: str,
     Jev chose, an `id`, a `dispute` with another place and a `reason`. For a placement with
     `needs_target: true`: an `id`, the chosen `target` (`<card-id>`, `new concept` or
     `duplicate, skip`), its `reason`, and (except for `duplicate, skip`) a `change` and `text`.
-    If Jev leaned to another target, a person settles it, the change is not recorded and the item
-    counts as `disputed`. One bad change applies none.
+    If Jev leaned to another target, or a `duplicate, skip` fails its check, a person settles it,
+    no change is recorded and the item counts as `disputed`. One bad change applies none.
     """
     with store.locked(job_id):
         checked = _checked(store.load(job_id), changes)
@@ -195,8 +195,8 @@ def write_changes(store: JobStore, job_id: str,
             else:
                 if "target" in given:
                     decision.claude_answers(str(given["target"]), given["reason"])
-                    disputed += decision.status == WAITING_PERSON
                     state.check_duplicate(decision)
+                    disputed += decision.status == WAITING_PERSON
                 if state.target(decision) == DUPLICATE:
                     skipped += 1
                 elif state.target(decision) is not None:

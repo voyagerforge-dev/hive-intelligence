@@ -1888,6 +1888,7 @@ For a placement with `needs_target: true`, give `target` in the same item:
   It goes to the person queue as a card override draft, and a person answers `accept` or `reject`.
 - Choosing `target: "duplicate, skip"` runs the duplicate check.
   If the corpus lacks any technical name of the element, the check fails and a person settles it.
+  `write_changes` counts that item as `disputed`.
 - If Jev settled the place (`chosen_by` is `jev`) and it is wrong, give `dispute`, another option
   and `reason` in place of a change.
   This creates a disagreement for a person to settle.
