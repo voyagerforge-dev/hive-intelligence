@@ -266,7 +266,7 @@ def test_authority_ranking_supersession_and_cancellation():
     assert match is not None
     assert match.entry.actor == PERSON and match.entry.choice == "table"
     assert match.match_kind == MATCH_EXACT
-    assert len(match.entry.superseded) == 3
+    assert match.entry.source_job_id == "job-4"
 
     # Equal authority: newer timestamp wins.
     equal_entries = [
@@ -704,6 +704,60 @@ def test_transcription_of_a_reused_content_picture_is_not_asked_for_again(tmp_pa
     assert pending_pictures(store, job3)["pictures"] == []
 
 
+@pytest.mark.parametrize("command", ["decide", "diagrams"])
+def test_later_reference_overrides_only_a_lower_ranked_held_picture(tmp_path, command):
+    img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
+    sha = hashlib.sha256(img).hexdigest()
+
+    def publish_content(job_name: str, actor: str) -> Path:
+        decision = Decision.new("d-0001", PICTURE, ["old.docx"], {
+            DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
+        })
+        decision.fingerprints = fp.picture_fingerprints(sha, fp.picture_dhash(img))
+        answer = decision.person_answers if actor == PERSON else decision.claude_answers
+        answer(CONTENT_CHOICE, "it holds the interface list")
+        directory = tmp_path / "pub" / job_name
+        directory.mkdir(parents=True)
+        (directory / "decisions.jsonl").write_text(
+            json.dumps(decision.record()) + "\n", encoding="utf-8")
+        return directory
+
+    def held_then_referenced(name: str, local_actor: str, published: Path) -> tuple[Any, str]:
+        store = JobStore(tmp_path / f"jobs-{name}")
+        Register(store, "acme").keep({
+            "sha256": sha, "job": "20260101T000000Z-00000000", "actor": local_actor,
+            "reason": "an ornament", "outcome": "decoration",
+        })
+        b.write(tmp_path / name / "design.png", img)
+        job = str(scan_folder(tmp_path / name, store)["job"])
+        first = extract_diagrams(store, job, namespace="acme")
+        assert first["pictures"]["outcomes"]["decoration"] == 1
+        if command == "decide":
+            reused = decide(store, job, _never_jev, reference=published)["run"]["reused"]
+        else:
+            reused = extract_diagrams(
+                store, job, namespace="acme", reference=published)["reused_from_reference"]
+        assert reused == (1 if local_actor == JEV else 0)
+        return store, job
+
+    # A published person correction beats the local Jev answer.
+    store, job = held_then_referenced(
+        "corrected", JEV, publish_content("20260715T120000Z-12345678", PERSON))
+    (dec,) = store.load(job).decisions
+    assert (dec.choice, dec.actor) == (CONTENT_CHOICE, PERSON)
+    (entry,) = DiagramState(store.directory / job).ledger()
+    assert entry["state"] != "left out"
+    assert entry["reused"]["source_job_id"] == "20260715T120000Z-12345678"
+    assert len(pending_pictures(store, job)["pictures"]) == 1
+
+    # A lower-ranked published answer leaves the local person answer in place.
+    store, job = held_then_referenced(
+        "kept", PERSON, publish_content("20260716T120000Z-9abcdef0", CLAUDE))
+    assert not store.load(job).decisions
+    (entry,) = DiagramState(store.directory / job).ledger()
+    assert entry["state"] == "left out"
+
+
 def test_local_picture_register_remains_backwards_compatible_without_reference(tmp_path):
     store = JobStore(tmp_path / "jobs")
     img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
@@ -1080,7 +1134,8 @@ def test_diagram_edge_reuse_and_incremental_index_merge(tmp_path):
     hit = merged_idx.lookup(EDGE, edge_decs1[0].fingerprints)
     assert hit is not None
     assert hit.entry.actor == PERSON and hit.entry.choice == WRONG
-    assert len(hit.entry.superseded) == 1
+    assert hit.entry.source_job_id == "override-job"
+    assert hit.entry.source_decision_id == "d-0050"
 
 
 def test_legacy_decisions_jsonl_without_fingerprints_or_ledger_still_reuses(tmp_path):

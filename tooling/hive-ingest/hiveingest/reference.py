@@ -17,7 +17,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +139,6 @@ class ReferenceEntry:
     recorded_at: str = ""
     cancelled: bool = False
     cancellation_reason: str = ""
-    superseded: tuple[dict[str, Any], ...] = field(default_factory=tuple)
 
     def sort_key(self) -> tuple[int, str, str, str]:
         return (
@@ -165,8 +164,6 @@ class ReferenceEntry:
         }
         if self.cancellation_reason:
             payload["cancellation_reason"] = self.cancellation_reason
-        if self.superseded:
-            payload["superseded"] = list(self.superseded)
         return payload
 
 
@@ -634,17 +631,6 @@ def _parse_compiled_entry(raw: Mapping[str, Any], source: Path) -> ReferenceEntr
         if isinstance(conf_raw, int | float) and not isinstance(conf_raw, bool)
         else None
     )
-    superseded_raw = raw.get("superseded") or []
-    superseded: list[dict[str, Any]] = []
-    if isinstance(superseded_raw, list):
-        for item in superseded_raw:
-            if isinstance(item, Mapping):
-                superseded.append({
-                    "source_job_id": str(item.get("source_job_id") or ""),
-                    "source_decision_id": str(item.get("source_decision_id") or ""),
-                    "actor": str(item.get("actor") or ""),
-                    "choice": item.get("choice") if isinstance(item.get("choice"), str) else None,
-                })
     return ReferenceEntry(
         kind=kind,
         fingerprints=fps,
@@ -658,7 +644,6 @@ def _parse_compiled_entry(raw: Mapping[str, Any], source: Path) -> ReferenceEntr
         recorded_at=str(raw.get("recorded_at") or ""),
         cancelled=cancelled,
         cancellation_reason=str(raw.get("cancellation_reason") or ("cancelled" if cancelled else "")),
-        superseded=tuple(superseded),
     )
 
 
@@ -734,7 +719,7 @@ def _discover_sources(path: Path) -> list[Path]:
 
 
 def _resolve_entries(entries: Sequence[ReferenceEntry]) -> list[ReferenceEntry]:
-    """Deduplicate and resolve authority/supersession per `(kind, exact)` fingerprint."""
+    """Keep the authoritative entry per `(kind, exact)` fingerprint."""
     grouped: dict[tuple[str, str], list[ReferenceEntry]] = defaultdict(list)
     for entry in entries:
         grouped[(entry.kind, str(entry.fingerprints["exact"]))].append(entry)
@@ -750,44 +735,7 @@ def _resolve_entries(entries: Sequence[ReferenceEntry]) -> list[ReferenceEntry]:
             for key, value in earlier.fingerprints.items():
                 if key not in merged_fps:
                     merged_fps[key] = value
-        # Track superseded distinct entries deterministically.
-        superseded: list[dict[str, Any]] = list(winner.superseded)
-        seen_sup = {
-            (s["source_job_id"], s["source_decision_id"], s["actor"], s["choice"])
-            for s in superseded
-        }
-        winner_id = (winner.source_job_id, winner.source_decision_id, winner.actor, winner.choice)
-        for earlier in ordered[:-1]:
-            rec_id = (
-                earlier.source_job_id, earlier.source_decision_id, earlier.actor, earlier.choice
-            )
-            if rec_id == winner_id or rec_id in seen_sup:
-                continue
-            seen_sup.add(rec_id)
-            superseded.append({
-                "source_job_id": earlier.source_job_id,
-                "source_decision_id": earlier.source_decision_id,
-                "actor": earlier.actor,
-                "choice": earlier.choice,
-            })
-        superseded.sort(
-            key=lambda s: (s["source_job_id"], s["source_decision_id"], s["actor"], str(s["choice"] or ""))
-        )
-        resolved.append(ReferenceEntry(
-            kind=winner.kind,
-            fingerprints=_clean_fingerprints(merged_fps),
-            choice=winner.choice,
-            actor=winner.actor,
-            authority_rank=winner.authority_rank,
-            model=winner.model,
-            confidence=winner.confidence,
-            source_job_id=winner.source_job_id,
-            source_decision_id=winner.source_decision_id,
-            recorded_at=winner.recorded_at,
-            cancelled=winner.cancelled,
-            cancellation_reason=winner.cancellation_reason,
-            superseded=tuple(superseded),
-        ))
+        resolved.append(replace(winner, fingerprints=_clean_fingerprints(merged_fps)))
     resolved.sort(
         key=lambda e: (e.kind, str(e.fingerprints["exact"]), e.source_job_id, e.source_decision_id)
     )

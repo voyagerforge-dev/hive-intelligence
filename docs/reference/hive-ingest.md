@@ -1602,6 +1602,12 @@ Pass `--reference PATH` to `decide`, `diagrams` or `place`.
 In MCP, pass the absolute `reference` argument to `decide`, `extract_diagrams` or `place_record`.
 Without `--reference`, the engine keeps its default behavior and uses only the local picture cache.
 
+Each command takes `--reference` on its own.
+`diagrams` and `decide` compare the answer from the local picture cache with the reference.
+So `decide --reference` also applies a published correction to a picture that an earlier `diagrams` run took from the cache.
+The reference replaces the local answer when it matches the exact picture bytes with equal or higher authority.
+A local transcription stays when the reference says `content`.
+
 The `--reference` path accepts three inputs:
 
 - a compiled JSON reference index;

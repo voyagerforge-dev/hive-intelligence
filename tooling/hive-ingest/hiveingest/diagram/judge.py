@@ -5,7 +5,7 @@ Jev judges from the text of the files only. It never sees a picture.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from itertools import groupby
 
 from hivegen.systemone import SystemOne, SystemOnePermanent
@@ -19,10 +19,13 @@ from hiveingest.diagram.resolve import (
     PICTURE_OPTIONS,
     SECRET_WHY,
     TEXT_OPTIONS,
+    TRANSCRIPT,
     WAIT_DECIDE,
     Picture,
     Question,
+    _by_code,
 )
+from hiveingest.diagram.state import DiagramState
 from hiveingest.excerpt import STATE_BYTES, bounded
 from hiveingest.jobs import JobStore
 from hiveingest.ladder import (
@@ -43,7 +46,12 @@ from hiveingest.ladder import (
     last_number,
 )
 from hiveingest.names import shown
-from hiveingest.reference import AUTHORITY_RANK, ReferenceIndex
+from hiveingest.reference import (
+    AUTHORITY_RANK,
+    MATCH_EXACT,
+    ReferenceIndex,
+    authority_rank,
+)
 
 _SILENT_PICTURE = ("silent", "The texts do not say enough to tell.")
 _SILENT_CLAIM = ("silent", "The texts say nothing for or against it.")
@@ -104,14 +112,6 @@ class _Run:
             self.store.save_decision(self.job_id, decision)
             return
         decision.fingerprints = fingerprints.picture_fingerprints(picture.sha256, picture.dhash)
-        if self.reference is not None:
-            match = self.reference.lookup(
-                PICTURE, decision.fingerprints, allowed_choices=set(PICTURE_OPTIONS))
-            if match is not None:
-                decision.settle_from_reference(match)
-                self.reused += 1
-                self.store.save_decision(self.job_id, decision)
-                return
         decision.step(CODE, "escalated", why="no code rule settles it")
         self.ask(evidence, [(decision, _PICTURE_INSTRUCTIONS)], _SILENT_PICTURE)
 
@@ -158,6 +158,45 @@ class _Run:
             self.ask(questions[0].evidence, made[start:start + _TOGETHER], _SILENT_CLAIM)
 
 
+def reuse_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
+                   reference: ReferenceIndex) -> int:
+    """Settle from the published reference each picture that this job has not answered. A picture
+    held from the local register keeps that answer unless the reference outranks it. Returns the
+    number settled. The caller holds the lock of the job."""
+    job = store.load(job_id)
+    state = DiagramState(job.ledger_path.parent)
+    held = state.reused()
+    answered = {d.ref for d in job.decisions} | {t["sha256"] for t in state.transcriptions()}
+    number = last_number(job.decisions)
+    settled = 0
+    for picture in pictures:
+        if picture.secret or picture.sha256 in answered:
+            continue
+        fps = fingerprints.picture_fingerprints(picture.sha256, picture.dhash)
+        match = reference.lookup(PICTURE, fps, allowed_choices=set(PICTURE_OPTIONS))
+        if match is None:
+            continue
+        earlier = held.get(picture.sha256)
+        if earlier is None:
+            if _by_code(picture):
+                continue
+        elif (match.match_kind != MATCH_EXACT
+              or authority_rank(str(earlier.get("actor", ""))) > match.entry.authority_rank
+              or (earlier.get("outcome") == TRANSCRIPT
+                  and match.entry.choice == CONTENT_CHOICE)):
+            continue
+        number += 1
+        decision = Decision.new(f"d-{number:04d}", PICTURE, picture.paths, PICTURE_OPTIONS)
+        decision.ref = picture.sha256
+        decision.about = f"is the picture {picture.id} decoration or content"
+        decision.view = str(store.directory / job_id / picture.view) if picture.view else ""
+        decision.fingerprints = fps
+        decision.settle_from_reference(match)
+        store.save_decision(job_id, decision)
+        settled += 1
+    return settled
+
+
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
           floors: Thresholds | None = None,
           *, model: str = MODEL,
@@ -169,7 +208,13 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     resolved = publish(store, job_id)
     if resolved is None:
         return {"jev_asked": 0, "jev_transient_errors": 0, "reused": 0}
+    reused = 0
+    if reference is not None:
+        reused = reuse_pictures(store, job_id, resolved.pictures.values(), reference)
+        resolved = publish(store, job_id)
+        assert resolved is not None
     run = _Run(store, job_id, jev, floors, model, reference=reference)
+    run.reused = reused
     try:
         for picture in resolved.pictures.values():
             if (picture.state == WAIT_DECIDE and picture.decision is None

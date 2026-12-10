@@ -11,15 +11,12 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from hiveingest import extraction, fingerprints, ledger, masking
+from hiveingest import extraction, ledger, masking
 from hiveingest import records as records_store
 from hiveingest.diagram.collect import UNREADABLE, Source, read_file, read_record
+from hiveingest.diagram.judge import reuse_pictures
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
-    CONTENT_CHOICE,
-    PICTURE_OPTIONS,
-    TRANSCRIPT,
-    _by_code,
     _gathered,
     edge_counts,
     picture_counts,
@@ -28,15 +25,9 @@ from hiveingest.diagram.state import LEDGER, RECORDS, DiagramState, Register
 from hiveingest.extraction import Credential, Failed, Identity
 from hiveingest.handlers.diagram import DiagramHandler
 from hiveingest.jobs import Job, JobStore
-from hiveingest.ladder import PICTURE, Decision, last_number
 from hiveingest.names import shown
 from hiveingest.records import Records
-from hiveingest.reference import (
-    MATCH_EXACT,
-    ReferenceIndex,
-    authority_rank,
-    load_reference,
-)
+from hiveingest.reference import ReferenceIndex, load_reference
 from hiveingest.selection import claimant, extractable, taken
 
 # Formats of a document whose record may hold pictures.
@@ -179,66 +170,18 @@ class _Run:
         job = self.store.load(self.job_id)
         decided = {d.ref for d in job.decisions}
         transcribed = {t["sha256"] for t in self.state.transcriptions()}
-        number = last_number(job.decisions)
-
-        if self.reference is None:
-            for source in self.state.sources().values():
-                for picture in source["pictures"]:
-                    sha256 = picture["sha256"]
-                    if sha256 in held or sha256 in decided or sha256 in transcribed:
-                        continue
-                    earlier = register.find(sha256)
-                    if earlier and earlier["job"] != self.job_id:
-                        self.state.add_reused(earlier)
-                        held[sha256] = earlier
-            return
-
-        pictures = _gathered(self.state.sources())
-        for sha256, picture in pictures.items():
-            if sha256 in held or sha256 in decided or sha256 in transcribed:
-                continue
-            earlier = register.find(sha256)
-            if earlier and earlier["job"] == self.job_id:
-                earlier = None
-            if picture.secret:
-                if earlier:
+        for source in self.state.sources().values():
+            for picture in source["pictures"]:
+                sha256 = picture["sha256"]
+                if sha256 in held or sha256 in decided or sha256 in transcribed:
+                    continue
+                earlier = register.find(sha256)
+                if earlier and earlier["job"] != self.job_id:
                     self.state.add_reused(earlier)
                     held[sha256] = earlier
-                continue
-            fps = fingerprints.picture_fingerprints(sha256, picture.dhash)
-            match = self.reference.lookup(PICTURE, fps, allowed_choices=set(PICTURE_OPTIONS))
-            if match is not None:
-                local_rank = authority_rank(str(earlier.get("actor", ""))) if earlier else 0
-                if earlier and (
-                    match.match_kind != MATCH_EXACT
-                    or local_rank > match.entry.authority_rank
-                    or (earlier.get("outcome") == TRANSCRIPT
-                        and match.entry.choice == CONTENT_CHOICE)
-                ):
-                    self.state.add_reused(earlier)
-                    held[sha256] = earlier
-                    continue
-                if _by_code(picture):
-                    continue
-                number += 1
-                decision = Decision.new(
-                    f"d-{number:04d}", PICTURE, picture.paths, PICTURE_OPTIONS)
-                decision.ref = sha256
-                decision.about = f"is the picture {picture.id} decoration or content"
-                decision.view = (
-                    str(self.store.directory / self.job_id / picture.view)
-                    if picture.view
-                    else ""
-                )
-                decision.fingerprints = fps
-                decision.settle_from_reference(match)
-                self.store.save_decision(self.job_id, decision)
-                decided.add(sha256)
-                self.reused_from_reference += 1
-                continue
-            if earlier:
-                self.state.add_reused(earlier)
-                held[sha256] = earlier
+        if self.reference is not None:
+            self.reused_from_reference += reuse_pictures(
+                self.store, self.job_id, _gathered(self.state.sources()).values(), self.reference)
 
 
 def _in_state(elements: Sequence[Mapping[str, object]], state: str) -> dict[str, object]:
