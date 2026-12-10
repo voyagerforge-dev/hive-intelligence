@@ -958,6 +958,14 @@ def test_withheld_card_body_is_never_sent_and_maskable_body_secret_is_masked(
     ("| Setting | Value |\n|---|---|\n| **Password** | Zq9rowPass |", "Zq9rowPass"),
     ("| System | API key |\n|---|---|\n| widget | Zq9apiKeyValue123 |", "Zq9apiKeyValue123"),
     ("Client id | Client secret\n---|---\nabc | Zq9clientSecretValue", "Zq9clientSecretValue"),
+    ("| System | First token |\n|---|---|\n| widget | Zq9firstTokenValue |", "Zq9firstTokenValue"),
+    ("<table><tr><th>User</th><th>Password</th></tr><tr><td>svc</td><td>Zq9htmlPass</td></tr>"
+     "</table>", "Zq9htmlPass"),
+    ('<table>\n  <tr>\n    <td class="k"><b>API key</b></td>\n    <td>Zq9htmlApiKey123</td>\n'
+     "  </tr>\n</table>", "Zq9htmlApiKey123"),
+    ("```\nuser,password\nsvc,Zq9csvPass\n```", "Zq9csvPass"),
+    ('~~~csv\n"system";"client secret"\n"widget";"Zq9csvClientSecret"\n~~~', "Zq9csvClientSecret"),
+    ("```\npassword\tZq9tsvPass\n```", "Zq9tsvPass"),
 ])
 def test_a_card_with_a_credential_in_a_table_is_withheld(store, tmp_path, root, table, secret):
     c.memory(root, c.VENDOR_CARD, f"Vendor queue VENDORS_IN_Q.\n\n## Logins\n\n{table}\n",
@@ -972,6 +980,30 @@ def test_a_card_with_a_credential_in_a_table_is_withheld(store, tmp_path, root, 
     assert "body" not in by_id[c.VENDOR_CARD]
     dumped = json.dumps([jev.asked, pending_changes(store, job)]) + everything_written(store, job)
     assert secret not in dumped
+
+
+@pytest.mark.parametrize("table", [
+    "| First token | warehouse code |\n|---|---|\n| Second token | bin number |",
+    "| Position | First token |\n|---|---|\n| 1 | warehouse |",
+    "<table><tr><th>Next token</th><td>warehouse code</td></tr></table>",
+    "```\nfirst token,warehouse\nsecond token,bin\n```",
+    "```\nconnect(host, password, timeout)\n```",
+])
+def test_a_card_with_an_ordinary_table_keeps_its_excerpt_and_its_path(
+        store, tmp_path, root, table):
+    c.memory(root, c.VENDOR_CARD, f"Vendor queue VENDORS_IN_Q.\n\n## Screen\n\n{table}\n",
+             title="Vendor interfaces")
+    job = job_of(store, tmp_path, c.VENDOR)
+    jev = sure(probability=0.5)
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    by_id = {card["card"]: card for card in sent_state["cards"]}
+    assert "## Screen" in by_id[c.VENDOR_CARD]["body"]
+    (waiting,) = pending_changes(store, job)["changes"]
+    cands = {cand["target"]: cand for cand in waiting["candidates"]}
+    assert cands[c.VENDOR_CARD]["card"]
 
 
 @pytest.mark.parametrize("name", ["VENDORS_IN_Q", r"VENDORS\_IN\_Q"])

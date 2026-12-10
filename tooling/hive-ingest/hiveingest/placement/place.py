@@ -12,10 +12,11 @@ A job places against one corpus and one scope. Each element is placed once in a 
 """
 from __future__ import annotations
 
+import html
 import json
 import math
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -65,14 +66,64 @@ _CELLS, _CELL_CHARS, _TEXT_CHARS, _TITLE_CHARS, _ABOUT_CHARS, _NAMES = 40, 300, 
 _BODY_CHARS = 4_000
 _MIN_PARTIAL_LINE = 80
 _HEADING = re.compile(r"^\s{0,3}#{1,6}\s+\S")
+_FENCE = re.compile(r"\s{0,3}(?:```|~~~)")
+_DELIMITER = re.compile(r"[,;\t]")
+_HTML_TABLE = re.compile(r"(?i)<table\b")
+_HTML_ROW = re.compile(r"(?i)<tr\b")
+_HTML_CELL = re.compile(
+    r"(?is)<t[hd]\b[^>]*>(.*?)(?=</t[hd]\b|<t[hd]\b|</tr\b|</table\b|\Z)")
+_TAG = re.compile(r"<[^>]*>")
+
+
+def _tables(text: str) -> Iterator[list[list[str]]]:
+    """The tables of a card as rows of cells: Markdown pipe tables, HTML tables and the
+    delimiter-separated lines of fenced blocks."""
+    piped: list[list[str]] = []
+    delimited: list[list[str]] = []
+    fenced = False
+    for line in [*text.split("\n"), ""]:
+        fence = bool(_FENCE.match(line))
+        fenced ^= fence
+        row = line.strip().strip("|").split("|") if "|" in line else []
+        if not row and piped:
+            yield piped
+            piped = []
+        if row:
+            piped.append(row)
+        fields = _DELIMITER.split(line.strip()) if fenced and not fence else []
+        # A table has rows of one width. A line on its own is one only as a name and its value.
+        if delimited and len(fields) != len(delimited[0]):
+            if len(delimited) > 1 or len(delimited[0]) == 2:
+                yield delimited
+            delimited = []
+        if len(fields) > 1:
+            delimited.append(fields)
+    for markup in _HTML_TABLE.split(text):
+        rows = [[html.unescape(_TAG.sub("", cell)) for cell in _HTML_CELL.findall(row)]
+                for row in _HTML_ROW.split(markup)]
+        yield [row for row in rows if row]
+
+
+def _labels_credential(rows: list[list[str]]) -> bool:
+    """Whether a cell of a table labels a credential: its value stands in another cell."""
+    rows = [[cell.strip(" \t\r\n*_`\"'") for cell in row] for row in rows]
+    for number, row in enumerate(rows):
+        for column, cell in enumerate(row):
+            if not (holds_credentials([cell]) or mask.names_secrets(cell)):
+                continue
+            if not mask.screen_token(cell):
+                return True
+            beside = row[column + 1:column + 2]
+            below = [r[column] for r in rows[number + 1:] if column < len(r)]
+            if any(mask.find(f"{cell}: {value}") for value in [*beside, *below]):
+                return True
+    return False
 
 
 def withheld(card: Card) -> bool:
-    """Whether a card reads like it holds a credential, so that no model is sent to it. A table
-    cell that labels a credential counts: its value stands in another cell."""
-    lines = card.text.split("\n")
-    cells = [cell.strip(" \t*_`") for line in lines if "|" in line for cell in line.split("|")]
-    return holds_credentials([*lines, *cells]) or any(map(mask.names_secrets, cells))
+    """Whether a card reads like it holds a credential, so that no model is sent to it."""
+    return (holds_credentials(card.text.split("\n"))
+            or any(map(_labels_credential, _tables(card.text))))
 
 
 def _line(text: str, limit: int) -> str:

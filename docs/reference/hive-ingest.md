@@ -1838,6 +1838,8 @@ These safety checks also apply:
   No model sees it.
 - If a card reads like it holds a credential, code omits its body excerpt and withholds its path.
   A table cell that labels a credential counts, because its value stands in another cell.
+  This applies to Markdown tables, HTML tables and delimiter-separated lines in fenced blocks.
+  A label such as `First token` counts only if a value beside or below it looks like a secret.
 - Code filters credential-like lines and masks secrets in every included card title, description and
   body excerpt before Jev sees the question.
 - If Jev or the writer chooses `duplicate, skip` while a technical name is missing, the check fails.
