@@ -11,11 +11,16 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from hiveingest import extraction, ledger, masking
+from hiveingest import extraction, fingerprints, ledger, masking
 from hiveingest import records as records_store
 from hiveingest.diagram.collect import UNREADABLE, Source, read_file, read_record
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
+    CONTENT_CHOICE,
+    PICTURE_OPTIONS,
+    TRANSCRIPT,
+    _by_code,
+    _gathered,
     edge_counts,
     picture_counts,
 )
@@ -23,8 +28,10 @@ from hiveingest.diagram.state import LEDGER, RECORDS, DiagramState, Register
 from hiveingest.extraction import Credential, Failed, Identity
 from hiveingest.handlers.diagram import DiagramHandler
 from hiveingest.jobs import Job, JobStore
+from hiveingest.ladder import PICTURE, Decision, last_number
 from hiveingest.names import shown
 from hiveingest.records import Records
+from hiveingest.reference import ReferenceIndex, authority_rank, load_reference
 from hiveingest.selection import claimant, extractable, taken
 
 # Formats of a document whose record may hold pictures.
@@ -67,14 +74,16 @@ def _chosen(job: Job, paths: Sequence[str] | None) -> set[str] | None:
 
 
 class _Run:
-    def __init__(self, store: JobStore, job: Job, namespace: str):
+    def __init__(self, store: JobStore, job: Job, namespace: str,
+                 reference: ReferenceIndex | None = None):
         self.store, self.namespace = store, namespace
+        self.reference = reference
         self.job_id = str(job.record["job"])
         self.root = Path(str(job.record["root"]))
         self.state = DiagramState(job.ledger_path.parent)
         self.records = Records(job.ledger_path.parent)
         self.known = self.state.sources()
-        self.read = self.already = 0
+        self.read = self.already = self.reused_from_reference = 0
         self.failed: list[dict[str, str]] = []
         self.secrets: list[dict[str, str]] = []
 
@@ -158,20 +167,96 @@ class _Run:
         return True
 
     def reuse(self) -> None:
-        """Take the decisions that earlier jobs made about pictures that are new to this one."""
+        """Take the decisions that earlier jobs made about pictures that are new to this one,
+        from the machine-local register and, when given, the published corpus reference."""
         register = Register(self.store, self.namespace)
         held = self.state.reused()
-        decided = {d.ref for d in self.store.load(self.job_id).decisions}
+        job = self.store.load(self.job_id)
+        decided = {d.ref for d in job.decisions}
         transcribed = {t["sha256"] for t in self.state.transcriptions()}
-        for source in self.state.sources().values():
-            for picture in source["pictures"]:
-                sha256 = picture["sha256"]
-                if sha256 in held or sha256 in decided or sha256 in transcribed:
-                    continue
-                earlier = register.find(sha256)
-                if earlier and earlier["job"] != self.job_id:
+        number = last_number(job.decisions)
+
+        if self.reference is None:
+            for source in self.state.sources().values():
+                for picture in source["pictures"]:
+                    sha256 = picture["sha256"]
+                    if sha256 in held or sha256 in decided or sha256 in transcribed:
+                        continue
+                    earlier = register.find(sha256)
+                    if earlier and earlier["job"] != self.job_id:
+                        self.state.add_reused(earlier)
+                        held[sha256] = earlier
+            return
+
+        pictures = _gathered(self.state.sources())
+        for sha256, picture in pictures.items():
+            if sha256 in held or sha256 in decided or sha256 in transcribed:
+                continue
+            earlier = register.find(sha256)
+            if earlier and earlier["job"] == self.job_id:
+                earlier = None
+            if picture.secret:
+                if earlier:
                     self.state.add_reused(earlier)
                     held[sha256] = earlier
+                continue
+            fps = fingerprints.picture_fingerprints(sha256, picture.dhash)
+            exact_entry = self.reference.exact_winner(PICTURE, fps)
+            if exact_entry is not None and exact_entry.cancelled:
+                # A published cancellation suppresses any lower-or-equal-authority local cache.
+                if earlier and authority_rank(str(earlier.get("actor", ""))) > exact_entry.authority_rank:
+                    self.state.add_reused(earlier)
+                    held[sha256] = earlier
+                continue
+            match = self.reference.lookup(PICTURE, fps, allowed_choices=set(PICTURE_OPTIONS))
+            if match is not None:
+                local_rank = authority_rank(str(earlier.get("actor", ""))) if earlier else 0
+                use_local = bool(
+                    earlier and (
+                        local_rank > match.entry.authority_rank
+                        or (
+                            earlier.get("outcome") == TRANSCRIPT
+                            and match.entry.choice == CONTENT_CHOICE
+                            and local_rank >= match.entry.authority_rank
+                        )
+                    )
+                )
+                if use_local and earlier is not None:
+                    self.state.add_reused(earlier)
+                    held[sha256] = earlier
+                    continue
+                if _by_code(picture):
+                    continue
+                number += 1
+                decision = Decision.new(
+                    f"d-{number:04d}", PICTURE, picture.paths, PICTURE_OPTIONS)
+                decision.ref = sha256
+                decision.about = f"is the picture {picture.id} decoration or content"
+                decision.view = (
+                    str(self.store.directory / self.job_id / picture.view)
+                    if picture.view
+                    else ""
+                )
+                decision.fingerprints = fps
+                assert match.entry.choice is not None
+                decision.settle_from_reference(
+                    choice=match.entry.choice,
+                    original_actor=match.entry.actor,
+                    source_job_id=match.entry.source_job_id,
+                    source_decision_id=match.entry.source_decision_id,
+                    match_kind=match.match_kind,
+                    model=match.entry.model,
+                    confidence=match.entry.confidence,
+                    distance=match.distance,
+                    recorded_at=match.entry.recorded_at,
+                )
+                self.store.save_decision(self.job_id, decision)
+                decided.add(sha256)
+                self.reused_from_reference += 1
+                continue
+            if earlier:
+                self.state.add_reused(earlier)
+                held[sha256] = earlier
 
 
 def _in_state(elements: Sequence[Mapping[str, object]], state: str) -> dict[str, object]:
@@ -181,8 +266,10 @@ def _in_state(elements: Sequence[Mapping[str, object]], state: str) -> dict[str,
 
 
 def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
-                     paths: Sequence[str] | None = None) -> dict[str, object]:
+                     paths: Sequence[str] | None = None, *,
+                     reference: str | Path | ReferenceIndex | None = None) -> dict[str, object]:
     """Read the drawings and pictures of a job that are not read yet, and summarise them."""
+    ref_index = load_reference(reference)
     with extraction.RUNNING:
         job = store.load(job_id)
         records = Records(job.ledger_path.parent)
@@ -193,7 +280,7 @@ def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
             return chosen is None or any(str(e["path"]) in chosen for e in files)
 
         records.hold(namespace)
-        run = _Run(store, job, namespace)
+        run = _Run(store, job, namespace, reference=ref_index)
         run.state.create()
         for identity, files in _groups(job.entries, _drawn, "diagram").items():
             if wanted(files):
@@ -226,6 +313,8 @@ def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
             "drawings": extraction.short(rows, "listed"),
             "edges": edge_counts(resolved.records),
             "pictures": picture_counts(resolved),
+            **({"reused_from_reference": run.reused_from_reference}
+               if ref_index is not None else {}),
             "documents_waiting": {**extraction.short(waiting, "files"),
                                   "next": "extract_documents, then extract_diagrams again"},
             "records": shown(run.state.directory / RECORDS),

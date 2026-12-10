@@ -13,10 +13,11 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from functools import cache
+from pathlib import Path
 
 from hivegen.systemone import SystemOne, SystemOnePermanent
 
-from hiveingest import masking
+from hiveingest import fingerprints, masking
 from hiveingest.credentials import holds_credentials
 from hiveingest.excerpt import STATE_BYTES, bounded
 from hiveingest.jobs import Job, JobStore
@@ -38,6 +39,7 @@ from hiveingest.names import shown
 from hiveingest.placement import elements, identifiers, state
 from hiveingest.placement.candidates import Candidate, Index
 from hiveingest.placement.corpus import Card, Corpus, PlacementError, Scope
+from hiveingest.reference import ReferenceIndex, load_reference
 from hiveingest.summary import LIST_LIMIT, queue_counts
 
 _SETTINGS = "placement.json"
@@ -108,12 +110,16 @@ def _decision(number: int, item: elements.Item, scope: Scope,
     decision.placement = {
         "scope": scope.name, "holding": index.holding(item), "missing": index.missing(item),
         "cards": cards, "element": None if item.credential else _element(item)}
+    if decision.placement["element"] is not None:
+        decision.fingerprints = fingerprints.placement_fingerprints(
+            scope.name, list(decision.options), decision.placement["element"])
     question = {"task": TASK, "element": decision.placement["element"], "cards": _cards(found)}
     return decision, question
 
 
 def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[], SystemOne],
-           floors: Thresholds, model: str) -> None:
+           floors: Thresholds, model: str,
+           reference: ReferenceIndex | None = None) -> None:
     """Take a new placement as far up the ladder as this run can."""
     if credential:
         why = "the element reads like it holds a credential: not sent to a model"
@@ -126,6 +132,23 @@ def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[
         decision.step(CODE, "decided", answer=NEW_CONCEPT, why=why)
         decision.decide(CODE, NEW_CONCEPT, why)
         return
+    if reference is not None and decision.fingerprints:
+        match = reference.lookup(
+            state.PLACEMENT, decision.fingerprints, allowed_choices=set(decision.options))
+        if match is not None and match.entry.choice is not None:
+            decision.settle_from_reference(
+                choice=match.entry.choice,
+                original_actor=match.entry.actor,
+                source_job_id=match.entry.source_job_id,
+                source_decision_id=match.entry.source_decision_id,
+                match_kind=match.match_kind,
+                model=match.entry.model,
+                confidence=match.entry.confidence,
+                distance=match.distance,
+                recorded_at=match.entry.recorded_at,
+            )
+            state.check_duplicate(decision)
+            return
     decision.step(CODE, "escalated", why=f"{len(cards)} candidate card(s)")
     decision.ask_jev(jev(), bounded(question, STATE_BYTES), INSTRUCTIONS, floors, model=model)
     state.check_duplicate(decision)
@@ -178,7 +201,8 @@ def _summary(store: JobStore, job: Job, ids: list[str], before: int,
 def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: list[str],
                  jev: Callable[[], SystemOne],
                  floors: Thresholds | None = None,
-                 *, model: str = MODEL) -> dict[str, object]:
+                 *, model: str = MODEL,
+                 reference: str | Path | ReferenceIndex | None = None) -> dict[str, object]:
     """Place elements of records in a corpus: see the module.
 
     `scope` is a client or a product of the corpus. `ids` are the ids of rows, sections, figures,
@@ -186,6 +210,7 @@ def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: lis
     is asked. `jev` is called only when a question first needs Jev. The corpus is only read.
     """
     placement_floors = resolve_floors(state.PLACEMENT, model, floors)
+    ref_index = load_reference(reference)
     connected = cache(jev)
     held = Corpus(corpus)
     chosen = held.scope(scope)
@@ -203,7 +228,7 @@ def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: lis
         (store.directory / job_id / _SETTINGS).write_text(json.dumps(settings), encoding="utf-8")
         placed = {d.ref for d in state.placements(job.decisions)}
         number = last_number(job.decisions)
-        asked = transient = 0
+        asked = transient = reused = 0
         try:
             for item in found:
                 if item.id in placed:
@@ -212,19 +237,26 @@ def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: lis
                 decision, question = _decision(number, item, chosen, index)
                 try:
                     _climb(decision, question, item.credential, connected,
-                           placement_floors, model)
+                           placement_floors, model, ref_index)
                 except SystemOnePermanent as error:
                     raise LadderStopped(
                         f"Jev refused the question about {item.id}: {error}. This is a permanent "
                         "error, so the run stopped. The placements made before it are saved. "
                         "Correct the Hive Jev key or the request, then place again."
                     ) from None
-                last = next((s for s in reversed(decision.steps) if s["actor"] == JEV), None)
+                last = next(
+                    (s for s in reversed(decision.steps)
+                     if s["actor"] == JEV and s.get("outcome") != "reused"),
+                    None,
+                )
                 asked += last is not None
                 transient += bool(last and last.get("transient"))
+                reused += any(s.get("outcome") == "reused" for s in decision.steps)
                 store.save_decision(job_id, decision)
         finally:
             state.publish(store, job_id)
+        run_info: dict[str, int] = {"jev_asked": asked, "jev_transient_errors": transient}
+        if ref_index is not None:
+            run_info["reused"] = reused
         return _summary(store, store.load(job_id), [i.id for i in found],
-                        sum(1 for i in found if i.id in placed),
-                        {"jev_asked": asked, "jev_transient_errors": transient})
+                        sum(1 for i in found if i.id in placed), run_info)

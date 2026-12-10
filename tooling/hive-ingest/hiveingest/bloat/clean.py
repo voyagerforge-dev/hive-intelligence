@@ -35,7 +35,7 @@ from hiveingest.records import Records
 
 # The keys of an entry that a pass sets, and gives back when it undoes itself.
 _OWN = ("state", "reason", "actor", "text", "rule", "probability", "decision", "same_as",
-        "restored", "check")
+        "restored", "check", "reused")
 # A cut line of a passage is an element of its own, which only a pass makes.
 _LINE = "line"
 _FRONT_END = "\n---\n\n"
@@ -52,6 +52,7 @@ class Removal:
     decision: str | None = None
     # The element that holds the content that this one repeats.
     same_as: str | None = None
+    reused: dict[str, object] | None = None
 
 
 @dataclass
@@ -116,8 +117,14 @@ def jev_probability(decision: Decision) -> float | None:
     """The probability that Jev gave to the choice of a decision that it made."""
     if decision.actor != JEV:
         return None
-    step = next(s for s in reversed(decision.steps) if s["actor"] == JEV)
-    return round(float(step["probabilities"][decision.choice]), 4)
+    step = next((s for s in reversed(decision.steps) if s["actor"] == JEV), None)
+    if step is None:
+        return None
+    probs = step.get("probabilities")
+    if isinstance(probs, dict) and decision.choice in probs:
+        return round(float(probs[decision.choice]), 4)
+    conf = step.get("confidence")
+    return round(float(conf), 4) if isinstance(conf, int | float) else None
 
 
 def _judged(decisions: Sequence[Decision]) -> dict[str, Removal]:
@@ -131,8 +138,10 @@ def _judged(decisions: Sequence[Decision]) -> dict[str, Removal]:
             why = (f"Jev says that it carries no product or design content ({rule})"
                    if decision.actor == JEV
                    else f"{decision.actor} left it out ({rule}): {decision.why}")
-            found[element] = Removal(rule, str(decision.actor), why,
-                                     jev_probability(decision), decision.id)
+            found[element] = Removal(
+                rule, str(decision.actor), why, jev_probability(decision), decision.id,
+                reused=dict(decision.reused) if decision.reused else None,
+            )
     return found
 
 
@@ -322,7 +331,7 @@ def _apply(record: Loaded, logos: Mapping[str, str], judged: Mapping[str, Remova
         entry = record.by_id[element]
         _set(entry, state=LEFT_OUT, rule=removal.rule, reason=removal.reason,
              actor=removal.actor, probability=removal.probability, decision=removal.decision,
-             same_as=removal.same_as,
+             same_as=removal.same_as, reused=removal.reused,
              text=None if entry["kind"] == "figure" else plain.get(element, ""))
     for element, (removal, why) in taken_back.items():
         _set(record.by_id[element],

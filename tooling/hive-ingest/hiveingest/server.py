@@ -8,6 +8,7 @@ caller of `scan_folder` names records the actor `pin`.
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -30,6 +31,7 @@ from hiveingest.placement.changes import write_changes as job_write
 from hiveingest.placement.corpus import PlacementError
 from hiveingest.placement.gaps import find_gaps as corpus_gaps
 from hiveingest.placement.place import place_record as job_place
+from hiveingest.reference import ReferenceError
 from hiveingest.routing import decide as run_ladder
 from hiveingest.scan import ScanError, scan_folder
 from hiveingest.sheets.extract import extract_sheets
@@ -143,17 +145,21 @@ def build_server(store: JobStore, reader: DoclingReader,
         return await anyio.to_thread.run_sync(job_coverage, store, job)
 
     @server.tool()
-    async def decide(job: str) -> dict[str, object]:
-        """Settle the open questions of a job with code, then Jev: which handler takes a file,
-        whether a picture is decoration, whether an edge of a drawing is right, whether the
-        edges and texts of a transcription are right, which passages of the document records
-        are bloat, and the sheet questions that extract_sheets raised.
+    async def decide(job: str, reference: str | None = None) -> dict[str, object]:
+        """Settle the open questions of a job with code, optional published decision reuse, then
+        Jev: which handler takes a file, whether a picture is decoration, whether an edge of a
+        drawing is right, whether the edges and texts of a transcription are right, which passages
+        of the document records are bloat, and the sheet questions that extract_sheets raised.
 
+        reference: optional absolute path of a compiled reference index, a published
+        decisions.jsonl file, or a corpus directory holding ingest-runs/.
         Returns the run summary. Decisions that Jev cannot settle wait for you, but a passage
         that Jev does not settle stays in its record. Unhandled files and failed checks go to the
         person queue. A second call asks nothing twice.
         """
-        return await anyio.to_thread.run_sync(run_ladder, store, job, jev)
+        absolute("reference path", reference, ReferenceError)
+        return await anyio.to_thread.run_sync(
+            partial(run_ladder, store, job, jev, reference=reference))
 
     @server.tool()
     async def pending_decisions(job: str, limit: int = queues.PENDING_LIMIT) -> dict[str, object]:
@@ -266,17 +272,23 @@ def build_server(store: JobStore, reader: DoclingReader,
 
     @server.tool()
     async def place_record(job: str, corpus: str, scope: str,
-                           elements: list[str]) -> dict[str, object]:
-        """Place elements of records in a corpus: code finds the candidate cards, and Jev picks
-        one of them, 'new concept' or 'duplicate, skip'. What Jev does not settle waits for you.
+                           elements: list[str],
+                           reference: str | None = None) -> dict[str, object]:
+        """Place elements of records in a corpus: code finds the candidate cards, optional
+        published decision reuse settles matches, and Jev picks one of them, 'new concept' or
+        'duplicate, skip'. What Jev does not settle waits for you.
 
         corpus: absolute path of the root folder of the corpus. It is only read.
         scope: the client or the product whose cards are the places.
         elements: ids of rows, sections, figures, tables or sheets of the records of the job or
         of the corpus. A table or a sheet places each of its rows.
+        reference: optional absolute path of a compiled reference index, a published
+        decisions.jsonl file, or a corpus directory holding ingest-runs/.
         """
         absolute("corpus folder", corpus, PlacementError)
-        return await anyio.to_thread.run_sync(job_place, store, job, corpus, scope, elements, jev)
+        absolute("reference path", reference, ReferenceError)
+        return await anyio.to_thread.run_sync(
+            partial(job_place, store, job, corpus, scope, elements, jev, reference=reference))
 
     @server.tool()
     async def pending_changes(job: str, limit: int = CHANGES_LIMIT) -> dict[str, object]:
@@ -301,7 +313,8 @@ def build_server(store: JobStore, reader: DoclingReader,
 
     @server.tool(name="extract_diagrams")
     async def diagrams(job: str, namespace: str | None = None,
-                       paths: list[str] | None = None) -> dict[str, object]:
+                       paths: list[str] | None = None,
+                       reference: str | None = None) -> dict[str, object]:
         """Read the drawings and pictures of a job: Visio VSDX, PowerPoint PPTX, EMF, WMF and
         picture files, and the pictures of its document records.
 
@@ -309,8 +322,12 @@ def build_server(store: JobStore, reader: DoclingReader,
         second call reads only what is new.
         namespace: the client or product that owns the records. One job keeps one namespace.
         paths: optional ledger paths. Without it, every file that is not read yet.
+        reference: optional absolute path of a compiled reference index, a published
+        decisions.jsonl file, or a corpus directory holding ingest-runs/.
         """
-        return await anyio.to_thread.run_sync(extract_diagrams, store, job, namespace, paths)
+        absolute("reference path", reference, ReferenceError)
+        return await anyio.to_thread.run_sync(
+            partial(extract_diagrams, store, job, namespace, paths, reference=reference))
 
     @server.tool(name="list_diagram_elements")
     async def diagram_elements(job: str, state: str | None = None, offset: int = 0,

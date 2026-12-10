@@ -24,7 +24,7 @@ from typing import Any, cast
 from hiveapispec import mask
 from hivegen.systemone import SystemOne, SystemOnePermanent
 
-from hiveingest import excerpt, ledger, masking
+from hiveingest import excerpt, fingerprints, ledger, masking
 from hiveingest.bloat import judge
 from hiveingest.credentials import holds_credentials, named_like_keys
 from hiveingest.detect import protected_but_readable
@@ -52,6 +52,7 @@ from hiveingest.ladder import (
     require_calibrated_model,
 )
 from hiveingest.names import shown
+from hiveingest.reference import ReferenceIndex, load_reference
 from hiveingest.registry import AMBIGUOUS, UNHANDLED
 from hiveingest.selection import sheet_extractable
 from hiveingest.sheets import questions
@@ -200,8 +201,9 @@ def _unhandled(number: int, entry: dict[str, Any]) -> Decision:
     return decision
 
 
-def _climb(decision: Decision, reading: Reading, jev: Callable[[], SystemOne],
-           floors: Thresholds | None, model: str) -> None:
+def _climb(decision: Decision, files: Sequence[dict[str, Any]], reading: Reading,
+           jev: Callable[[], SystemOne], floors: Thresholds | None, model: str,
+           reference: ReferenceIndex | None = None) -> None:
     """Take a new decision as far up the ladder as this run can."""
     if reading.changed:
         decision.step(CODE, "escalated", why=reading.changed, check="unchanged since the scan")
@@ -210,23 +212,75 @@ def _climb(decision: Decision, reading: Reading, jev: Callable[[], SystemOne],
         decision.step(CODE, "decided", answer=NONE, why=reading.unhandled)
         decision.decide(CODE, NONE, reading.unhandled)
     elif reading.mapping:
+        decision.fingerprints = fingerprints.handler_fingerprints(
+            list(decision.options),
+            file_sha256=str(files[0]["sha256"]),
+            fmt=str(files[0]["format"]),
+        )
         decision.step(CODE, "decided", answer="mapping", why=reading.mapping)
         decision.decide(CODE, "mapping", reading.mapping)
-    elif reading.no_excerpt:
-        decision.step(CODE, "escalated", why=reading.no_excerpt)
-        decision.to_claude(reading.no_excerpt)
     else:
-        assert reading.state is not None
-        if reading.masked:
-            decision.step(CODE, "masked", masked=list(reading.masked),
-                          why=f"{len(reading.masked)} secret value(s) masked in the excerpt")
-        decision.step(CODE, "escalated", why="no code rule settles it")
-        decision.ask_jev(jev(), reading.state, INSTRUCTIONS, floors, model=model)
+        decision.fingerprints = fingerprints.handler_fingerprints(
+            list(decision.options),
+            file_sha256=str(files[0]["sha256"]),
+            fmt=str(files[0]["format"]),
+            state=reading.state,
+        )
+        if reference is not None and not any(_unopened(f) for f in files):
+            match = reference.lookup(
+                HANDLER, decision.fingerprints, allowed_choices=set(decision.options))
+            if match is not None and match.entry.choice is not None:
+                if reading.masked:
+                    decision.step(CODE, "masked", masked=list(reading.masked),
+                                  why=f"{len(reading.masked)} secret value(s) masked in the excerpt")
+                decision.settle_from_reference(
+                    choice=match.entry.choice,
+                    original_actor=match.entry.actor,
+                    source_job_id=match.entry.source_job_id,
+                    source_decision_id=match.entry.source_decision_id,
+                    match_kind=match.match_kind,
+                    model=match.entry.model,
+                    confidence=match.entry.confidence,
+                    distance=match.distance,
+                    recorded_at=match.entry.recorded_at,
+                )
+                return
+        if reading.no_excerpt:
+            decision.step(CODE, "escalated", why=reading.no_excerpt)
+            decision.to_claude(reading.no_excerpt)
+        else:
+            assert reading.state is not None
+            if reading.masked:
+                decision.step(CODE, "masked", masked=list(reading.masked),
+                              why=f"{len(reading.masked)} secret value(s) masked in the excerpt")
+            decision.step(CODE, "escalated", why="no code rule settles it")
+            decision.ask_jev(jev(), reading.state, INSTRUCTIONS, floors, model=model)
 
 
 def _ask_about_sheet(decision: Decision, jev: Callable[[], SystemOne],
-                     floors: Thresholds | None, model: str) -> None:
+                     floors: Thresholds | None, model: str,
+                     reference: ReferenceIndex | None = None) -> None:
     assert decision.excerpt is not None
+    if not decision.fingerprints:
+        decision.fingerprints = fingerprints.sheet_fingerprints(
+            decision.kind, list(decision.options), decision.excerpt)
+    if (reference is not None
+            and not any(named_like_keys(s) for s in decision.subjects)):
+        match = reference.lookup(
+            decision.kind, decision.fingerprints, allowed_choices=set(decision.options))
+        if match is not None and match.entry.choice is not None:
+            decision.settle_from_reference(
+                choice=match.entry.choice,
+                original_actor=match.entry.actor,
+                source_job_id=match.entry.source_job_id,
+                source_decision_id=match.entry.source_decision_id,
+                match_kind=match.match_kind,
+                model=match.entry.model,
+                confidence=match.entry.confidence,
+                distance=match.distance,
+                recorded_at=match.entry.recorded_at,
+            )
+            return
     decision.ask_jev(jev(), decision.excerpt, questions.INSTRUCTIONS[decision.kind], floors,
                      model=model)
 
@@ -261,17 +315,19 @@ def _open_questions(job: Job) -> tuple[list[dict[str, Any]], list[list[dict[str,
 
 def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
            thresholds: Thresholds | None = None,
-           *, model: str = MODEL) -> dict[str, object]:
-    """Run code and Jev over every open question of a job, and return its summary: which
-    handler takes a file, the open questions of the diagram run, which passages of the grey
-    zone of the records are bloat, and the sheet questions.
+           *, model: str = MODEL,
+           reference: str | Path | ReferenceIndex | None = None) -> dict[str, object]:
+    """Run code, optional published decision reuse, and Jev over every open question of a job,
+    and return its summary: which handler takes a file, the open questions of the diagram run,
+    which passages of the grey zone of the records are bloat, and the sheet questions.
 
     Each decision is saved as it is made, so a run that stops resumes where it was. `jev` is
     called only when a question first needs Jev.
     """
     require_calibrated_model(model)
+    ref_index = load_reference(reference)
     client: SystemOne | None = None
-    asked = transient = 0
+    asked = transient = reused = 0
 
     def connected() -> SystemOne:
         nonlocal client
@@ -279,7 +335,7 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
         return client
 
     def climb(decision: Decision, step: Callable[[], None]) -> None:
-        nonlocal asked, transient
+        nonlocal asked, transient, reused
         try:
             step()
         except SystemOnePermanent as error:
@@ -290,8 +346,9 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                 "run decide again."
             ) from None
         last = decision.steps[-1]
-        asked += last["actor"] == JEV
+        asked += last["actor"] == JEV and last.get("outcome") != "reused"
         transient += bool(last.get("transient"))
+        reused += last.get("outcome") == "reused"
         store.save_decision(job_id, decision)
 
     with store.locked(job_id):
@@ -306,19 +363,26 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             for group in groups:
                 for files, reading in _questions(root, group):
                     decision = _decision(number + 1, files)
-                    climb(decision, partial(_climb, decision, reading, connected,
-                                            thresholds, model))
+                    climb(decision, partial(_climb, decision, files, reading, connected,
+                                            thresholds, model, ref_index))
                     number += 1
-            diagrams = judge_diagrams(store, job_id, connected, thresholds, model=model)
+            diagrams = judge_diagrams(
+                store, job_id, connected, thresholds, model=model, reference=ref_index)
             asked += diagrams["jev_asked"]
             transient += diagrams["jev_transient_errors"]
-            sent, failed = judge.run(store, job_id, connected, thresholds, model=model)
+            reused += diagrams["reused"]
+            sent, failed, bloat_reused = judge.run(
+                store, job_id, connected, thresholds, model=model, reference=ref_index)
             asked += sent
             transient += failed
+            reused += bloat_reused
             for decision in _sheet_questions(job):
                 climb(decision, partial(_ask_about_sheet, decision, connected,
-                                        thresholds, model))
+                                        thresholds, model, ref_index))
         finally:
             store.publish(job_id)
         summary = summarise(store.load(job_id))
-    return {**summary, "run": {"jev_asked": asked, "jev_transient_errors": transient}}
+    run_info: dict[str, int] = {"jev_asked": asked, "jev_transient_errors": transient}
+    if ref_index is not None:
+        run_info["reused"] = reused
+    return {**summary, "run": run_info}

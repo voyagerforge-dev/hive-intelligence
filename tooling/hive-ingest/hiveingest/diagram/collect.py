@@ -113,20 +113,23 @@ class Source:
         raster = images.size(data)
         page: Page | None = None
         view = None
+        dhash: str | None = None
         if raster:
             fmt, width, height = raster
             view = images.openable(data)
+            dhash = images.dhash(data)
         else:
             fmt, width, height = images.metafile_format(data) or "unknown", 0, 0
             page = text_page(data)
             if page is None and rendering and not images.blank(rendering):
                 view = images.openable(rendering)
+                dhash = images.dhash(rendering)
         saved = self.state.save_picture(digest, *view) if view else None
         texts = [e.text for e in page.elements if e.text] if page else []
         for place in places:
             self.found["pictures"].append({
-                "sha256": digest, "format": fmt, "width": width, "height": height, "view": saved,
-                "classes": classes, "furniture": furniture, "preview": preview,
+                "sha256": digest, "dhash": dhash, "format": fmt, "width": width, "height": height,
+                "view": saved, "classes": classes, "furniture": furniture, "preview": preview,
                 "page": asdict(page) if page else None,
                 "credential": holds_credentials(texts), "place": place})
 

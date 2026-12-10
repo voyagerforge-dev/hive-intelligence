@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from hiveingest import images, masking
+from hiveingest import fingerprints, images, masking
 from hiveingest import records as records_store
 from hiveingest.diagram.labels import unfound
 from hiveingest.diagram.publish import current, publish
@@ -291,10 +291,17 @@ class _Taking:
         if decision is None:
             decision = self.decision(PICTURE, picture, PICTURE_OPTIONS, picture.sha256,
                                      f"is the picture {picture.id} decoration or content")
+            decision.fingerprints = fingerprints.picture_fingerprints(picture.sha256, picture.dhash)
             decision.claude_answers(choice, reason)
         elif decision.status == WAITING_CLAUDE:
+            if not decision.fingerprints:
+                decision.fingerprints = fingerprints.picture_fingerprints(
+                    picture.sha256, picture.dhash)
             decision.claude_answers(choice, reason)
         elif decision.status == DECIDED and decision.choice != choice:
+            if not decision.fingerprints:
+                decision.fingerprints = fingerprints.picture_fingerprints(
+                    picture.sha256, picture.dhash)
             decision.claude_disputes(choice, reason)
         else:
             return

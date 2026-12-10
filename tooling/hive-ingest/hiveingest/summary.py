@@ -68,6 +68,18 @@ def rule_counts(decisions: Sequence[ladder.Decision]) -> dict[str, object]:
             "rules": {rule: settled[rule] for rule in ladder.STANDING_RULES}}
 
 
+def reused_counts(decisions: Sequence[ladder.Decision]) -> dict[str, object]:
+    reused = Counter(
+        str(d.reused.get("match_kind"))
+        for d in decisions
+        if d.status == ladder.DECIDED and d.reused
+    )
+    return {
+        "count": sum(reused.values()),
+        "match_kinds": {kind: reused[kind] for kind in ("exact", "perceptual", "near")},
+    }
+
+
 def ladder_counts(job: Job) -> dict[str, object]:
     return {
         "decisions": len(job.decisions),
@@ -75,6 +87,7 @@ def ladder_counts(job: Job) -> dict[str, object]:
         "waiting_for_claude": sum(1 for d in job.decisions if d.status == ladder.WAITING_CLAUDE),
         "person_queue": queue_counts(job.decisions),
         "settled_by_rule": rule_counts(job.decisions),
+        "reused": reused_counts(job.decisions),
     }
 
 

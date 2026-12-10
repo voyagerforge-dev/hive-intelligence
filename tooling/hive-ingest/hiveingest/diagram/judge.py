@@ -10,6 +10,7 @@ from itertools import groupby
 
 from hivegen.systemone import SystemOne, SystemOnePermanent
 
+from hiveingest import fingerprints
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
     CONTENT_CHOICE,
@@ -42,6 +43,7 @@ from hiveingest.ladder import (
     last_number,
 )
 from hiveingest.names import shown
+from hiveingest.reference import AUTHORITY_RANK, ReferenceIndex
 
 _SILENT_PICTURE = ("silent", "The texts do not say enough to tell.")
 _SILENT_CLAIM = ("silent", "The texts say nothing for or against it.")
@@ -55,11 +57,13 @@ _TOGETHER = 20
 
 class _Run:
     def __init__(self, store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-                 floors: Thresholds | None, model: str):
+                 floors: Thresholds | None, model: str,
+                 reference: ReferenceIndex | None = None):
         self.store, self.job_id, self.floors, self.model = store, job_id, floors, model
+        self.reference = reference
         self._jev = jev
         self.number = last_number(store.load(job_id).decisions)
-        self.asked = self.transient = 0
+        self.asked = self.transient = self.reused = 0
 
     def decision(self, kind: str, subjects: list[str], options: dict[str, str], ref: str,
                  about: str, view: str) -> Decision:
@@ -81,7 +85,9 @@ class _Run:
                 "are saved. Correct the Hive Jev key or the request, then run decide again."
             ) from None
         for decision, _ in questions:
-            self.asked += any(s["actor"] == JEV for s in decision.steps)
+            self.asked += any(
+                s["actor"] == JEV and s.get("outcome") != "reused" for s in decision.steps
+            )
             self.transient += any(s["actor"] == JEV and bool(s.get("transient"))
                                   for s in decision.steps)
             self.store.save_decision(self.job_id, decision)
@@ -97,6 +103,25 @@ class _Run:
             decision.settle_by_rule(RULE_WITHHELD_PICTURE, CONTENT_CHOICE, "not verified")
             self.store.save_decision(self.job_id, decision)
             return
+        decision.fingerprints = fingerprints.picture_fingerprints(picture.sha256, picture.dhash)
+        if self.reference is not None:
+            match = self.reference.lookup(
+                PICTURE, decision.fingerprints, allowed_choices=set(PICTURE_OPTIONS))
+            if match is not None and match.entry.choice is not None:
+                decision.settle_from_reference(
+                    choice=match.entry.choice,
+                    original_actor=match.entry.actor,
+                    source_job_id=match.entry.source_job_id,
+                    source_decision_id=match.entry.source_decision_id,
+                    match_kind=match.match_kind,
+                    model=match.entry.model,
+                    confidence=match.entry.confidence,
+                    distance=match.distance,
+                    recorded_at=match.entry.recorded_at,
+                )
+                self.reused += 1
+                self.store.save_decision(self.job_id, decision)
+                return
         decision.step(CODE, "escalated", why="no code rule settles it")
         self.ask(evidence, [(decision, _PICTURE_INSTRUCTIONS)], _SILENT_PICTURE)
 
@@ -119,6 +144,35 @@ class _Run:
                     decision.decide(CLAUDE, HOLDS, question.claim)
                 self.store.save_decision(self.job_id, decision)
                 continue
+            decision.fingerprints = fingerprints.diagram_claim_fingerprints(
+                question.kind, question.instructions, question.evidence)
+            if self.reference is not None:
+                match = self.reference.lookup(
+                    question.kind, decision.fingerprints,
+                    allowed_choices=set(_OPTIONS[question.kind]))
+                if match is not None and match.entry.choice is not None:
+                    # Against a live Claude transcription claim, only agreement (`holds`) or a
+                    # higher-authority decision (`person`) may settle from the reference.
+                    allowed = (
+                        question.claim is None
+                        or match.entry.choice == HOLDS
+                        or match.entry.authority_rank > AUTHORITY_RANK[CLAUDE]
+                    )
+                    if allowed:
+                        decision.settle_from_reference(
+                            choice=match.entry.choice,
+                            original_actor=match.entry.actor,
+                            source_job_id=match.entry.source_job_id,
+                            source_decision_id=match.entry.source_decision_id,
+                            match_kind=match.match_kind,
+                            model=match.entry.model,
+                            confidence=match.entry.confidence,
+                            distance=match.distance,
+                            recorded_at=match.entry.recorded_at,
+                        )
+                        self.reused += 1
+                        self.store.save_decision(self.job_id, decision)
+                        continue
             made.append((decision, question.instructions))
         for start in range(0, len(made), _TOGETHER):
             self.ask(questions[0].evidence, made[start:start + _TOGETHER], _SILENT_CLAIM)
@@ -126,15 +180,16 @@ class _Run:
 
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
           floors: Thresholds | None = None,
-          *, model: str = MODEL) -> dict[str, int]:
+          *, model: str = MODEL,
+          reference: ReferenceIndex | None = None) -> dict[str, int]:
     """Ask every open diagram question of a job. The caller holds the lock of the job.
 
     Each decision is saved as it is made, so a run that stops resumes where it was.
     """
     resolved = publish(store, job_id)
     if resolved is None:
-        return {"jev_asked": 0, "jev_transient_errors": 0}
-    run = _Run(store, job_id, jev, floors, model)
+        return {"jev_asked": 0, "jev_transient_errors": 0, "reused": 0}
+    run = _Run(store, job_id, jev, floors, model, reference=reference)
     try:
         for picture in resolved.pictures.values():
             if (picture.state == WAIT_DECIDE and picture.decision is None
@@ -146,4 +201,4 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             run.claims(list(group))
     finally:
         publish(store, job_id)
-    return {"jev_asked": run.asked, "jev_transient_errors": run.transient}
+    return {"jev_asked": run.asked, "jev_transient_errors": run.transient, "reused": run.reused}
