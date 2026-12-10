@@ -58,7 +58,7 @@ Leave `LEDGER_DSN` out and the server refuses to start, by design:
 
 ```
 LEDGER_DSN is not set, and the active TOOL_PROFILE is 'full', which registers the ledger and
-memory tools that write. TOOL_PROFILE=retrieval registers the seven read-only retrieval tools
+memory tools that write. TOOL_PROFILE=retrieval registers the eight read-only retrieval tools
 and needs no ledger. The ledger is Postgres since 2026-08-19; there is no file fallback,
 because falling back is how an empty ledger gets served as if it were the real one.
 ```
@@ -241,12 +241,12 @@ and Claude Code are two of them, and nothing here is specific to any one vendor.
 above was already serving the same MCP surface over streamable HTTP, mounted beside the REST
 routes, for clients that prefer it.
 
-Either transport exposes the same seventeen tools: retrieval, the work ledger, and personal memory.
+Either transport exposes the same eighteen tools: retrieval, the work ledger, and personal memory.
 That is the default `full` [tool profile](../reference/hive-serve.md#tool-profiles), in which
-several tools write the ledger; `TOOL_PROFILE=retrieval` serves the first seven alone.
+several tools write the ledger; `TOOL_PROFILE=retrieval` serves the first eight alone.
 
 ```
-list_concepts, find_concepts, get_card, resolve, find_db_objects, find_records, get_record,
+list_concepts, find_concepts, get_card, resolve, find_db_objects, find_records, get_record, get_asset,
 start_objective, list_objectives, get_objective, append_entry, set_status, record_quiz_result,
 remember, recall, forget, promote
 ```

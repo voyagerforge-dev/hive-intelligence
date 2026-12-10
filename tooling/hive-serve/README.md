@@ -1,9 +1,9 @@
 # hive-serve
 
-Serves cards and exact source records over REST (shared cards) and MCP (17 tools, including
-`find_records`, `get_record`, `find_db_objects` and a per-person work ledger). Calls no model by
-default; an optional key-gated System One semantic layer (`vf-hive-serve[semantic]`) can reorder
-retrieval candidates.
+Serves cards and exact source records over REST (shared cards) and MCP (18 tools, including
+`find_records`, `get_record`, `get_asset`, `find_db_objects` and a per-person work ledger). Calls
+no model by default; an optional key-gated System One semantic layer (`vf-hive-serve[semantic]`)
+can reorder retrieval candidates.
 
 [![PyPI](https://img.shields.io/pypi/v/vf-hive-serve.svg)](https://pypi.org/project/vf-hive-serve/)
 [![Licence: Apache 2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/LICENSE)
@@ -28,8 +28,8 @@ hiveserve serve --help
 
 `hiveserve serve` needs a corpus (`CONCEPTS_DIR`) and, under its default `full` tool profile, a
 Postgres ledger (`LEDGER_DSN`), and refuses to start without them (`TOOL_PROFILE=retrieval` serves
-the seven read-only retrieval tools with no ledger; set `RECORDS_DIR` for shared records and
-`CLIENTS_DIR` for client cards and records). [Getting started](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/guides/getting-started.md)
+the eight read-only retrieval tools with no ledger; set `RECORDS_DIR` for shared records,
+`ASSETS_DIR` for external visual assets, and `CLIENTS_DIR` for client cards and records). [Getting started](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/guides/getting-started.md)
 walks the whole thing from a clean checkout in about five minutes.
 
 ## From source

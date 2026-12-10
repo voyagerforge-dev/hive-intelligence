@@ -165,7 +165,7 @@ flowchart TB
     subgraph doors["Two doors"]
         direction LR
         rest["REST · app.py<br/>shared cards only"]
-        mcp["MCP · mcp_app.py<br/>17 tools · client context · ledger"]
+        mcp["MCP · mcp_app.py<br/>18 tools · client context · ledger"]
     end
     subgraph core["One core"]
         direction LR
@@ -219,8 +219,8 @@ surfaces. See [the resolver reference](../reference/hive-serve.md#the-resolver) 
 | `GET /card/{card_id}` | one card as JSON `{"id", "markdown"}` |
 | `POST /resolve` | several cards plus their corrections, as one bundle |
 
-**MCP**, for any client that speaks it, exposing seventeen tools in three groups: retrieval (`list_concepts`,
-`find_concepts`, `get_card`, `resolve`, `find_db_objects`, `find_records`, `get_record`), work state (`start_objective`,
+**MCP**, for any client that speaks it, exposing eighteen tools in three groups: retrieval (`list_concepts`,
+`find_concepts`, `get_card`, `resolve`, `find_db_objects`, `find_records`, `get_record`, `get_asset`), work state (`start_objective`,
 `list_objectives`, `get_objective`, `append_entry`, `set_status`, `record_quiz_result`), and
 personal memory (`remember`, `recall`, `forget`, `promote`). Seven of them write the caller's
 ledger rows, and each declares to clients whether it is read-only, an additive write or a

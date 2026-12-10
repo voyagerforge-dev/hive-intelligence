@@ -1,21 +1,27 @@
 """MCP door: read + ledger tools over one resolver+ledger core."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from hivegen.corpus import require_dir
 from hivegen.records import require_shared_records
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
+from mcp.server.fastmcp.resources.base import Resource
+from mcp.server.fastmcp.resources.templates import ResourceTemplate
+from mcp.server.fastmcp.resources.types import FunctionResource
+from mcp.types import ImageContent, TextContent, ToolAnnotations
+from pydantic import Field
 
-from hiveserve import dbobjects, ledger, records, tools
+from hiveserve import assets, dbobjects, ledger, records, tools
 from hiveserve.identity import resolve_owner
 from hiveserve.metrics import track_tool
 from hiveserve.semantic import SemanticLayer
 
 # TOOL_PROFILE values. `full` registers every tool: retrieval, the per-owner work ledger and
 # personal memory. It is the default because it is what every deployment ran before the
-# setting existed. `retrieval` registers the seven corpus retrieval tools and nothing that
+# setting existed. `retrieval` registers the eight corpus retrieval tools and nothing that
 # touches the ledger. The exclusion is made here, on the server: an excluded tool is absent
 # from tools/list, and a call naming it is refused as unknown whatever the client does.
 FULL = "full"
@@ -33,7 +39,7 @@ def tool_profile(settings) -> str:
     if profile not in (FULL, RETRIEVAL):
         raise SystemExit(
             f"TOOL_PROFILE is {settings.tool_profile!r}. Set it to 'full' (every tool, "
-            f"including the ledger and memory tools that write) or 'retrieval' (the seven "
+            f"including the ledger and memory tools that write) or 'retrieval' (the eight "
             f"read-only retrieval tools and no ledger), or leave it unset for 'full'.")
     return profile
 
@@ -80,6 +86,50 @@ def owner_from_ctx(ctx: Context, settings) -> str:
     return resolve_owner(headers, settings)
 
 
+class _AssetResourceTemplate(ResourceTemplate):
+    """Read-only MCP resource template for shared visual assets (`hive://assets/{+asset_id}`).
+
+    FastMCP's default template matches single path segments with one static MIME type. This
+    subclass matches multi-segment shared asset ids and sets each response's verified raster
+    MIME type while enforcing the same held-back, path-containment and size checks as
+    `get_asset` and refusing all client-scoped assets.
+    """
+
+    assets_dir: Path | None = Field(default=None, exclude=True)
+
+    def matches(self, uri: str) -> dict[str, Any] | None:
+        if not uri.startswith(assets.ASSET_URI_PREFIX):
+            return None
+        rest = uri[len(assets.ASSET_URI_PREFIX):]
+        if not rest or "?" in rest or "#" in rest:
+            return None
+        return {"asset_id": unquote(rest)}
+
+    async def create_resource(
+        self,
+        uri: str,
+        params: dict[str, Any],
+        context: Any = None,
+    ) -> Resource:
+        loaded = assets.load_shared_asset(self.assets_dir, str(params["asset_id"]))
+        payload = loaded.data
+
+        def _read() -> bytes:
+            return payload
+
+        return FunctionResource(
+            uri=uri,  # type: ignore[arg-type]
+            name=self.name,
+            title=self.title,
+            description=self.description,
+            mime_type=loaded.mime_type,
+            icons=self.icons,
+            annotations=self.annotations,
+            meta=self.meta,
+            fn=_read,
+        )
+
+
 def build_mcp(settings, conn_factory, semantic=None) -> FastMCP:
     """The MCP server for the configured TOOL_PROFILE.
 
@@ -101,6 +151,11 @@ def build_mcp(settings, conn_factory, semantic=None) -> FastMCP:
         require_shared_records(rdir)
     except ValueError as error:
         raise SystemExit(str(error)) from None
+    # Visual assets are optional: empty is off, and a non-directory path refuses at startup.
+    try:
+        adir = assets.require_assets_dir(settings.assets_dir)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     # The semantic layer is built once so its cache and circuit breaker persist across tool
     # calls, and is None whenever no TypeSafe key is configured (find_concepts then behaves
     # byte-for-byte as it does today - keyless, LLM-free, portable; the whole on/off gate). A
@@ -108,13 +163,13 @@ def build_mcp(settings, conn_factory, semantic=None) -> FastMCP:
     # this door builds its own from settings.
     if semantic is None:
         semantic = SemanticLayer.from_settings(settings)
-    _register_retrieval(mcp, settings, cdir, cldir, rdir, semantic)
+    _register_retrieval(mcp, settings, cdir, cldir, rdir, adir, semantic)
     if profile == FULL:
         _register_ledger(mcp, settings, conn_factory)
     return mcp
 
 
-def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, semantic) -> None:
+def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semantic) -> None:
     """The corpus retrieval tools, registered in every profile. None touches the ledger."""
     # An open-world claim is a claim that a search can egress. The layer must be on (a key is
     # configured) AND its model must have a declared calibration posture: an un-postured model
@@ -152,8 +207,10 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, semantic) -> 
     @mcp.tool(**_read_only("Get Card"))
     @track_tool("get_card")
     def get_card(card_id: str) -> str:
-        """Return the full markdown of one OKF card (concept or client memory) by id."""
-        return tools.get_card_text(cdir, card_id, cldir)
+        """Return the full markdown of one OKF card (concept or client memory) by id. Strictly
+        text-only; when ASSETS_DIR is configured and the card links to available visual assets,
+        appends a plain-text notice listing those asset ids for inspection with `get_asset`."""
+        return tools.get_card_text(cdir, card_id, cldir, assets_dir=adir)
 
     @mcp.tool(**_read_only("Resolve Card Bundle"))
     @track_tool("resolve")
@@ -198,6 +255,44 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, semantic) -> 
         `{++text++}` an insertion that the source file still tracks."""
         return records.get(rdir, cldir, record_id, client=client, offset=offset,
                            max_chars=settings.max_chars)
+
+    @mcp.tool(**_read_only("Get Visual Asset"), structured_output=False)
+    @track_tool("get_asset")
+    def get_asset(asset_id: str, client: str | None = None) -> list[TextContent | ImageContent]:
+        """Return one visual asset (PNG, JPEG, WebP or GIF) by asset id as metadata text plus an
+        image block. Shared assets resolve with or without `client`. Client-scoped assets
+        (`clients/<client>/...`) require that `client`. Requires `ASSETS_DIR` to be configured;
+        held-back, oversized or non-image assets are refused."""
+        loaded = assets.load_asset(adir, asset_id, client=client)
+        return [
+            TextContent(type="text", text=loaded.metadata_json()),
+            ImageContent(type="image", data=loaded.base64_data, mimeType=loaded.mime_type),
+        ]
+
+    # Read-only MCP Resource URI template for shared (non-client) visual assets only.
+    # Client-scoped paths are explicitly refused by `assets.load_shared_asset`.
+    def _shared_asset_placeholder(asset_id: str) -> bytes:
+        return assets.load_shared_asset(adir, asset_id).data
+
+    asset_template = _AssetResourceTemplate(
+        uri_template="hive://assets/{+asset_id}",
+        name="shared_asset",
+        title="Shared Visual Asset",
+        description=(
+            "Read a shared visual asset (PNG, JPEG, WebP or GIF) from ASSETS_DIR. "
+            "Held-back and client-scoped assets are refused."
+        ),
+        mime_type="image/*",
+        fn=_shared_asset_placeholder,
+        parameters={
+            "type": "object",
+            "properties": {"asset_id": {"type": "string"}},
+            "required": ["asset_id"],
+        },
+        context_kwarg=None,
+        assets_dir=adir,
+    )
+    mcp._resource_manager._templates[asset_template.uri_template] = asset_template
 
     dbobjects.warm(cdir)   # parse the manifests now, off the request path, rather than on a user's first search
 

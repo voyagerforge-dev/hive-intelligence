@@ -733,7 +733,7 @@ flowchart TB
     end
     subgraph doors["Two doors"]
         rest["REST door · app.py<br/>FastAPI, OpenAPI"]
-        mcp["MCP door · mcp_app.py<br/>17 tools"]
+        mcp["MCP door · mcp_app.py<br/>18 tools"]
     end
     git --- resolver
     git --- aux
@@ -766,7 +766,7 @@ routes **and** a mounted MCP streamable-HTTP app from one FastAPI process.
 | `GET` | `/card/{card_id}` | one card as JSON `{"id", "markdown"}` |
 | `POST` | `/resolve` | a bundle of cards, neighbours, **and any active corrections** |
 
-**Door 2, MCP.** **17 tools and no prompts**, or the 7 retrieval tools alone under the `retrieval`
+**Door 2, MCP.** **18 tools and no prompts**, or the 8 retrieval tools alone under the `retrieval`
 [tool profile](../reference/hive-serve.md#tool-profiles). Behaviour lives in skills that travel with the
 client, not in the connector: a connector should offer *capabilities*, while *when to investigate
 versus plan versus teach* belongs with the agent.
@@ -776,6 +776,7 @@ versus plan versus teach* belongs with the agent.
 | Retrieval | `list_concepts`, `find_concepts`, `get_card`, `resolve` |
 | Database objects | `find_db_objects` |
 | Records | `find_records`, `get_record` |
+| Visual assets | `get_asset` |
 | Work ledger | `start_objective`, `list_objectives`, `get_objective`, `append_entry`, `set_status`, `record_quiz_result` |
 | Personal memory | `remember`, `recall`, `forget`, `promote` |
 

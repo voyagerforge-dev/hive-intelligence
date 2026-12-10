@@ -48,13 +48,14 @@ flagged where they appear.
 | `CONCEPTS_DIR` | empty | **required**. Corpus concept cards; the server refuses to start unless it names a directory. No default since 0.7.0 - see below |
 | `CLIENTS_DIR` | empty | client-scoped cards and [records](hive-serve.md#records). Leave empty to disable client memory and client records entirely; never a startup refusal |
 | `RECORDS_DIR` | empty | shared [records](hive-serve.md#records), one folder for each product, for `find_records` and `get_record`. Empty means no shared records. A value that is not a directory, or holds no record in a product folder, refuses at startup. The records of a client are under `CLIENTS_DIR` and need no setting |
+| `ASSETS_DIR` | empty | external [visual assets](hive-serve.md#visual-assets) outside the corpus Git repository, for `get_asset`, `hive://assets/{+asset_id}` and `get_card` asset notices. Empty disables visual asset serving cleanly. A value that is not a directory refuses at startup |
 | `EVAL_DIR` | empty | labelled eval sets, used by `run_eval` and `python -m hiveserve.calibrate`. No default: they ship with a corpus |
 | `LEDGER_DSN` | empty | **required** by the default `full` tool profile, and not read under `retrieval`. Postgres for the objective and memory ledger. **The only state not in git** |
 | `OKF_DATA_DIR` | `./.data` | non-ledger scratch, including `run_eval` reports |
 | `HOST` | `127.0.0.1` | loopback by default, deliberately |
 | `PORT` | `8000` | |
 | `TRANSPORT` | `stdio` | `stdio` for direct MCP clients, or HTTP via `serve --http` |
-| `TOOL_PROFILE` | `full` | which MCP tools exist. `full` is all seventeen, including the ledger and memory tools that write. `retrieval` is the seven read-only retrieval tools, with no ledger connection and no `LEDGER_DSN`. Anything else, empty included, refuses at startup. **Not an authentication setting**: see [tool profiles](hive-serve.md#tool-profiles) |
+| `TOOL_PROFILE` | `full` | which MCP tools exist. `full` is all eighteen, including the ledger and memory tools that write. `retrieval` is the eight read-only retrieval tools, with no ledger connection and no `LEDGER_DSN`. Anything else, empty included, refuses at startup. **Not an authentication setting**: see [tool profiles](hive-serve.md#tool-profiles) |
 | `IDENTITY_HEADER` | `x-forwarded-email` | the trusted header. **Trusted, not verified** |
 | `OKF_DEFAULT_OWNER` | `local-operator` | ledger owner when no identity header is present |
 | `MAX_CARDS` | `8` | bundle size cap for `resolve` (REST, MCP and `run_eval`) |
@@ -315,7 +316,7 @@ does not read hive-prep's `DOCLING_BASE`.
 ## Settings that have no default on purpose
 
 `CONNECTOR_BASE`, `FORGE_API`, `FORGE_REPO`, `FORGE_KIND`, `LEDGER_DSN`, `EVAL_DIR`,
-`CARD_CORPUS_ROOT`, `CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `R2_ENDPOINT`,
+`CARD_CORPUS_ROOT`, `CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `R2_ENDPOINT`,
 `R2_BUCKET`, `R2_PREFIX`, hive-zendesk's `DISTILL_MODEL` and the gateway addresses are empty by
 default and validated at startup or at the point of use.
 
