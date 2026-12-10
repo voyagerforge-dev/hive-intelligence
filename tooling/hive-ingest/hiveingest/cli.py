@@ -37,6 +37,12 @@ from hiveingest.placement.corpus import PlacementError
 from hiveingest.placement.gaps import find_gaps
 from hiveingest.placement.place import place_record
 from hiveingest.registry import ClaimConflictError
+from hiveingest.replay import (
+    DEFAULT_MAX_SPEND,
+    DEFAULT_MIN_ITEMS,
+    PRICE_PER_MILLION_INPUT_TOKENS,
+    replay_calibrate,
+)
 from hiveingest.routing import decide
 from hiveingest.rules import apply_standing_rules
 from hiveingest.scan import ScanError, scan_folder
@@ -104,6 +110,9 @@ def _parser() -> argparse.ArgumentParser:
     ladder = commands.add_parser(
         "decide", help="settle the open questions of a job with code, then Jev")
     ladder.add_argument("job")
+    ladder.add_argument("--model", default=None,
+                        help="exact calibrated Jev model id (default: HIVE_INGEST_JEV_MODEL or "
+                             "jev-1.13.0)")
     waiting = commands.add_parser("pending", help="the decisions that wait for Claude")
     waiting.add_argument("job")
     waiting.add_argument("--limit", type=int, default=queues.PENDING_LIMIT)
@@ -151,6 +160,34 @@ def _parser() -> argparse.ArgumentParser:
                                                    "sheets")
     place.add_argument("--corpus", required=True, help="root folder of the corpus")
     place.add_argument("--scope", required=True, help="the client or product to place in")
+    place.add_argument("--model", default=None,
+                       help="exact calibrated Jev model id (default: HIVE_INGEST_JEV_MODEL or "
+                            "jev-1.13.0)")
+    replay = commands.add_parser(
+        "replay-calibrate",
+        help="replay person/Claude decisions from decisions.jsonl against a candidate Jev model")
+    replay.add_argument("decisions", help="path to a published decisions.jsonl file")
+    replay.add_argument("--model", required=True, help="exact Jev model id to measure")
+    replay.add_argument("--out", required=True, help="local JSON file for metrics and proposal")
+    replay.add_argument("--cache", default=None,
+                        help="JSONL cache file for Jev answers (default: <out>.cache.jsonl)")
+    replay.add_argument("--max-spend", type=float, default=DEFAULT_MAX_SPEND,
+                        help=f"maximum new Jev spend in USD (default {DEFAULT_MAX_SPEND})")
+    replay.add_argument("--max-items", type=int, default=None,
+                        help="optional cap on total decisions replayed")
+    replay.add_argument("--max-items-per-kind", type=int, default=None,
+                        help="optional cap on decisions replayed per decision kind")
+    replay.add_argument("--kinds", nargs="+", default=None,
+                        help="optional subset of decision kinds to replay")
+    replay.add_argument("--min-items", type=int, default=DEFAULT_MIN_ITEMS,
+                        help=f"minimum measured items to propose calibration "
+                             f"(default {DEFAULT_MIN_ITEMS})")
+    replay.add_argument("--price-per-million", type=float,
+                        default=PRICE_PER_MILLION_INPUT_TOKENS,
+                        help=f"USD per 1M input tokens "
+                             f"(default {PRICE_PER_MILLION_INPUT_TOKENS})")
+    replay.add_argument("--workers", type=int, default=4,
+                        help="concurrent request workers, 1-16 (default 4)")
     changes = commands.add_parser("changes", help="the placements that wait for a change")
     changes.add_argument("job")
     changes.add_argument("--limit", type=int, default=CHANGES_LIMIT)
@@ -210,7 +247,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "apispec":
         return run_apispec(store, args.job, args.out, args.product, args.id_prefix, args.plugin)
     if args.command == "decide":
-        return decide(store, args.job, connect)
+        return decide(store, args.job, connect, model=args.model)
     if args.command == "pending":
         return queues.pending(store, args.job, args.limit)
     if args.command == "queue":
@@ -226,7 +263,16 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "gaps":
         return find_gaps(args.corpus, args.scope, args.eval_reports)
     if args.command == "place":
-        return place_record(store, args.job, args.corpus, args.scope, args.elements, connect)
+        return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
+                            model=args.model)
+    if args.command == "replay-calibrate":
+        return replay_calibrate(
+            args.decisions, args.model, args.out, connect,
+            cache_path=args.cache, max_spend=args.max_spend,
+            max_items=args.max_items, max_items_per_kind=args.max_items_per_kind,
+            kinds=args.kinds, min_items=args.min_items,
+            price_per_million=args.price_per_million, workers=args.workers,
+        )
     if args.command == "changes":
         return pending_changes(store, args.job, args.limit)
     if args.command == "write":

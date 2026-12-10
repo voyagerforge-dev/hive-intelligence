@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from hivegen.systemone import SystemOne, SystemOnePermanent, json_bytes
@@ -24,13 +24,18 @@ from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     BLOAT,
     CODE,
+    DECIDED,
+    JEV,
     KEEP,
     REMOVE,
+    RULE_BLOAT_SAFE_KEEP,
     Decision,
     LadderStopped,
     Thresholds,
     ask_jev_nouls,
+    configured_model,
     last_number,
+    resolve_floors,
 )
 from hiveingest.ledger import LEFT_OUT, RECORDED, Entry
 from hiveingest.records import Records
@@ -200,10 +205,25 @@ def _open(job: Job) -> list[Decision]:
     return changed
 
 
+def _safe_keep_why(decision: Decision) -> str:
+    jev_step = next((s for s in reversed(decision.steps) if s["actor"] == JEV), None)
+    if jev_step is not None and "answer" in jev_step:
+        answer = str(jev_step["answer"])
+        probability = float(jev_step["probabilities"][answer])
+        if answer == REMOVE:
+            return (f"Jev answered remove ({probability:.2f}); "
+                    "boilerplate is keep-only so passage stays")
+        return (f"Jev was unsure ({answer} {probability:.2f}); "
+                "boilerplate is keep-only so passage stays")
+    return f"{decision.escalation}; boilerplate is keep-only so passage stays"
+
+
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-          floors: Thresholds) -> tuple[int, int]:
+          floors: Thresholds | Mapping[str, Thresholds] | None = None,
+          *, model: str | None = None) -> tuple[int, int]:
     """Ask the ladder every open question of the grey zone. Returns (questions put to Jev,
     transient errors). The caller holds the lock of the job."""
+    chosen_model = configured_model(model)
     asked: list[Decision] = []
     for decision in _open(store.load(job_id)):
         if decision.steps:  # judged before: only its elements grew
@@ -217,12 +237,15 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             decision.step(CODE, "escalated",
                           why=f"it reads like {', '.join(sorted(set(decision.rules.values())))}")
             asked.append(decision)
+    if not asked:
+        return 0, 0
+    bloat_floors = resolve_floors(BLOAT, chosen_model, floors)
     transient = sent = 0
     for batch in _batches(asked):
         try:
             transient += ask_jev_nouls(
                 jev(), CONTEXT, [(d, {"question": QUESTION, **d.question}) for d in batch],
-                CRITERIA, (KEEP, REMOVE), floors)
+                CRITERIA, (KEEP, REMOVE), bloat_floors, alone=(KEEP,), model=chosen_model)
         except SystemOnePermanent as error:
             raise LadderStopped(
                 f"Jev refused the questions about the grey zone: {error}. This is a permanent "
@@ -230,15 +253,18 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                 "the Hive Jev key or the request, then run decide again.") from None
         sent += len(batch)
         for decision in batch:
+            if decision.status != DECIDED:
+                decision.settle_by_rule(RULE_BLOAT_SAFE_KEEP, KEEP, _safe_keep_why(decision))
             store.save_decision(job_id, decision)
     return sent, transient
 
 
 def run(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-        floors: Thresholds) -> tuple[int, int]:
+        floors: Thresholds | Mapping[str, Thresholds] | None = None,
+        *, model: str | None = None) -> tuple[int, int]:
     """The code rules, then the grey zone, then the removals that stand now."""
     clean(store.load(job_id))
     try:
-        return judge(store, job_id, jev, floors)
+        return judge(store, job_id, jev, floors, model=model)
     finally:
         clean(store.load(job_id))

@@ -15,7 +15,7 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -41,13 +41,15 @@ from hiveingest.ladder import (
     NONE,
     OPEN,
     RESCAN,
-    THRESHOLDS,
     UNHANDLED_FILE,
     Decision,
     LadderBug,
     LadderStopped,
     Thresholds,
+    configured_model,
     last_number,
+    require_calibrated_model,
+    resolve_floors,
 )
 from hiveingest.names import shown
 from hiveingest.registry import AMBIGUOUS, UNHANDLED
@@ -212,7 +214,7 @@ def _unhandled(number: int, entry: dict[str, Any]) -> Decision:
 
 
 def _climb(decision: Decision, reading: Reading, jev: Callable[[], SystemOne],
-           floors: Thresholds) -> None:
+           floors: Thresholds | Mapping[str, Thresholds] | None, model: str) -> None:
     """Take a new decision as far up the ladder as this run can."""
     if reading.changed:
         decision.step(CODE, "escalated", why=reading.changed, check="unchanged since the scan")
@@ -228,17 +230,20 @@ def _climb(decision: Decision, reading: Reading, jev: Callable[[], SystemOne],
         decision.to_claude(reading.no_excerpt)
     else:
         assert reading.state is not None
+        handler_floors = resolve_floors(decision.kind, model, floors)
         if reading.masked:
             decision.step(CODE, "masked", masked=list(reading.masked),
                           why=f"{len(reading.masked)} secret value(s) masked in the excerpt")
         decision.step(CODE, "escalated", why="no code rule settles it")
-        decision.ask_jev(jev(), reading.state, INSTRUCTIONS, floors)
+        decision.ask_jev(jev(), reading.state, INSTRUCTIONS, handler_floors, model=model)
 
 
 def _ask_about_sheet(decision: Decision, jev: Callable[[], SystemOne],
-                     floors: Thresholds) -> None:
+                     floors: Thresholds | Mapping[str, Thresholds] | None, model: str) -> None:
     assert decision.excerpt is not None
-    decision.ask_jev(jev(), decision.excerpt, questions.INSTRUCTIONS[decision.kind], floors)
+    sheet_floors = resolve_floors(decision.kind, model, floors)
+    decision.ask_jev(jev(), decision.excerpt, questions.INSTRUCTIONS[decision.kind],
+                     sheet_floors, model=model)
 
 
 def _sheet_questions(job: Job) -> list[Decision]:
@@ -270,7 +275,8 @@ def _open_questions(job: Job) -> tuple[list[dict[str, Any]], list[list[dict[str,
 
 
 def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-           thresholds: Thresholds = THRESHOLDS) -> dict[str, object]:
+           thresholds: Thresholds | Mapping[str, Thresholds] | None = None,
+           *, model: str | None = None) -> dict[str, object]:
     """Run code and Jev over every open question of a job, and return its summary: which
     handler takes a file, the open questions of the diagram run, which passages of the grey
     zone of the records are bloat, and the sheet questions.
@@ -278,6 +284,8 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     Each decision is saved as it is made, so a run that stops resumes where it was. `jev` is
     called only when a question first needs Jev.
     """
+    chosen_model = configured_model(model)
+    require_calibrated_model(chosen_model)
     client: SystemOne | None = None
     asked = transient = 0
 
@@ -314,16 +322,18 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             for group in groups:
                 for files, reading in _questions(root, group):
                     decision = _decision(number + 1, files)
-                    climb(decision, partial(_climb, decision, reading, connected, thresholds))
+                    climb(decision, partial(_climb, decision, reading, connected,
+                                            thresholds, chosen_model))
                     number += 1
-            diagrams = judge_diagrams(store, job_id, connected, thresholds)
+            diagrams = judge_diagrams(store, job_id, connected, thresholds, model=chosen_model)
             asked += diagrams["jev_asked"]
             transient += diagrams["jev_transient_errors"]
-            sent, failed = judge.run(store, job_id, connected, thresholds)
+            sent, failed = judge.run(store, job_id, connected, thresholds, model=chosen_model)
             asked += sent
             transient += failed
             for decision in _sheet_questions(job):
-                climb(decision, partial(_ask_about_sheet, decision, connected, thresholds))
+                climb(decision, partial(_ask_about_sheet, decision, connected,
+                                        thresholds, chosen_model))
         finally:
             store.publish(job_id)
         summary = summarise(store.load(job_id))

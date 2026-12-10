@@ -107,11 +107,23 @@ def stored_decisions(store, job) -> list[dict]:
     return list(latest.values())
 
 
+def legacy_pending_bloat(store, job):
+    """Put a bloat decision back into the pre-gap-3 waiting-claude state (Jev leaned) so
+    the standing disagreement rules and apply-rules can be tested on legacy jobs."""
+    for decision in store.load(job).decisions:
+        if decision.kind == "bloat":
+            decision.steps = [s for s in decision.steps if s["outcome"] != "settled"]
+            decision.status, decision.actor, decision.choice = "waiting-claude", None, None
+            decision.why, decision.rule, decision.escalation = "", "", "Jev was not sure"
+            store.save_decision(job, decision)
+
+
 # -- Rule 1: bloat disagreement (Jev remove, Claude keep) -> keep ---------------------------------
 
 def test_rule_bloat_jev_remove_claude_keep_settles_keep(store, tmp_path):
     job = single(store, tmp_path, SIGN_OFF)
     decide(store, job, Nouls(lambda _: 0.25), thresholds=BLOAT_FLOORS)
+    legacy_pending_bloat(store, job)
     (waiting,) = queues.pending(store, job)["decisions"]
     reply = queues.answer(store, job, [
         {"id": waiting["id"], "choice": "keep", "reason": "it carries a design rule"}])
@@ -132,6 +144,7 @@ def test_rule_bloat_jev_remove_claude_keep_settles_keep(store, tmp_path):
 def test_rule_bloat_jev_keep_claude_remove_settles_keep(store, tmp_path):
     job = single(store, tmp_path, SIGN_OFF)
     decide(store, job, Nouls(lambda _: 0.75), thresholds=BLOAT_FLOORS)
+    legacy_pending_bloat(store, job)
     (waiting,) = queues.pending(store, job)["decisions"]
     reply = queues.answer(store, job, [
         {"id": waiting["id"], "choice": "remove", "reason": "looks like a form"}])
@@ -434,13 +447,13 @@ def test_person_queue_limit_is_unchanged_for_other_kinds(store, root):
         assert sum(1 for item in queue["items"] if item["kind"] == kind) == LIST_LIMIT
 
 
-def test_summary_lists_all_eight_standing_rules_even_when_zero(store, root):
+def test_summary_lists_all_standing_rules_even_when_zero(store, root):
     b.write(root / "a.md", "# a")
     job = scan_folder(root, store)["job"]
     settled = coverage(store, job)["ladder"]["settled_by_rule"]
     assert settled["count"] == 0
     assert list(settled["rules"]) == list(STANDING_RULES)
-    assert len(STANDING_RULES) == 8
+    assert len(STANDING_RULES) == 9
     assert all(count == 0 for count in settled["rules"].values())
 
 
@@ -508,6 +521,7 @@ def bloat_job(store, tmp_path, name, jev):
     folder.mkdir()
     job = single(store, folder, SIGN_OFF)
     decide(store, job, Nouls(lambda _: jev), thresholds=BLOAT_FLOORS)
+    legacy_pending_bloat(store, job)
     return job
 
 

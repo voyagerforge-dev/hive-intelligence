@@ -42,6 +42,31 @@ corpus, and your session writes the proposed change. Neither tool writes into th
 the tools, the ledgers, the credential check, the records, bloat removal, tracked changes, the gap
 map, placement and the routing file.
 
+## Model calibration and replay
+
+Each Jev decision kind (`handler`, `header-row`, `title-row`, `bloat`, `picture`, `edge`, `text`,
+`placement`) uses its own calibrated `act` / `lean` floors and `alone` allowlist tied to an exact
+model version (default `jev-1.13.0`, overridable via `--model` or `HIVE_INGEST_JEV_MODEL`).
+Boilerplate (`bloat`) is keep-only under every model — Jev may settle `keep` alone, never `remove`,
+and unsure or `remove` answers settle `keep` under the `bloat-safe-keep` rule — and transcribed
+text checks (`text`) never settle `wrong` alone. Models without a calibration entry and floating
+aliases such as `jev-latest` are refused.
+
+Before adding a new Jev version to the calibration table, replay saved person and Claude decisions
+from a published run's `decisions.jsonl`:
+
+```bash
+hiveingest replay-calibrate path/to/decisions.jsonl \
+  --model jev-1.14.0 \
+  --out /tmp/replay-1.14.json \
+  --max-spend 15 \
+  --max-items-per-kind 3000
+```
+
+The command skips credential-bearing records, caches answers in `<out>.cache.jsonl` (or `--cache`)
+without storing passage text, prints only counts and proposed floors to stdout, and writes per-kind
+agreement, floor precision, and a proposed calibration entry to `--out`.
+
 ## Install
 
 `vf-hive-ingest` reaches PyPI with its first release.

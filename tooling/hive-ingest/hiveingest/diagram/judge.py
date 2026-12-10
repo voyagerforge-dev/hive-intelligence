@@ -5,7 +5,7 @@ Jev judges from the text of the files only. It never sees a picture.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from itertools import groupby
 
 from hivegen.systemone import SystemOne, SystemOnePermanent
@@ -13,7 +13,6 @@ from hivegen.systemone import SystemOne, SystemOnePermanent
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
     CONTENT_CHOICE,
-    DECORATION_CHOICE,
     EDGE_OPTIONS,
     HOLDS,
     PICTURE_OPTIONS,
@@ -39,7 +38,9 @@ from hiveingest.ladder import (
     LadderStopped,
     Thresholds,
     ask_jev_together,
+    configured_model,
     last_number,
+    resolve_floors,
 )
 from hiveingest.names import shown
 
@@ -55,8 +56,8 @@ _TOGETHER = 20
 
 class _Run:
     def __init__(self, store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-                 floors: Thresholds):
-        self.store, self.job_id, self.floors = store, job_id, floors
+                 floors: Thresholds | Mapping[str, Thresholds] | None, model: str):
+        self.store, self.job_id, self.floors, self.model = store, job_id, floors, model
         self._jev = jev
         self.number = last_number(store.load(job_id).decisions)
         self.asked = self.transient = 0
@@ -70,10 +71,12 @@ class _Run:
         return made
 
     def ask(self, state: dict, questions: list[tuple[Decision, str]],
-            abstain: tuple[str, str], alone: tuple[str, ...]) -> None:
+            abstain: tuple[str, str]) -> None:
+        for decision, _ in questions:
+            resolve_floors(decision.kind, self.model, self.floors)
         try:
             ask_jev_together(self._jev(), bounded(state, STATE_BYTES), questions, self.floors,
-                             abstain, alone)
+                             abstain, model=self.model)
         except SystemOnePermanent as error:
             raise LadderStopped(
                 f"Jev refused a question about {shown(questions[0][0].subjects[0])}: {error}. "
@@ -98,8 +101,7 @@ class _Run:
             self.store.save_decision(self.job_id, decision)
             return
         decision.step(CODE, "escalated", why="no code rule settles it")
-        self.ask(evidence, [(decision, _PICTURE_INSTRUCTIONS)], _SILENT_PICTURE,
-                 (DECORATION_CHOICE, CONTENT_CHOICE))
+        self.ask(evidence, [(decision, _PICTURE_INSTRUCTIONS)], _SILENT_PICTURE)
 
     def claims(self, questions: list[Question]) -> None:
         """The edges of one page, or the edges and texts of one transcription."""
@@ -122,12 +124,12 @@ class _Run:
                 continue
             made.append((decision, question.instructions))
         for start in range(0, len(made), _TOGETHER):
-            self.ask(questions[0].evidence, made[start:start + _TOGETHER], _SILENT_CLAIM,
-                     (HOLDS,))
+            self.ask(questions[0].evidence, made[start:start + _TOGETHER], _SILENT_CLAIM)
 
 
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-          floors: Thresholds) -> dict[str, int]:
+          floors: Thresholds | Mapping[str, Thresholds] | None = None,
+          *, model: str | None = None) -> dict[str, int]:
     """Ask every open diagram question of a job. The caller holds the lock of the job.
 
     Each decision is saved as it is made, so a run that stops resumes where it was.
@@ -135,7 +137,7 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     resolved = publish(store, job_id)
     if resolved is None:
         return {"jev_asked": 0, "jev_transient_errors": 0}
-    run = _Run(store, job_id, jev, floors)
+    run = _Run(store, job_id, jev, floors, configured_model(model))
     try:
         for picture in resolved.pictures.values():
             if (picture.state == WAIT_DECIDE and picture.decision is None
