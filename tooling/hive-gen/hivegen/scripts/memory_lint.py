@@ -1,5 +1,5 @@
 """Lint OKF client-memory cards. Structural errors (exit 1): bad client/product, dangling
-link target, bad supersedes, status inconsistency. Also emits conflict CANDIDATES (same
+link target, invalid typed link, bad supersedes, status inconsistency. Also emits conflict CANDIDATES (same
 client + shared link target/tag) for the LLM conflict scorer to judge, candidates do NOT fail.
 Usage: hivegen-memory-lint <clients_dir> <concepts_dir>"""
 import argparse
@@ -11,7 +11,7 @@ from datetime import date
 import yaml
 
 from hivegen.corpus import require_dir
-from hivegen.links import extract_link_targets
+from hivegen.links import extract_link_targets, validate_link_entries
 from hivegen.profile import load_profile
 
 # Valid `product:` facet values, from the corpus profile. An empty set means the profile
@@ -104,6 +104,7 @@ def lint(clients_dir, concepts_dir):
                 errors.append(f"{cid}: {field} must be empty or a valid YYYY-MM-DD date")
         if ALLOWED_PRODUCTS and fm.get("product") not in ALLOWED_PRODUCTS:
             errors.append(f"{cid}: bad or missing product '{fm.get('product')}'")
+        errors.extend(validate_link_entries(fm.get("links"), label=cid)[1])
         for rid in _link_targets(fm):
             if rid not in concept_ids:
                 errors.append(f"{cid}: dangling link target '{rid}'")

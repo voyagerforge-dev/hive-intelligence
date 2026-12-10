@@ -278,9 +278,39 @@ def test_build_links_changes_only_the_links_block(tmp_path, before, after, newli
     _write_card(concepts, _SCHEMA_ID, {"type": "dbobject", "kind": "schema", "product": "acme"})
     card = concepts / "acme" / "orders.md"
     card.write_bytes(before.replace("\n", newline).encode())
+    card.chmod(0o640)
 
     assert build_links(tmp_path, apply=True)["links_proposed"] == 1
     assert card.read_bytes() == after.replace("\n", newline).encode()
+    assert card.stat().st_mode & 0o777 == 0o640
+
+
+def test_build_links_apply_leaves_every_card_whole_when_a_write_fails(tmp_path, monkeypatch):
+    concepts = tmp_path / "concepts"
+    _write_card(concepts, _SCHEMA_ID, {"type": "dbobject", "kind": "schema", "product": "acme"})
+    for name in ("a-first", "b-second"):
+        _write_card(
+            concepts, f"acme/{name}", {"type": "concept", "product": "acme", "related": [_SCHEMA_ID]}
+        )
+
+    def snapshot() -> dict[Path, bytes]:
+        return {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    originals = snapshot()
+    write_bytes = Path.write_bytes
+    written: list[Path] = []
+
+    def disk_fills_on_second_write(path: Path, data: bytes) -> int:
+        written.append(path)
+        if len(written) == 2:
+            write_bytes(path, data[:10])
+            raise OSError("No space left on device")
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", disk_fills_on_second_write)
+    with pytest.raises(OSError, match="No space left"):
+        build_links(tmp_path, apply=True)
+    assert snapshot() == originals
 
 
 @pytest.mark.parametrize("apply", [False, True])

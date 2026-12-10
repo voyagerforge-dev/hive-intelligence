@@ -47,3 +47,12 @@ def test_lint_conflict_warning_excludes_superseded(tmp_path):
     # only ONE live active correction (new) on widgets/c -> no conflict warning, no errors
     assert errors == []
     assert not any("widgets/c" in w for w in warnings)
+
+
+def test_lint_rejects_typed_links_outside_the_closed_vocabulary(tmp_path):
+    _w(tmp_path / "widgets" / "c.md", type="concept", title="C")
+    _w(tmp_path / "widgets" / "corrections" / "a.md", type="correction", corrects="widgets/c",
+       status="approved", title="A", links=[{"to": "widgets/c", "kind": "triggers"}])
+    errors, _ = mod.lint(tmp_path)
+    assert len(errors) == 1
+    assert errors[0].startswith("widgets/corrections/a: links[0] has invalid kind 'triggers'")

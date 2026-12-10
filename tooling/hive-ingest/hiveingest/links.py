@@ -14,6 +14,7 @@ typed link against a verbatim quote from the source text.
 from __future__ import annotations
 
 import re
+import shutil
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
@@ -270,6 +271,22 @@ def _with_links(card: _CardDoc, merged: list[Any], added: list[dict[str, str]]) 
     return card.raw[: match.start(1)] + updated + card.raw[match.end(1) :]
 
 
+def _replace_cards(writes: list[tuple[Path, str]]) -> None:
+    """Stage every card beside its file, then swap each in, so none is ever partly written."""
+    staged: dict[Path, Path] = {}
+    try:
+        for path, text in writes:
+            target = path.resolve()
+            staging = staged[target] = target.with_name(f".{target.name}.writing")
+            staging.write_bytes(text.encode("utf-8"))
+            shutil.copymode(target, staging)
+        for target, staging in staged.items():
+            staging.replace(target)
+    finally:
+        for staging in staged.values():
+            staging.unlink(missing_ok=True)
+
+
 def build_links(
     corpus: str | Path,
     *,
@@ -439,8 +456,7 @@ def build_links(
             writes.append((card.path, _with_links(card, merged, added)))
 
     if apply:
-        for path, text in writes:
-            path.write_bytes(text.encode("utf-8"))
+        _replace_cards(writes)
 
     scanned_count = sum(
         1

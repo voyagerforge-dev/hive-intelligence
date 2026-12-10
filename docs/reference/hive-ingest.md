@@ -1936,6 +1936,7 @@ The builder skips cross-regime reverse links and split `~part-NNN` schema fragme
 It preserves existing manual `links` entries and legacy `related` lists, and deduplicates by `(to, kind)`.
 With `--apply`, it changes only the `links` block of a card, and the rest of the file stays as it was.
 If it cannot do that for a card, for example when `links` is not a list, it refuses and writes no card.
+It replaces each card file in one step, so a failed write leaves no partly written card.
 An existing `links` entry of a kind that the builder writes does not count as evidence for reverse links or schema groups.
 Running the command with `--apply` twice therefore makes no second change.
 
