@@ -10,7 +10,7 @@ from hiveserve.app import build_rest_router
 from hiveserve.candidates import build_union
 from hiveserve.config import Settings
 from hiveserve.index import render_crosslinks
-from hiveserve.resolver import _budget_chars, _target_tier_rank, load_index, resolve
+from hiveserve.resolver import _target_tier_rank, load_index, resolve
 
 
 def _write_card(base, card_id: str, fm: dict, body: str = "Card body.\n"):
@@ -201,18 +201,32 @@ def test_max_chars_excludes_link_source_provenance_quotes(tmp_path):
         "Compact neighbour body.\n",
     )
 
-    raw_hub_len = len(hub_path.read_text())
-    budget_hub_len = _budget_chars(hub_path.read_text())
-    nbr_len = len(nbr_path.read_text())
-    assert raw_hub_len > 6000
-    assert budget_hub_len < 400
-
-    # Budget is far below raw_hub_len, yet comfortably fits budget_hub_len + nbr_len.
-    budget = budget_hub_len + nbr_len + 50
-    assert budget < raw_hub_len
+    budget = len(hub_path.read_text()) - len(long_quote) + len(nbr_path.read_text())
     out = resolve(tmp_path, ["widgets/hub"], depth=1, max_cards=4, max_chars=budget)
     assert out["card_ids"] == ["widgets/hub", "widgets/neighbour"]
     assert out["dropped"] == []
+
+
+def test_max_chars_discounts_exactly_the_source_quotes_of_hand_written_frontmatter(tmp_path):
+    quote = "Stored there."
+    hub = (
+        "---\n"
+        "# a comment that counts\n"
+        "title: Hub\n"
+        "tags: [a, b, c, d, e, f, g, h]\n"
+        f'links: [{{to: widgets/neighbour, kind: stored_in, source: "{quote}"}}]\n'
+        "---\n\n"
+        "Hub body.\n"
+    )
+    (tmp_path / "widgets").mkdir()
+    (tmp_path / "widgets" / "hub.md").write_text(hub)
+    nbr = _write_card(tmp_path, "widgets/neighbour", {"title": "Neighbour"}).read_text()
+    limit = len(hub) - len(quote) + len(nbr)
+
+    fits = resolve(tmp_path, ["widgets/hub"], depth=1, max_chars=limit)
+    assert fits["card_ids"] == ["widgets/hub", "widgets/neighbour"]
+    short = resolve(tmp_path, ["widgets/hub"], depth=1, max_chars=limit - 1)
+    assert short["dropped"] == ["widgets/neighbour"]
 
 
 def test_typed_links_still_enforce_cross_regime_and_cross_client_guards(tmp_path):

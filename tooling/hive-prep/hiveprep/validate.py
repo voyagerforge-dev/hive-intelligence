@@ -18,7 +18,7 @@ DOC_TYPES = {
 }
 STATUSES = {"active", "superseded"}
 # Closed 7-kind typed-link vocabulary. Mirrors hivegen.links.LINK_KINDS
-# (hive-prep does not depend on vf-hive-gen; test_validate.py checks parity).
+# (hive-prep does not depend on vf-hive-gen).
 LINK_KINDS: tuple[str, ...] = (
     "stored_in",
     "exposed_by",

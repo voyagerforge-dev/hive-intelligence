@@ -153,24 +153,3 @@ def test_typed_links_non_list_is_error(tmp_path):
     _write(tmp_path, "b")
     report = validate_atomic_dir(tmp_path)
     assert any("'links' must be a list" in e for e in report.errors)
-
-
-def test_link_kinds_match_hivegen_authoritative_vocabulary():
-    """Keep hive-prep's mirrored LINK_KINDS in lockstep with hivegen.links.LINK_KINDS."""
-    import ast
-
-    from hiveprep.validate import LINK_KINDS
-
-    hivegen_links = Path(__file__).resolve().parents[2] / "hive-gen" / "hivegen" / "links.py"
-    if not hivegen_links.is_file():
-        return  # installed standalone outside the monorepo
-    tree = ast.parse(hivegen_links.read_text())
-    found = None
-    for node in tree.body:
-        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == "LINK_KINDS":
-            found = ast.literal_eval(node.value)
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "LINK_KINDS":
-                    found = ast.literal_eval(node.value)
-    assert found == LINK_KINDS

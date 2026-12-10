@@ -198,6 +198,121 @@ def test_build_links_deterministic_cross_tier_reverse_and_idempotent(tmp_path):
     assert again["links_added"] == 0
 
 
+def test_build_links_never_treats_its_own_links_as_evidence(tmp_path):
+    concepts = tmp_path / "concepts"
+    _write_card(
+        concepts,
+        "acme/order-troubleshooting",
+        {"type": "concept", "doc_type": "troubleshooting", "product": "acme",
+         "related": ["acme/order-configuration"]},
+    )
+    _write_card(
+        concepts,
+        "acme/order-configuration",
+        {"type": "concept", "concept_kind": "configuration", "product": "acme"},
+    )
+    _write_card(
+        concepts,
+        "acme/order-entry",
+        {"type": "concept", "product": "acme"},
+        "Rows live in OrderHeader for each Customer.\n",
+    )
+    for name in ("OrderHeader", "Customer"):
+        _write_card(
+            concepts,
+            f"acme/db/schemas/orders/{name}",
+            {"type": "dbobject", "kind": "schema", "product": "acme"},
+        )
+
+    first = build_links(tmp_path)
+    assert first["by_kind"] == {"diagnosed_by": 1, "stored_in": 1}
+    again = build_links(tmp_path)
+    assert again["changes"] == []
+
+
+def test_build_links_reads_reverse_role_from_the_leaf_slug_only(tmp_path):
+    concepts = tmp_path / "concepts"
+    for source in ("acme/setup/overview", "acme/diagnostics/glossary"):
+        _write_card(
+            concepts,
+            source,
+            {"type": "concept", "product": "acme", "related": ["acme/order-lifecycle"]},
+        )
+    _write_card(concepts, "acme/order-lifecycle", {"type": "concept", "product": "acme"})
+
+    assert build_links(tmp_path)["changes"] == []
+
+
+_SCHEMA_ID = "acme/db/schemas/orders/Order"
+_ADDED = f"- to: {_SCHEMA_ID}\n  kind: stored_in\n"
+_HEAD = (
+    "---\n"
+    "# owner: orders team\n"
+    "type: concept\n"
+    "product: acme\n"
+    "tags: [alpha, beta]\n"
+    "description: 'A long description that a re-serialised frontmatter block would fold onto "
+    "several lines because it is wider than one hundred columns.'\n"
+    f"related: [{_SCHEMA_ID}]\n"
+)
+_TAIL = "---\n\nBody stays.\n"
+_MANUAL = (
+    "links:\n"
+    "  # verified by hand\n"
+    '  - to: acme/manual\n'
+    "    kind: needs\n"
+    '    source: "Kept quote."\n'
+    "  - acme/bare-entry\n"
+)
+_INDENTED = f"  - to: {_SCHEMA_ID}\n    kind: stored_in\n"
+_AFTER = "\n# about the title\ntitle: Orders\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (_HEAD + _TAIL, _HEAD + "links:\n" + _ADDED + _TAIL),
+        (_HEAD + _MANUAL + _AFTER + _TAIL, _HEAD + _MANUAL + _INDENTED + _AFTER + _TAIL),
+        (_HEAD + "links: []\n" + _AFTER + _TAIL, _HEAD + "links:\n" + _ADDED + _AFTER + _TAIL),
+        (_HEAD + "links:\n" + _AFTER + _TAIL, _HEAD + "links:\n" + _ADDED + _AFTER + _TAIL),
+    ],
+    ids=["no-links", "block-list", "empty-flow-list", "null"],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_build_links_changes_only_the_links_block(tmp_path, before, after, newline):
+    concepts = tmp_path / "concepts"
+    _write_card(concepts, _SCHEMA_ID, {"type": "dbobject", "kind": "schema", "product": "acme"})
+    card = concepts / "acme" / "orders.md"
+    card.write_bytes(before.replace("\n", newline).encode())
+
+    assert build_links(tmp_path)["links_added"] == 1
+    assert card.read_bytes() == after.replace("\n", newline).encode()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    "front",
+    [
+        "type: concept\nproduct: acme\nrelated: [acme/db/schemas/orders/Order]\nlinks: acme/manual\n",
+        "{type: concept, product: acme, related: [acme/db/schemas/orders/Order]}\n",
+    ],
+    ids=["links-not-a-list", "flow-mapping-frontmatter"],
+)
+def test_build_links_refuses_unwritable_card_before_writing_any(tmp_path, front, dry_run):
+    concepts = tmp_path / "concepts"
+    _write_card(concepts, _SCHEMA_ID, {"type": "dbobject", "kind": "schema", "product": "acme"})
+    good = _write_card(
+        concepts, "acme/a-good", {"type": "concept", "product": "acme", "related": [_SCHEMA_ID]}
+    )
+    bad = concepts / "acme" / "z-bad.md"
+    bad.write_text(f"---\n{front}---\n", encoding="utf-8")
+    originals = (good.read_bytes(), bad.read_bytes())
+
+    with pytest.raises(LinkBuildError, match="z-bad"):
+        build_links(tmp_path, dry_run=dry_run)
+    assert (good.read_bytes(), bad.read_bytes()) == originals
+
+
 def test_build_links_refuses_empty_or_missing_corpus(tmp_path):
     with pytest.raises(LinkBuildError, match="empty"):
         build_links("")

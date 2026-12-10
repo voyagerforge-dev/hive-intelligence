@@ -15,6 +15,7 @@ semantic check through the existing ``hivegen.systemone`` / ``hiveingest.ladder`
 from __future__ import annotations
 
 import re
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,6 +42,7 @@ _SLUG_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 _TROUBLESHOOTING_TOKENS = frozenset({"troubleshooting", "troubleshoot", "diagnostics", "diagnostic"})
 _CONFIGURATION_TOKENS = frozenset({"configuration", "config", "settings", "setup"})
+_BUILT_KINDS = ("stored_in", "exposed_by", "configured_by", "diagnosed_by")
 
 
 class LinkBuildError(ValueError):
@@ -53,6 +55,7 @@ class _CardDoc:
     path: Path
     front: dict[str, Any]
     body: str
+    raw: str
 
     @property
     def product(self) -> str | None:
@@ -129,7 +132,7 @@ def _scan_cards(concepts_dir: Path) -> dict[str, _CardDoc]:
         if not path.resolve().is_relative_to(concepts_dir):
             continue
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = path.read_bytes().decode("utf-8")
         except (OSError, UnicodeDecodeError) as exc:
             raise LinkBuildError(f"cannot read card {path}: {exc}") from exc
         match = _FRONT_MATTER.match(raw)
@@ -142,7 +145,7 @@ def _scan_cards(concepts_dir: Path) -> dict[str, _CardDoc]:
         if not isinstance(fm, dict):
             continue
         cid = path.relative_to(concepts_dir).with_suffix("").as_posix()
-        cards[cid] = _CardDoc(cid, path, fm, raw[match.end() :])
+        cards[cid] = _CardDoc(cid, path, fm, raw[match.end() :], raw)
     if not cards:
         raise LinkBuildError(f"no cards found under {concepts_dir}")
     return cards
@@ -170,14 +173,23 @@ def _schema_group(card_id: str) -> str:
     return parts[0] if len(parts) >= 2 else ""
 
 
-def _referenced_ids(card: _CardDoc) -> list[str]:
+def _without_built_links(front: dict[str, Any]) -> dict[str, Any]:
+    """Frontmatter minus ``links:`` of the kinds this builder writes, so output is never input."""
+    links = front.get("links")
+    if not isinstance(links, list):
+        return front
+    kept = [e for e in links if not (isinstance(e, dict) and e.get("kind") in _BUILT_KINDS)]
+    return {**front, "links": kept}
+
+
+def _referenced_ids(front: dict[str, Any], body: str) -> list[str]:
     refs: list[str] = []
     seen: set[str] = set()
-    for target in extract_link_targets(card.front):
+    for target in extract_link_targets(front):
         if target not in seen:
             seen.add(target)
             refs.append(target)
-    for match in _CARD_LINK_RE.findall(card.body):
+    for match in _CARD_LINK_RE.findall(body):
         target = match.strip().strip("/")
         if target and target not in seen:
             seen.add(target)
@@ -224,13 +236,52 @@ def _reverse_link_kinds(card: _CardDoc) -> list[str]:
         return ["configured_by"]
 
     tags = {t.strip().lower() for t in (card.front.get("tags") or []) if isinstance(t, str)}
-    slug_tokens = set(_SLUG_TOKEN_RE.findall(card.id.lower()))
+    slug_tokens = set(_SLUG_TOKEN_RE.findall(card.id.rsplit("/", 1)[-1].lower()))
     kinds: list[str] = []
     if "troubleshooting" in tags or (slug_tokens & _TROUBLESHOOTING_TOKENS):
         kinds.append("diagnosed_by")
     if (tags & {"configuration", "config-guide"}) or (slug_tokens & _CONFIGURATION_TOKENS):
         kinds.append("configured_by")
     return kinds
+
+
+def _with_links(card: _CardDoc, merged: list[Any], added: list[dict[str, str]]) -> str:
+    """The card's text with ``added`` links written and every byte outside ``links:`` kept."""
+    match = _FRONT_MATTER.match(card.raw)
+    assert match is not None
+    front = match[1]
+    pairs = yaml.compose(front, Loader=yaml.SafeLoader).value
+    start = end = len(front)
+    entries, header, indent = added, "links:\n", 0
+    for index, (key, value) in enumerate(pairs):
+        if key.value != "links":
+            continue
+        end = len(front)
+        if index + 1 < len(pairs):
+            end = front.rfind("\n", 0, pairs[index + 1][0].start_mark.index) + 1
+        lines = front[:end].splitlines(keepends=True)
+        while lines and (not lines[-1].strip() or lines[-1].startswith("#")):
+            lines.pop()
+        end = len("".join(lines))
+        if isinstance(value, yaml.SequenceNode) and not value.flow_style:
+            start, entries, header, indent = end, added, "", value.start_mark.column
+        else:
+            start = front.rfind("\n", 0, key.start_mark.index) + 1
+            entries, header, indent = merged, "links:\n", 0
+    dumped = yaml.safe_dump(entries, sort_keys=False, allow_unicode=True, width=100)
+    block = header + textwrap.indent(dumped, " " * indent)
+    if "\r\n" in front:
+        block = block.replace("\n", "\r\n")
+    updated = front[:start] + block + front[end:]
+    try:
+        written = yaml.safe_load(updated)
+    except yaml.YAMLError:
+        written = None
+    if written != {**card.front, "links": merged}:
+        raise LinkBuildError(
+            f"cannot add links to {card.path} without rewriting the rest of its frontmatter"
+        )
+    return card.raw[: match.start(1)] + updated + card.raw[match.end(1) :]
 
 
 def build_links(
@@ -242,7 +293,8 @@ def build_links(
     """Deterministically generate and merge cross-tier typed links across a corpus.
 
     Preserves existing manual/verified ``links:`` entries and legacy ``related:`` lists,
-    deduplicating by ``(to, kind)``. Never calls a model.
+    deduplicating by ``(to, kind)``. Writes nothing unless every changed card can be written.
+    Never calls a model.
     """
     concepts_dir = _resolve_concepts_dir(corpus)
     cards = _scan_cards(concepts_dir)
@@ -292,7 +344,8 @@ def build_links(
     for cid, card in sorted(concept_cards.items()):
         if product is not None and card.product != product and card.top_folder != product:
             continue
-        refs = _referenced_ids(card)
+        refs = _referenced_ids(card.front, card.body)
+        evidence = set(_referenced_ids(_without_built_links(card.front), card.body))
         referenced_prefixes: set[str] = set()
         referenced_groups: set[tuple[str, str]] = set()
         module_schemas: set[str] = set()
@@ -304,7 +357,7 @@ def build_links(
                 for child_id in howto_children[ref]:
                     propose(cid, child_id, "exposed_by")
             ref_tier = _db_subtier(ref)
-            if ref_tier is not None:
+            if ref_tier is not None and ref in evidence:
                 ref_prefix, ref_subtier, ref_rest = ref_tier
                 referenced_prefixes.add(ref_prefix)
                 if ref_subtier in ("modules", "howto", "schemas"):
@@ -345,7 +398,7 @@ def build_links(
         rev_kinds = _reverse_link_kinds(card)
         if not rev_kinds:
             continue
-        for target_id in extract_link_targets(card.front):
+        for target_id in extract_link_targets(_without_built_links(card.front)):
             target = concept_cards.get(target_id)
             if target is None or target.id == cid:
                 continue
@@ -362,6 +415,7 @@ def build_links(
     by_kind: dict[str, int] = {}
     changes: list[dict[str, Any]] = []
     links_added = 0
+    writes: list[tuple[Path, str]] = []
 
     for cid in sorted(proposals):
         card = concept_cards[cid]
@@ -371,15 +425,15 @@ def build_links(
         if not proposed:
             continue
         raw_existing = card.front.get("links")
-        merged: list[dict[str, Any]] = (
-            [dict(entry) for entry in raw_existing if isinstance(entry, dict)]
-            if isinstance(raw_existing, list)
-            else []
-        )
+        if raw_existing is not None and not isinstance(raw_existing, list):
+            raise LinkBuildError(f"'links' in {card.path} is not a list")
+        merged: list[Any] = list(raw_existing or [])
         seen_pairs: set[tuple[str, str]] = {
             (str(e["to"]).strip(), str(e["kind"]).strip())
             for e in merged
-            if isinstance(e.get("to"), str) and isinstance(e.get("kind"), str)
+            if isinstance(e, dict)
+            and isinstance(e.get("to"), str)
+            and isinstance(e.get("kind"), str)
         }
         added: list[dict[str, str]] = []
         for target_id, kind in sorted(set(proposed), key=lambda item: (item[1], item[0])):
@@ -394,11 +448,11 @@ def build_links(
 
         if added:
             changes.append({"card_id": cid, "added": added})
-            if not dry_run:
-                updated_front = dict(card.front)
-                updated_front["links"] = merged
-                dumped = yaml.safe_dump(updated_front, sort_keys=False, allow_unicode=True)
-                card.path.write_text(f"---\n{dumped}---\n{card.body}", encoding="utf-8")
+            writes.append((card.path, _with_links(card, merged, added)))
+
+    if not dry_run:
+        for path, text in writes:
+            path.write_bytes(text.encode("utf-8"))
 
     scanned_count = sum(
         1

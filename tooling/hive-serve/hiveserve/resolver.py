@@ -61,30 +61,6 @@ def _extract_links(fm: dict) -> list[tuple[str, str, str]]:
     return triples
 
 
-def _budget_chars(card_text: str) -> int:
-    """Character count applied to ``max_chars``, excluding ``links[].source`` provenance quotes."""
-    match = _FRONTMATTER.match(card_text)
-    if match is None:
-        return len(card_text)
-    fm = yaml.safe_load(match[1])
-    if not isinstance(fm, dict):
-        return len(card_text)
-    raw_links = fm.get("links")
-    if not isinstance(raw_links, list) or not any(
-        isinstance(entry, dict) and "source" in entry for entry in raw_links
-    ):
-        return len(card_text)
-    stripped = [
-        {k: v for k, v in entry.items() if k != "source"} if isinstance(entry, dict) else entry
-        for entry in raw_links
-    ]
-    fm_without_sources = {**fm, "links": stripped}
-    effective_front = (
-        "---\n" + yaml.safe_dump(fm_without_sources, sort_keys=False, allow_unicode=True) + "---\n"
-    )
-    body_len = len(card_text) - match.end()
-    return min(len(card_text), len(effective_front) + body_len)
-
 _FRONTMATTER = re.compile(
     r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL)
 
@@ -101,6 +77,18 @@ def _split_card(text: str) -> tuple[dict, str]:
 
 def parse_frontmatter(text: str) -> dict:
     return _split_card(text)[0]
+
+
+def _budget_chars(card_text: str) -> int:
+    """Character count applied to ``max_chars``, excluding ``links[].source`` provenance quotes."""
+    links = parse_frontmatter(card_text).get("links")
+    if not isinstance(links, list):
+        return len(card_text)
+    return len(card_text) - sum(
+        len(entry["source"])
+        for entry in links
+        if isinstance(entry, dict) and isinstance(entry.get("source"), str)
+    )
 
 
 def client_of_id(card_id: str):
