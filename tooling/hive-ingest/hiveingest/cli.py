@@ -210,10 +210,12 @@ def _parser() -> argparse.ArgumentParser:
                         help="optional cap on total decisions replayed")
     replay.add_argument("--max-items-per-kind", type=int, default=None,
                         help="optional cap on decisions replayed per decision kind")
-    changes = commands.add_parser("changes", help="the placements that wait for a change")
+    changes = commands.add_parser(
+        "changes", help="the placements that wait for a target or a change")
     changes.add_argument("job")
     changes.add_argument("--limit", type=int, default=CHANGES_LIMIT)
-    write = commands.add_parser("write", help="give the changes of placements")
+    write = commands.add_parser(
+        "write", help="give the changes (and deferred targets) of placements")
     write.add_argument("job")
     write.add_argument("file", help="JSON file with a list of changes")
     commands.add_parser("serve", help="run the MCP server over stdio")

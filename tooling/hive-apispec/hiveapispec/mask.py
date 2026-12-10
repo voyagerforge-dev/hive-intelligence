@@ -682,6 +682,14 @@ def names_secrets(cell: str) -> bool:
     return bool(_LABEL_CELL.fullmatch(cell) or _PAIR_CELL.fullmatch(cell))
 
 
+def screen_token(cell: str) -> bool:
+    """Whether a label cell is a `token` that its name alone makes no credential, such as
+    `First token`: only its value can."""
+    named = re.fullmatch(r"(?i)(.*?)[ _.-]?tokens?[ \t]*[:#]?", cell.strip())
+    kind = named.group(1).strip(" \t*_.-+\"'`([{") if named else ""
+    return bool(kind) and not _TOKEN_KIND.search(kind)
+
+
 def grid(rows: Sequence[Sequence[str]], rules: Rules = TEXT) -> dict[tuple[int, int], list[Span]]:
     """The secret values that the shape of a table marks: under a column that a secret labels,
     and beside a cell that is such a label. {(row, column): spans}. The text of each cell has

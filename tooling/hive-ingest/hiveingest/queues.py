@@ -41,8 +41,6 @@ from hiveingest.summary import LIST_LIMIT, ladder_counts, queue_counts
 # How many decisions one reply hands to Claude, and how much of each excerpt.
 PENDING_LIMIT = 5
 EXCERPT_BYTES = 2500
-# A placement shows the element and each candidate card.
-_PLACEMENT_BYTES = 6000
 _FILES = 3
 
 
@@ -64,29 +62,20 @@ def _excerpt(decision: Decision) -> dict[str, object]:
         listed = bounded({"flagged_labels": flagged}, EXCERPT_BYTES)["flagged_labels"]
         return {"excerpt": {"flagged_labels": listed,
                             "flagged_labels_not_listed": len(flagged) - len(listed)}}
-    limit = _PLACEMENT_BYTES if decision.kind == PLACEMENT else EXCERPT_BYTES
-    return {"excerpt": bounded(decision.excerpt, limit)}
-
-
-def _cards(decision: Decision) -> dict[str, object]:
-    """The file of each card that a placement offers, for Claude to read."""
-    if decision.kind != PLACEMENT:
-        return {}
-    return {"element": decision.ref, "cards": {
-        card: ("withheld: it reads like it holds a credential" if held["withheld"]
-               else shown(held["path"]))
-        for card, held in decision.placement["cards"].items()}}
+    return {"excerpt": bounded(decision.excerpt, EXCERPT_BYTES)}
 
 
 def pending(store: JobStore, job_id: str, limit: int = PENDING_LIMIT) -> dict[str, object]:
     """The decisions that wait for Claude, a few at a time. A picture that waits is not here:
-    `pending_pictures` shows it, and `transcribe_pictures` answers it."""
+    `pending_pictures` shows it, and `transcribe_pictures` answers it. A placement that waits is
+    not here: `pending_changes` shows it, and `write_changes` answers it."""
     if limit < 1:
         raise LadderError(f"the limit must be 1 or more, got {limit}")
     job = store.load(job_id)
     hidden = unread(job)
     waiting = [d for d in job.decisions
-               if d.status == WAITING_CLAUDE and d.kind != PICTURE and d.id not in hidden]
+               if d.status == WAITING_CLAUDE and d.kind not in (PICTURE, PLACEMENT)
+               and d.id not in hidden]
     diagrams = current(job)
     return {
         "job": job_id,
@@ -94,7 +83,7 @@ def pending(store: JobStore, job_id: str, limit: int = PENDING_LIMIT) -> dict[st
         "decisions": [
             {"id": d.id, "kind": d.kind, **_files(d), **({"about": d.about} if d.about else {}),
              "path": shown(d.view or Path(str(job.record["root"])) / d.subjects[0]),
-             "options": d.options, "why": d.escalation, **_excerpt(d), **_cards(d)}
+             "options": d.options, "why": d.escalation, **_excerpt(d)}
             for d in waiting[:limit]
         ],
         "not_listed": max(0, len(waiting) - limit),
@@ -148,7 +137,15 @@ def answer(store: JobStore, job_id: str,
         job = store.load(job_id)
         checked: dict[str, tuple[Decision, str, str, list[str]]] = {}
         for given in answers:
-            decision = _find(job, given.get("id"), WAITING_CLAUDE, "Claude")
+            decision = next((d for d in job.decisions if d.id == given.get("id")), None)
+            if decision is None:
+                raise LadderError(f"job {job.record['job']} has no decision {given.get('id')!r}")
+            if placement.needs_target(decision):
+                raise LadderError(
+                    f"decision {decision.id} is a placement: pick the target and write the change "
+                    "with pending_changes and write_changes")
+            if decision.status != WAITING_CLAUDE:
+                raise LadderError(f"decision {decision.id} is not waiting for Claude")
             if decision.kind == PICTURE:
                 raise LadderError(
                     f"decision {decision.id} is about a picture: look at it and answer with "
@@ -164,8 +161,6 @@ def answer(store: JobStore, job_id: str,
                 decision.claude_checks(choice, reason, confirmed)
             else:
                 decision.claude_answers(choice, reason)
-            if decision.kind == PLACEMENT:
-                placement.check_duplicate(decision)
             store.save_decision(job_id, decision)
         placement.publish(store, job_id)
         diagrams = publish(store, job_id)

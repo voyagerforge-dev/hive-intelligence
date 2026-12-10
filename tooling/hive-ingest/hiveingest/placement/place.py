@@ -1,25 +1,33 @@
 """`place_record`: where each element of a record belongs in a corpus.
 
 Code finds the candidate cards. Jev picks one of them, `new concept` or `duplicate, skip`, with
-one Choice question for each element, and the ladder reads its answer against the floors. Claude
-takes what Jev does not settle. Only the masked element and the title and description of each
-candidate card go into a question. An element that reads like it holds a credential goes to a
-person, and no model sees it.
+one Choice question for each element, and the ladder reads its answer against the floors. What Jev
+does not settle alone goes directly to the card-writing step (`pending_changes` / `write_changes`)
+with ranked candidate cards, so no separate pre-writing turn is needed. Only the masked element
+and the title, description and bounded masked body excerpt of each non-withheld candidate card go
+into a question. An element that reads like it holds a credential goes to a person, and no model
+sees it.
 
 A job places against one corpus and one scope. Each element is placed once in a job.
 """
 from __future__ import annotations
 
+import html
 import json
-from collections.abc import Callable
+import math
+import re
+from collections.abc import Callable, Iterator
 from functools import cache
 from pathlib import Path
+from typing import Any
 
-from hivegen.systemone import SystemOne, SystemOnePermanent
+from hiveapispec import mask
+from hivegen.systemone import SystemOne, SystemOnePermanent, json_bytes
+from markdown_it import MarkdownIt
 
 from hiveingest import fingerprints, masking
 from hiveingest.credentials import holds_credentials
-from hiveingest.excerpt import STATE_BYTES, bounded
+from hiveingest.excerpt import bounded
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     CODE,
@@ -52,18 +60,198 @@ INSTRUCTIONS = (
     "everything that the element says.")
 _NEW = "None of the cards is about its subject: it needs a card of its own."
 _SKIP = "A card already says everything that the element says: nothing is to be written."
+# Dedicated byte budget for placement questions (element plus bounded masked candidate card bodies).
+PLACEMENT_STATE_BYTES = 48_000
 # How much of an element and of a card goes into a question.
 _CELLS, _CELL_CHARS, _TEXT_CHARS, _TITLE_CHARS, _ABOUT_CHARS, _NAMES = 40, 300, 1500, 160, 240, 12
+_BODY_CHARS = 4_000
+_MIN_PARTIAL_LINE = 80
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+\S")
+# What Markdown puts before a line that is nested in a quote or a list.
+_NESTING = re.compile(r"^(?:\s|>|(?:[-*+]|\d{1,9}[.)])(?=\s))*")
+_FENCE = re.compile(r"```|~~~")
+# A line of an indented code block, also in a quote. A nested list item is not one.
+_CODE_INDENT = re.compile(r"(?:[ \t]*>[ \t]?)*(?: {4}|\t)(?![ \t]*(?:[-*+]|\d{1,9}[.)])\s)")
+# The arguments of a call in code. They are not cells of a row.
+_ARGUMENTS = re.compile(r"(?<=\w)\([^()]*\)")
+_DELIMITER = re.compile(r"[,;\t]")
+_HTML_TABLE = re.compile(r"(?i)<table\b")
+_HTML_ROW = re.compile(r"(?i)<tr\b")
+_HTML_CELL = re.compile(
+    r"(?is)<t[hd]\b[^>]*>(.*?)(?=</t[hd]\b|<t[hd]\b|</tr\b|</table\b|\Z)")
+_TAG = re.compile(r"<[^>]*>")
+# Finds the code blocks of a card body. Without HTML blocks, a fence inside an HTML tag counts too.
+_MARKDOWN = MarkdownIt("commonmark").enable("table").disable("html_block")
+
+
+def _delimited(code: list[str]) -> list[list[str]]:
+    """The rows that the lines of a code block hold, with delimiters between their cells."""
+    text = "\n".join(code)
+    while (shorter := _ARGUMENTS.sub("", text)) != text:
+        text = shorter
+    return [fields for line in text.split("\n")
+            if len(fields := _DELIMITER.split(line.strip())) > 1]
+
+
+def _tables(text: str) -> Iterator[list[list[str]]]:
+    """The tables of a card as rows of cells: Markdown pipe tables, HTML tables and the
+    delimiter-separated lines of code blocks, also of a block nested in a quote or a list."""
+    piped: list[list[str]] = []
+    code: list[str] = []
+    fenced = False
+    # The fence at the end closes the last table, also in a block that nothing closed.
+    for raw in [*text.split("\n"), "```"]:
+        line = _NESTING.sub("", raw).rstrip()
+        fence = bool(_FENCE.match(line))
+        fenced ^= fence
+        row = line.strip("|").split("|") if "|" in line else []
+        if not row and piped:
+            yield piped
+            piped = []
+        if row:
+            piped.append(row)
+        # A code block is one table, also when its rows differ in width. A delimited line on
+        # its own is one only as a name and its value.
+        if fence or (line and not fenced and not _CODE_INDENT.match(raw)):
+            rows = _delimited(code)
+            if len(rows) > 1 or [len(r) for r in rows] == [2]:
+                yield rows
+            code = []
+        elif line:
+            code.append(line)
+    for markup in _HTML_TABLE.split(text):
+        rows = [[html.unescape(_TAG.sub("", cell)) for cell in _HTML_CELL.findall(row)]
+                for row in _HTML_ROW.split(markup)]
+        yield [row for row in rows if row]
+
+
+def _labels_credential(rows: list[list[str]]) -> bool:
+    """Whether a cell of a table labels a credential: its value stands in another cell."""
+    rows = [[cell.strip(" \t\r\n*_`\"'") for cell in row] for row in rows]
+    for number, row in enumerate(rows):
+        for column, cell in enumerate(row):
+            if not (holds_credentials([cell]) or mask.names_secrets(cell)):
+                continue
+            if not mask.screen_token(cell):
+                return True
+            beside = row[column + 1:column + 2]
+            below = [r[column] for r in rows[number + 1:] if column < len(r)]
+            if any(mask.find(f"{cell}: {value}") for value in [*beside, *below]):
+                return True
+    return False
 
 
 def withheld(card: Card) -> bool:
     """Whether a card reads like it holds a credential, so that no model is sent to it."""
-    return holds_credentials(card.text.split("\n"))
+    return (holds_credentials(card.text.split("\n"))
+            or any(map(_labels_credential, _tables(card.text))))
 
 
 def _line(text: str, limit: int) -> str:
     """A line of a card as it may go into a question: nothing, if it reads like a credential."""
     return "" if holds_credentials([text]) else masking.message(text)[:limit]
+
+
+def _outside_code(body: str) -> list[str]:
+    """The lines of a card body that stand outside its fenced and indented code blocks.
+
+    A login in code can have a shape that no credential rule knows, so no code goes to a model.
+    """
+    text = re.sub(r"\r\n?", "\n", body)
+    code = {number for token in _MARKDOWN.parse(text)
+            if token.type in ("fence", "code_block") and token.map
+            for number in range(token.map[0], token.map[1])}
+    return "\n".join(line for number, line in enumerate(text.split("\n"))
+                     if number not in code).splitlines()
+
+
+def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> str:
+    """Bounded masked excerpt of a non-withheld card body.
+
+    Never returns text for a credential-like card, and no text of a code block. Prioritizes lines
+    holding the element's technical names (with their section headings), then remaining headings,
+    then leading body prose. The excerpt keeps the original reading order.
+    """
+    if withheld(card) or limit <= 0 or not card.body.strip():
+        return ""
+    raw_lines = [line for line in _outside_code(card.body) if not holds_credentials([line])]
+    if not raw_lines:
+        return ""
+    masked_lines, _ = masking.lines(raw_lines)
+    kept = [
+        line.strip()
+        for line in masked_lines
+        if line.strip() and not holds_credentials([line])
+    ]
+    if not kept:
+        return ""
+
+    wanted = {name.casefold() for name in item.names}
+    # Where a name stands in a line, also as Markdown writes it: `VENDORS\\_IN\\_Q`.
+    spellings = "|".join(re.escape(name).replace("_", r"\\?_") for name in wanted)
+    named = re.compile(rf"(?<!\w)(?:{spellings})(?!\w)", re.IGNORECASE)
+    is_heading: list[bool] = []
+    nearest_heading: list[int | None] = []
+    has_name: list[bool] = []
+    current_heading: int | None = None
+    for idx, line in enumerate(kept):
+        heading = bool(_HEADING.match(line))
+        is_heading.append(heading)
+        if heading:
+            current_heading = idx
+            nearest_heading.append(None)
+        else:
+            nearest_heading.append(current_heading)
+        has_name.append(bool(wanted and (wanted & identifiers.words(line))))
+
+    selected: dict[int, str] = {}
+    used = 0
+
+    def add(pos: int) -> bool:
+        nonlocal used
+        if pos in selected:
+            return True
+        line = kept[pos]
+        sep = 1 if selected else 0
+        avail = limit - used - sep
+        if avail <= 0:
+            return False
+        if len(line) <= avail:
+            selected[pos] = line
+            used += sep + len(line)
+            return True
+        if avail >= _MIN_PARTIAL_LINE:
+            # A line too long for the room is cut around its first technical name.
+            found = named.search(line) if has_name[pos] else None
+            start = 0 if found is None else max(
+                0, min(found.start() - (avail - len(found.group())) // 2, len(line) - avail))
+            clipped = line[start:start + avail].strip()
+            if clipped:
+                selected[pos] = clipped
+                used += sep + len(clipped)
+                return True
+        return False
+
+    for pos, matched in enumerate(has_name):
+        if matched:
+            parent = nearest_heading[pos]
+            if parent is not None:
+                add(parent)
+            add(pos)
+    for pos, heading in enumerate(is_heading):
+        if heading:
+            add(pos)
+    for pos in range(len(kept)):
+        if not add(pos) and limit - used < _MIN_PARTIAL_LINE:
+            break
+
+    if not selected:
+        return ""
+    excerpt = "\n".join(selected[pos] for pos in sorted(selected))
+    excerpt = masking.message(excerpt)[:limit].strip()
+    if not excerpt or holds_credentials(excerpt.splitlines()):
+        return ""
+    return excerpt
 
 
 def _element(item: elements.Item) -> dict:
@@ -75,10 +263,40 @@ def _element(item: elements.Item) -> dict:
     return held
 
 
-def _cards(found: list[Candidate]) -> list[dict]:
-    return [{"card": c.card.id, "title": _line(c.card.title, _TITLE_CHARS),
-             "description": _line(c.card.description, _ABOUT_CHARS),
-             "shares": c.shares[:_NAMES], "cites": c.cites} for c in found]
+def _cards(found: list[Candidate], item: elements.Item,
+           body_chars: int) -> list[dict[str, object]]:
+    entries: list[dict[str, object]] = []
+    for candidate in found:
+        card = candidate.card
+        entry: dict[str, object] = {
+            "card": card.id,
+            "title": _line(card.title, _TITLE_CHARS),
+            "description": _line(card.description, _ABOUT_CHARS),
+            "shares": candidate.shares[:_NAMES],
+            "cites": candidate.cites,
+        }
+        if candidate.codes:
+            entry["codes"] = list(candidate.codes)
+        excerpt = _body_excerpt(card, item, body_chars)
+        if excerpt:
+            entry["body"] = excerpt
+        entries.append(entry)
+    return entries
+
+
+def _question(element: dict | None, found: list[Candidate],
+              item: elements.Item) -> dict[str, Any]:
+    """The state of a placement question. If it is over its budget, the body excerpts get a
+    shorter limit, so that their lines of least priority go first."""
+    limit = _BODY_CHARS
+    while True:
+        cards = _cards(found, item, limit)
+        question = {"task": TASK, "element": element, "cards": cards}
+        excess = json_bytes(question) - PLACEMENT_STATE_BYTES
+        if excess <= 0 or limit <= 0:
+            return bounded(question, PLACEMENT_STATE_BYTES)
+        longest = max((len(str(card.get("body", ""))) for card in cards), default=0)
+        limit = max(0, longest - math.ceil(excess / max(1, len(cards))))
 
 
 def _holding_of(item: elements.Item, card: Card) -> tuple[list[str], list[str]]:
@@ -113,8 +331,7 @@ def _decision(number: int, item: elements.Item, scope: Scope,
     if decision.placement["element"] is not None:
         decision.fingerprints = fingerprints.placement_fingerprints(
             scope.name, list(decision.options), decision.placement["element"])
-    question = {"task": TASK, "element": decision.placement["element"], "cards": _cards(found)}
-    return decision, question
+    return decision, _question(decision.placement["element"], found, item)
 
 
 def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[], SystemOne],
@@ -140,7 +357,7 @@ def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[
             state.check_duplicate(decision)
             return
     decision.step(CODE, "escalated", why=f"{len(cards)} candidate card(s)")
-    decision.ask_jev(jev(), bounded(question, STATE_BYTES), INSTRUCTIONS, floors, model=model)
+    decision.ask_jev(jev(), question, INSTRUCTIONS, floors, model=model)
     state.check_duplicate(decision)
 
 
@@ -176,7 +393,7 @@ def _summary(store: JobStore, job: Job, ids: list[str], before: int,
         "elements": len(here),
         "placed_before": before,
         **state.counts(here),
-        "waiting_for_claude": sum(1 for d in here if d.status == "waiting-claude"),
+        "waiting_for_card_writer": sum(1 for d in here if state.needs_target(d)),
         "changes_waiting": sum(1 for d in here if state.waits_for_change(d)),
         "person_queue": queue_counts(job.decisions),
         "run": run,
