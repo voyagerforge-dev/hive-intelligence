@@ -23,6 +23,7 @@ from typing import Any
 
 from hiveapispec import mask
 from hivegen.systemone import SystemOne, SystemOnePermanent, json_bytes
+from markdown_it import MarkdownIt
 
 from hiveingest import fingerprints, masking
 from hiveingest.credentials import holds_credentials
@@ -79,6 +80,8 @@ _HTML_ROW = re.compile(r"(?i)<tr\b")
 _HTML_CELL = re.compile(
     r"(?is)<t[hd]\b[^>]*>(.*?)(?=</t[hd]\b|<t[hd]\b|</tr\b|</table\b|\Z)")
 _TAG = re.compile(r"<[^>]*>")
+# Finds the code blocks of a card body. Without HTML blocks, a fence inside an HTML tag counts too.
+_MARKDOWN = MarkdownIt("commonmark").enable("table").disable("html_block")
 
 
 def _delimited(code: list[str]) -> list[list[str]]:
@@ -149,16 +152,28 @@ def _line(text: str, limit: int) -> str:
     return "" if holds_credentials([text]) else masking.message(text)[:limit]
 
 
+def _outside_code(body: str) -> list[str]:
+    """The lines of a card body that stand outside its fenced and indented code blocks.
+
+    A login in code can have a shape that no credential rule knows, so no code goes to a model.
+    """
+    text = re.sub(r"\r\n?", "\n", body)
+    code = {number for token in _MARKDOWN.parse(text) if token.type in ("fence", "code_block")
+            for number in range(*token.map)}
+    return "\n".join(line for number, line in enumerate(text.split("\n"))
+                     if number not in code).splitlines()
+
+
 def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> str:
     """Bounded masked excerpt of a non-withheld card body.
 
-    Never returns text for a credential-like card. Prioritizes lines holding the element's
+    Never returns text for a credential-like card, and no text of a code block. Prioritizes lines holding the element's
     technical names (with their section headings), then remaining headings, then leading body
     prose in original reading order.
     """
     if withheld(card) or limit <= 0 or not card.body.strip():
         return ""
-    raw_lines = [line for line in card.body.splitlines() if not holds_credentials([line])]
+    raw_lines = [line for line in _outside_code(card.body) if not holds_credentials([line])]
     if not raw_lines:
         return ""
     masked_lines, _ = masking.lines(raw_lines)

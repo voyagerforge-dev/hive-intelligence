@@ -1816,6 +1816,9 @@ Jev gets one Choice question for each element.
 The options are the candidate cards, `new concept` and `duplicate, skip`.
 The state holds the masked element and each candidate card's id, title, description, shared names,
 matched codes, citation flag and bounded masked body excerpt.
+A body excerpt omits all fenced and indented code blocks of the card.
+Thus a login in a code block cannot reach Jev, also when no credential rule knows its shape.
+A technical name that stands only in a code block is not in the excerpt.
 Code builds each body excerpt from headings and lines that hold the element's technical names first.
 It then adds leading body prose up to the per-card character budget.
 If a line with a technical name is too long for the budget, code cuts it around that name.

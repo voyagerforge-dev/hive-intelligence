@@ -1020,6 +1020,41 @@ def test_a_card_with_an_ordinary_table_keeps_its_excerpt_and_its_path(
     assert cands[c.VENDOR_CARD]["card"]
 
 
+@pytest.mark.parametrize("block", [
+    "```sql\nINSERT INTO app_users(login, password) VALUES ('svc', 'Zq9codePw');\n```",
+    "```sql\nINSERT INTO app_users(login, password)\nVALUES ('svc', 'Zq9codePw');\n```",
+    "```\nuser        password\nsvc         Zq9codePw\n```",
+    '~~~python\nconnect("db01", "svc", "Zq9codePw")\n~~~',
+    '    connect("db01", "svc", "Zq9codePw")',
+    "\tuser        password\n\tsvc         Zq9codePw",
+    '- Logins\n    - Production:\n\n      ```\n      connect("db01", "svc", "Zq9codePw")\n      ```',
+    "> ```\n> user        password\n> svc         Zq9codePw\n> ```",
+    '<details>\n```\nconnect("db01", "svc", "Zq9codePw")\n```\n</details>',
+    '```\r\nconnect("db01", "svc", "Zq9codePw")\r\n```',
+    '```\nconnect("db01", "svc", "Zq9codePw")',
+])
+def test_a_code_block_of_a_card_is_left_out_of_its_excerpt(store, tmp_path, root, block):
+    # A code block ends a Markdown list or quote, so the lines before it stand outside the block.
+    c.memory(root, c.VENDOR_CARD,
+             "## Queues\n\nInbound queue VENDORS_IN_Q is read nightly.\n\n"
+             "| Queue | Reader |\n|---|---|\n| VENDORS_IN_Q | StoreVendorBatch |\n\n"
+             "- Receiving\n\n    Confirm the site, then close.\n\n"
+             f"## Logins\n\nThe login sample follows.\n\n{block}\n",
+             title="Vendor interfaces")
+    job = job_of(store, tmp_path, c.VENDOR)
+    jev = sure(probability=0.5)
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    entry = next(card for card in sent_state["cards"] if card["card"] == c.VENDOR_CARD)
+    for kept in ("## Queues", "VENDORS_IN_Q is read nightly", "| VENDORS_IN_Q | StoreVendorBatch |",
+                 "Confirm the site, then close.", "## Logins", "The login sample follows."):
+        assert kept in entry["body"]
+    assert "VENDORS_IN_Q" in entry["shares"]
+    assert "Zq9codePw" not in json.dumps(jev.asked) + everything_written(store, job)
+
+
 @pytest.mark.parametrize("name", ["VENDORS_IN_Q", r"VENDORS\_IN\_Q"])
 def test_a_name_late_in_a_line_longer_than_the_card_limit_stays_in_the_excerpt(
         store, tmp_path, root, name):
