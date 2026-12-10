@@ -33,8 +33,9 @@ name. [`build-links`](#typed-links) writes nothing by default. With `--apply`, i
 `links` front-matter block of concept cards. If you copy the other records into a corpus,
 [`hive-serve` reads them](hive-serve.md#records).
 
-The scan calls no model. No extraction calls a language model. The escalation ladder can call one
-model: Jev, TypeSafe's System One model. It settles open routing questions, diagram questions and
+The scan calls no model. No extraction calls an external language model, but a
+[unified reader](#docling) that you configure runs its own models on pictures. The escalation ladder
+can call one external model: Jev, TypeSafe's System One model. It settles open routing questions, diagram questions and
 [sheet questions](#sheet-questions), it judges the passages of a document record that may be
 bloat, and it picks the [place](#placement) of an element.
 
@@ -136,8 +137,8 @@ the text of each element that has one, also of a [tracked change](#tracked-chang
 itself. For a [placement](#placement), `pending_changes` returns the element and the card paths.
 The assistant opens the cards itself. So the assistant sees these, apart
 from what the [credential check](#what-the-credential-check-keeps-from-a-model) withholds. A refusal of
-`run_apispec` can quote a name or a reference from a specification. The URL of docling-serve comes
-from the command line only. A tool call cannot change where the extraction sends the files.
+`run_apispec` can quote a name or a reference from a specification. The URL of the reader service
+or docling-serve comes from the command line only. A tool call cannot change where the extraction sends the files.
 
 No tool records the answer of a person. A person records it with `hiveingest settle` or
 `hiveingest restore`, and nothing else records the actor `person`. A [pin](#the-routing-file) has its
@@ -994,7 +995,6 @@ the counts for all records of the job under `sheets`.
 
 `hive-ingest` supports a unified remote reader (`--reader-url`, `--reader-api-key-file`).
 It stays backwards-compatible with `--docling-url` and `--docling-api-key-file`.
-Both URL options are CLI-only, and no MCP tool can change the endpoint or key.
 
 The client probes `GET /capabilities` first to read advertised features (`docling`, `clip`, `paddleocr_vl`) and pinned model versions.
 When `GET /capabilities` returns HTTP 404, the client calls `GET /version` instead.
@@ -1002,7 +1002,7 @@ It then runs in legacy Docling-only mode (`clip=false`, `paddleocr_vl=false`).
 If you give `--reader-url` and `GET /capabilities` fails with any other answer or no answer, `decide` refuses and saves nothing.
 
 The run requires Docling 2.155.0 or later on the server and on this machine.
-It refuses any older release before it uploads bytes.
+It checks the release of the server before it uploads bytes.
 
 1. Pass `--reader-url` or `--docling-url` to send files to the remote service.
 2. The client uses no environment proxy and follows no redirects.
@@ -1010,7 +1010,8 @@ It refuses any older release before it uploads bytes.
 4. The client sends an optional `X-Api-Key` header and uploads files as `source.<format>`.
 5. On a unified reader, document conversion calls `POST /v1/read/file`.
 6. On a legacy server, document conversion uses the async `docling-serve` endpoints.
-7. If no URL is set, or if the server fails or disables `docling`, local Docling converts the file.
+7. Local Docling converts the file if no URL is set, or if the server fails, disables `docling`,
+   runs an older Docling or returns no document.
 8. Each saved record stores exact `converter` metadata and pinned model versions.
 9. After a fallback, the record also stores `fallback_reason`.
 
@@ -1027,7 +1028,8 @@ pip install "vf-hive-ingest[local-docling]"
 It runs in a process of its own. Office files, HTML, Markdown and plain text need no model. For PDF, Docling runs its
 own layout and OCR models, and it downloads them on first use. It calls no remote service.
 
-It also classifies each picture. When `paddleocr_vl` is off, a picture file goes to Docling for OCR and label checking.
+It also classifies each picture. It reads a picture by OCR for the [label check](#transcription),
+and as the fallback of the [local reads](#local-table-grids-and-flat-raster-diagrams).
 
 ## Diagram records
 
@@ -1092,7 +1094,7 @@ failed check. The diagram ledger lists it as a `gap` with the role `content chec
 | `exact` | the file states it: a Visio `Connect` element or a PowerPoint connector end | none |
 | `geometric` | code read it from where shapes lie | on the [ladder](#how-edges-and-transcriptions-are-reviewed) |
 | `transcribed` | the assistant read it from a picture | on the ladder, as is every text of a transcription |
-| `labels-only` | a metafile: its texts are read, its edges are not known | none |
+| `labels-only` | a metafile or a [flat raster diagram](#local-table-grids-and-flat-raster-diagrams): its texts are read, its edges are not known | none |
 
 ### How a picture is judged
 
@@ -1111,8 +1113,10 @@ that writes the diagram records closes it.
    pixels in all, and a picture that Docling classes as a logo, icon, signature, stamp, bar code or
    QR code with a confidence of 0.9 or more. A metafile with text becomes a labels-only record. A
    picture that Docling classes as a chart, diagram, table or screenshot with that confidence goes
-   to transcription.
-2. **Local CLIP** runs when the configured reader advertises `features.clip`.
+   to transcription, unless the reader
+   [reads it as a table or flat diagram](#local-table-grids-and-flat-raster-diagrams).
+2. **Local CLIP** runs in `diagrams` and `decide` when the command has a reader that advertises
+   `features.clip`.
    It classifies each non-code-settled, non-reference-settled, non-credential picture via `POST /v1/picture/classify`.
    It never classifies a picture that goes to transcription because of its Docling class.
    A top probability of 0.90 or more settles `content` or `decoration` directly (`actor: code`).
@@ -1134,6 +1138,8 @@ that writes the diagram records closes it.
 
 ### Local table grids and flat raster diagrams
 
+`diagrams` reads pictures only when you give it a reader URL or `--flat-diagrams`.
+A picture is a table when Docling classes it as `table`, or when the CLIP hint is `table`.
 When the reader advertises `features.paddleocr_vl`, code reads table pictures via `POST /v1/picture/table`.
 It accepts only `finish_reason == "stop"`.
 It rejects `"length"` or `"repetition"` outputs and falls back to Docling.
@@ -1143,6 +1149,7 @@ Code saves tables as compact sorted `(row, col)` grids and omits default cell ke
 It keeps only the header flags that the reader returns.
 Code masks secrets in every cell and text span before saving.
 It also records exact `converter` metadata and pinned model versions.
+The picture becomes a record of kind `table` with derivation `ocr`, and no edge or text of it is reviewed.
 
 Code can save flat raster diagrams locally as `labels-only` records without any external image API.
 By default a unified reader reads only pictures that are identified as diagrams.
@@ -1174,7 +1181,8 @@ Each label is checked against the file texts and against the OCR text from the p
 When `paddleocr_vl` is advertised, table pictures use `POST /v1/picture/table` and fall back to Docling.
 Code [masks the secrets](#secrets-inside-text) in the transcription and OCR texts before it compares or saves them.
 Case, punctuation, and line breaks do not count.
-Checkmark symbols (`✓`, `✔`) and cross symbols (`✗`, `✘`, `×`) map to canonical tokens first.
+Checkmark symbols (`✓`, `✔`, `☑`, `✅`) and cross symbols (`✗`, `✘`, `✕`, `✖`, `❌`, `×`) map to
+canonical tokens first.
 A `×` that touches a digit, or stands between two numbers, is a multiplication sign and matches `x`.
 Missing status symbols therefore fail the label check instead of passing silently.
 Matching runs exact-first.
@@ -1226,8 +1234,9 @@ in `pending_pictures`, it waits for no transcription, and the diagram ledger lis
 with the reason `not verified`.
 
 Claude answers a waiting `geometric` edge with `answer_decisions`.
-When `decide` runs with `--no-prewriting-llm` (default with `--reader-url`), unsure geometric edges stay in the record.
-Code marks each unsure geometric edge with `review.state` set to `"unverified"` (`actor: code`).
+When `decide` runs [without a pre-writing LLM](#the-escalation-ladder), a `geometric` edge that Jev
+does not settle stays in the record, also one that Jev leans to call `wrong`.
+Code marks each such edge with `review.state` set to `"unverified"` (`actor: code`).
 These edges stay in the Mermaid output and never escalate to Claude or the person queue.
 A credential-withheld `geometric` edge still settles `wrong` under `withheld-edge`.
 A rejected edge or text stays in the record with that state. The Mermaid rendering leaves out a rejected edge, and
@@ -1238,7 +1247,7 @@ no edge of it goes to Jev, and the tools return none of its texts.
 
 ```text
 <job>/diagrams/
-    records/              one YAML record for each drawing and each reviewed transcription
+    records/              one YAML record for each drawing, reviewed transcription and machine-read picture
     ledger.jsonl          every shape and picture and its state
     pictures/             each picture as the assistant opens it
     sources.jsonl         what code read in each file and record
@@ -1250,9 +1259,9 @@ no edge of it goes to Jev, and the tools return none of its texts.
                           the settled decision about one picture, for later jobs
 ```
 
-`ocr/<sha256>.json` holds what Docling read in a picture by OCR, after secret masking. The file is
-a JSON object with `texts` (the flat list of the texts it read) and `tables` (empty when Docling
-finds no tables in the picture). Each table holds its `cells` sorted in `(row, col)` reading order
+`ocr/<sha256>.json` holds what Docling or the reader read in a picture by OCR, after secret masking.
+The file is a JSON object with `texts` (the flat list of the texts it read), `tables` (empty when no
+table was found in the picture) and, where the reading kept it, `converter`. Each table holds its `cells` sorted in `(row, col)` reading order
 (which also orders the table's entries in `texts`) and, where Docling gives them, its row and
 column counts (`num_rows`, `num_cols`). Each cell always holds its `text` and, where Docling gives
 them, its row and column position (`row`, `col`). To keep large tables compact, cell fields at
@@ -1263,8 +1272,8 @@ missing span as `1` and a missing header flag as `false`. A cell's text is maske
 saved as a plain JSON list of texts still load.
 
 A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering.
-In a machine-read table, each row has one entry for each column. A position that a span covers, or
-that the reader left out, is empty. Each
+A machine-read table record also holds its `tables`, and each of its rows has one entry for each
+column. A position that a span covers, or that the reader left out, is empty. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds
 its review too. A drawing record is
 `<namespace>/diagram/<document>@<version>`, and a node or an edge adds `#` and its id: `n3` or `e6`,
@@ -1418,6 +1427,10 @@ flowchart TB
 Claude is the assistant session that calls the tools. The package makes no call to Claude, and it
 needs no Anthropic key.
 
+`decide` can run without a pre-writing LLM: Claude then answers no open handler, sheet or
+`geometric` edge question. This is the default with `--reader-url`. `--prewriting-llm` and
+`--no-prewriting-llm` set it explicitly. The diagram shows a run with a pre-writing LLM.
+
 ### How a handler is decided
 
 1. **Code** reads the header row of each sheet of an XLSX or CSV file. The header row is the first
@@ -1426,13 +1439,11 @@ needs no Anthropic key.
 2. **Jev** gets a Choice question. The options are the candidate handlers and `none`. The state
    holds the relative path, the format, the sheet names and the first rows, or the first lines of a
    text file. A question holds at most 12,000 bytes of state.
-3. **Claude** gets each decision that Jev does not settle when a pre-writing LLM is used.
-   Claude does not see the answer of Jev.
-   When `--no-prewriting-llm` is active (default with `--reader-url`), unsure routing and [sheet questions](#sheet-questions) go to the [person queue](#the-person-queue).
-   They enter as `unhandled-file` items offering the candidate options.
-   A transient error of Jev, such as HTTP 503, is not an unsure answer.
-   After such an error, `decide` leaves the question open, and the next `decide` asks it again.
-   Pass `--prewriting-llm` to keep legacy Claude escalation.
+3. **Claude** gets each decision that Jev does not settle. Claude is not shown the answer of Jev.
+   [Without a pre-writing LLM](#the-escalation-ladder), such a handler or
+   [sheet question](#sheet-questions) goes to the [person queue](#the-person-queue) instead, as an
+   `unhandled-file` item. A transient error of Jev, such as HTTP 503, is not an unsure answer: then
+   `decide` leaves the question open, and the next `decide` asks it again.
    A file that the [credential check](#what-the-credential-check-keeps-from-a-model) holds back skips both models.
 4. **A person** gets only the [four kinds](#the-person-queue) of item.
 
@@ -1615,7 +1626,7 @@ answer, for example after a person accepts a transcription, `settle` returns `ne
 | Kind | Draft | Answers |
 |---|---|---|
 | `disagreement` | note (`type: memory`) | a candidate handler, `exclude`, `needs-handler`; for a picture, `decoration`, `content`; for an edge or a transcribed text, `holds`, `wrong`; for a passage, `keep`, `remove`; for a [sheet question](#sheet-questions), its answers; for a placement, a candidate card, `new concept`, `duplicate, skip` |
-| `unhandled-file` | note, also for a file that the [credential check](#what-the-credential-check-keeps-from-a-model) holds back | `exclude`, `needs-handler`; for a [sheet question](#sheet-questions) that no model may see, its answers |
+| `unhandled-file` | note, also for a file that the [credential check](#what-the-credential-check-keeps-from-a-model) holds back | `exclude`, `needs-handler`; for a handler question that skips Claude [without a pre-writing LLM](#the-escalation-ladder), also a candidate handler; for a [sheet question](#sheet-questions) that no model may see or that skips Claude, its answers |
 | `failed-check` | note | `exclude`, `rescan`; for the labels of a transcription, `accept`, `reject`; for a [placement](#placement), `exclude`, and also each place if a duplicate failed the check |
 | `card-override` | correction (`type: correction`) | `accept`, `reject` |
 
@@ -1710,6 +1721,7 @@ It never stores raw passage text, OCR prose, file paths or secrets.
 
 The index holds first-hand answers only.
 A decision that was itself settled from a reference is not indexed again.
+An `unverified` edge is not indexed.
 So a correction of the original decision is never undone by a later reuse of the old answer.
 When a person or a standing rule later replaces a reused answer, the new answer is first-hand.
 
