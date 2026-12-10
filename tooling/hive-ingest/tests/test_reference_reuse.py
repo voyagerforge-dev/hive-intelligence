@@ -813,6 +813,51 @@ def test_reference_adds_no_decision_where_a_code_rule_already_answers(tmp_path, 
     assert entry["state"] == "left out"
 
 
+@pytest.mark.parametrize("command", ["decide", "diagrams"])
+def test_published_correction_replaces_a_held_decoration_on_a_drawing_preview(tmp_path, command):
+    from tests import slidebuild as sl
+    from tests import visiobuild as v
+
+    shown = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
+    sha = hashlib.sha256(shown).hexdigest()
+    drawing = v.vsdx(tmp_path / "inner.vsdx", [v.page(
+        v.shape(1, v.at(1, 5), "Receive widget"))]).read_bytes()
+    sl.deck(tmp_path / "in" / "Widget Flow v1.0.pptx", [sl.ole(2, "ole1", "prev")],
+            media={"prev": shown}, embedded={"ole1": drawing})
+
+    correction = Decision.new("d-0001", PICTURE, ["old.docx"], {
+        DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
+    })
+    correction.fingerprints = fp.picture_fingerprints(sha, fp.picture_dhash(shown))
+    correction.person_answers(CONTENT_CHOICE, "it shows the flow")
+    published = tmp_path / "pub" / "20260715T120000Z-12345678"
+    published.mkdir(parents=True)
+    (published / "decisions.jsonl").write_text(
+        json.dumps(correction.record()) + "\n", encoding="utf-8")
+
+    store = JobStore(tmp_path / "jobs")
+    Register(store, "acme").keep({
+        "sha256": sha, "job": "20260101T000000Z-00000000", "actor": JEV,
+        "reason": "an ornament", "outcome": "decoration",
+    })
+    job = str(scan_folder(tmp_path / "in", store)["job"])
+    first = extract_diagrams(store, job, namespace="acme")
+    assert first["pictures"]["outcomes"] == {"decoration": 1}
+
+    if command == "decide":
+        reused = decide(store, job, _never_jev, reference=published)["run"]["reused"]
+    else:
+        reused = extract_diagrams(
+            store, job, namespace="acme", reference=published)["reused_from_reference"]
+
+    assert reused == 1
+    ledger = DiagramState(store.directory / job).ledger()
+    (picture,) = [e for e in ledger if e["kind"] == "picture"]
+    assert picture["state"] == "recorded"
+    assert picture["record"].startswith("acme/diagram/")
+    assert picture["reused"]["original_actor"] == PERSON
+
+
 def test_local_picture_register_remains_backwards_compatible_without_reference(tmp_path):
     store = JobStore(tmp_path / "jobs")
     img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")

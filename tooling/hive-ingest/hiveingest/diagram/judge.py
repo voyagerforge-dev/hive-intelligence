@@ -6,6 +6,7 @@ Jev judges from the text of the files only. It never sees a picture.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import replace
 from itertools import groupby
 
 from hivegen.systemone import SystemOne, SystemOnePermanent
@@ -14,6 +15,7 @@ from hiveingest import fingerprints
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
     CONTENT_CHOICE,
+    DECORATION,
     EDGE_OPTIONS,
     HOLDS,
     PICTURE_OPTIONS,
@@ -177,7 +179,11 @@ def reuse_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
         if match is None:
             continue
         earlier = held.get(picture.sha256)
-        if _by_code(picture) and (earlier is None or earlier.get("outcome") != TRANSCRIPT):
+        code = replace(picture)
+        if _by_code(code) and (
+            earlier is None
+            or (earlier.get("outcome") != TRANSCRIPT and code.state == DECORATION)
+        ):
             continue
         if earlier and (
             match.match_kind != MATCH_EXACT

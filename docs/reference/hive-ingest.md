@@ -1607,7 +1607,10 @@ Each command takes `--reference` on its own.
 So `decide --reference` also applies a published correction to a picture that an earlier `diagrams` run took from the cache.
 The reference replaces the local answer when it matches the exact picture bytes with equal or higher authority.
 A local transcription stays when the reference says `content`.
-Where a code rule already answers for a picture, such as one in a page header, the reference only removes a local transcription.
+A code rule can also answer for a picture, such as one in a page header.
+The reference then adds no answer for a picture that the local cache does not hold.
+If the code rule leaves the picture out, the reference only removes a cached transcription.
+If the code rule gives another result, such as a drawing preview, the reference can still replace the cached answer.
 
 The `--reference` path accepts three inputs:
 
