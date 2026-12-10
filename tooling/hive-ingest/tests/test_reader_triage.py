@@ -384,27 +384,64 @@ def test_paddleocr_vl_non_stop_finish_reason_falls_back_to_docling(tmp_path, bad
     assert [c["text"] for c in saved_ocr["tables"][0]["cells"]] == ["Part", "Code", "Sprocket", "W-12"]
 
 
-def test_paddleocr_vl_non_stop_without_docling_records_honest_gap(tmp_path):
+_GRID_CELLS = [{"row": 0, "col": 0, "text": "Part"}, {"row": 0, "col": 1, "text": "Code"}]
+
+
+def _table_reply(finish_reason="stop", cells=_GRID_CELLS, regions=()):
+    return {
+        "tables": [{"num_rows": 1, "num_cols": 2, "cells": cells}] if cells else [],
+        "layout_regions": list(regions),
+        "finish_reason": finish_reason,
+        "model": "paddleocr-vl-0.9b",
+    }
+
+
+def _positions_reply(*texts):
+    box = [[60, 30], [180, 30], [180, 90], [60, 90]]
+    return {
+        "layout_regions": [],
+        "spans": [{"text": text, "polygon": box} for text in texts],
+        "finish_reason": "stop",
+        "model": "paddleocr-vl-0.9b",
+    }
+
+
+@pytest.mark.parametrize(("hint", "failed"), [
+    ("table", httpx.Response(503, text="model busy")),
+    ("table", _table_reply("repetition")),
+    ("table", _table_reply(cells=[], regions=[{"label": "text", "text": "Loose line"}])),
+    ("table", _table_reply(cells=[{"row": 0, "col": 0, "text": ""}])),
+    ("diagram", httpx.Response(503, text="model busy")),
+    ("diagram", _positions_reply()),
+], ids=["table-outage", "table-loop", "table-no-grid", "table-blank-grid",
+        "flat-outage", "flat-no-text"])
+def test_failed_machine_read_leaves_the_picture_waiting_and_a_later_run_reads_it(
+    tmp_path, hint, failed,
+):
     store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
     b.write(root / "grid.png", TABLE_PIC)
+    replies = [failed]
     reader = _mock_reader(
         docling=False,
         classify={"label": "content", "probabilities": {"content": 0.96, "decoration": 0.04},
-                  "kind_hint": "table", "model": "openclip-vit-b-32-v1"},
-        table={
-            "tables": [{"num_rows": 1, "num_cols": 1,
-                        "cells": [{"row": 0, "col": 0, "text": "LOOP"}]}],
-            "layout_regions": [],
-            "finish_reason": "repetition",
-            "model": "paddleocr-vl-0.9b",
-        },
+                  "kind_hint": hint, "model": "openclip-vit-b-32-v1"},
+        table=lambda _: replies[-1],
+        positions=lambda _: replies[-1],
     )
     job = scan_folder(root, store)["job"]
-    extract_diagrams(store, job, namespace="acme", reader=reader)
-    gaps = list_diagram_elements(store, job, state="gap")["elements"]
-    assert len(gaps) == 1
-    assert "repetition" in gaps[0]["reason"]
+    first = extract_diagrams(store, job, namespace="acme", reader=reader)
+    assert "machine_read" not in first
+    assert pending_pictures(store, job)["count"] == 1
+    (gap,) = list_diagram_elements(store, job, state="gap")["elements"]
+    assert gap["reason"] == "waits for transcription"
     assert _records(store, job) == {}
+
+    replies.append(_table_reply() if hint == "table" else _positions_reply("Order Planner"))
+    second = extract_diagrams(store, job, namespace="acme", reader=reader)
+    assert second["machine_read"] == 1
+    assert pending_pictures(store, job)["count"] == 0
+    (rec,) = _records(store, job).values()
+    assert rec["kind"] == ("table" if hint == "table" else "labels")
 
 
 def test_transcribe_pictures_uses_paddleocr_vl_table_when_advertised(tmp_path):
@@ -661,3 +698,28 @@ def test_clip_skips_reference_settled_picture_and_flat_diagram_falls_back_to_doc
     gaps = list_diagram_elements(store2, job2, state="gap")["elements"]
     assert len(gaps) == 1 and gaps[0]["id"].endswith("#edges")
 
+
+
+@pytest.mark.parametrize("paddleocr_vl", [False, True], ids=["paddle-off", "positions-fail"])
+def test_flat_diagram_docling_fallback_keeps_no_raw_table_secret_on_disk(tmp_path, paddleocr_vl):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    b.write(root / "flow.png", FLOW)
+    docling_ocr = Doc()
+    docling_ocr.table([["Service", "Login"], ["Planner", f"Admin password: {SECRET_PASS}"]])
+    reader = _mock_reader(
+        clip=False,
+        paddleocr_vl=paddleocr_vl,
+        docs={FLOW: docling_ocr.json()},
+        positions=httpx.Response(503, text="model busy"),
+    )
+    job = scan_folder(root, store)["job"]
+    summary = extract_diagrams(store, job, namespace="acme", reader=reader)
+    assert summary["machine_read"] == 1
+    (rec,) = _records(store, job).values()
+    assert "Admin password: [masked]" in [label["text"] for label in rec["labels"]]
+    disk = "\n".join(
+        f.read_text(encoding="utf-8", errors="replace")
+        for f in (store.directory / job).rglob("*")
+        if f.is_file() and f.parent.name != "pictures"
+    )
+    assert SECRET_PASS not in disk

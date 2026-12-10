@@ -1133,7 +1133,8 @@ that writes the diagram records closes it.
 When the reader advertises `features.paddleocr_vl`, code reads table pictures via `POST /v1/picture/table`.
 It accepts only `finish_reason == "stop"`.
 It rejects `"length"` or `"repetition"` outputs and falls back to Docling.
-When Docling is also unavailable, code records an honest `gap` in the ledger.
+If no table text can be read, code saves no reading and the picture waits for transcription.
+A later diagram run tries the read again.
 Code saves tables as compact sorted `(row, col)` grids and omits default cell keys.
 If the reader omits header flags, code sets `column_header: true` on the first non-banner multi-column row.
 Code masks secrets in every cell and text span before saving.
@@ -1144,6 +1145,8 @@ This runs by default with a unified reader, or with `hiveingest diagrams --flat-
 Code reads text spans via `POST /v1/picture/positions` when `paddleocr_vl` is enabled.
 When `paddleocr_vl` is off or fails, code falls back to Docling OCR.
 Code masks secrets, writes a `labels-only` record, and marks `<cite>#edges` as a `gap`.
+Its OCR file keeps table cell texts in `texts` only, so `tables` is empty.
+If no text can be read, code saves no reading and the picture waits for transcription.
 Pass `--no-flat-diagrams` to keep raster pictures waiting for manual transcription.
 
 ### Transcription

@@ -315,21 +315,12 @@ def _verdict(picture: Picture, decisions: Mapping[str, Decision],
             picture.state, picture.actor, picture.reason = TRANSCRIPT, CLAUDE, latest["reason"]
             return
     elif readings and (reading := readings.get(picture.sha256)):
-        picture.reading = reading
-        if reading.get("gap"):
-            picture.state = UNREAD
-            picture.reason = str(reading["gap"])
-            return
-        if reading.get("kind") == "labels" and reading.get("labels"):
-            picture.state, picture.actor = LABELS, CODE
+        picture.reading, picture.actor = reading, CODE
+        if reading["kind"] == "table":
+            picture.state, picture.reason = TABLE_READ, "table grid read locally by reader"
+        else:
+            picture.state = LABELS
             picture.reason = "labels only: machine-read flat raster diagram; edges are not read"
-            return
-        if reading.get("kind") == "table" and reading.get("tables"):
-            picture.state, picture.actor = TABLE_READ, CODE
-            picture.reason = "table grid read locally by reader"
-            return
-        picture.state = UNREAD
-        picture.reason = "code reads no text of this picture, and does not read its drawing"
         return
     elif own is None and not _classed(picture, _INFORMATIVE) and picture.evidence():
         picture.state = WAIT_DECIDE

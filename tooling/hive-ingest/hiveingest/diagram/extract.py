@@ -204,13 +204,13 @@ def _span_center(polygon: Sequence[Sequence[float]], width: int,
 
 
 def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
-                       reader: DoclingReader) -> dict[str, Any]:
+                       reader: DoclingReader) -> dict[str, Any] | None:
     """Read a flat raster diagram locally as labels-only (via `/v1/picture/positions` when
-    `paddleocr_vl` is advertised, falling back to Docling OCR), masking every text before saving."""
+    `paddleocr_vl` is advertised, falling back to Docling OCR), masking every text before saving.
+    None when no text could be read."""
     fallback_reason = ""
     raw_labels: list[dict[str, Any]] = []
     converter: dict[str, str] | None = None
-    tables: list[dict[str, Any]] = []
     if reader.has_feature("paddleocr_vl"):
         try:
             pos = reader.read_picture_positions(raw_bytes)
@@ -243,19 +243,9 @@ def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
         try:
             data, extension = images.for_reader(raw_bytes)
             conversion = reader.convert(data, extension)
-        except (ConversionError, ConverterUnavailable, OSError, ValueError) as error:
-            reason = (
-                f"{fallback_reason}; Docling fallback failed: {masking.message(error)}"
-                if fallback_reason
-                else f"OCR could not read the flat raster diagram: {masking.message(error)}"
-            )
-            return {
-                "sha256": picture.sha256, "kind": "labels", "derivation": LABELS_ONLY,
-                "labels": [], "texts": [], "tables": [], "masked": [],
-                "converter": converter or {}, "gap": reason[:300],
-            }
+        except (ConversionError, ConverterUnavailable, OSError, ValueError):
+            return None
         parts = _read_ocr(conversion.document)
-        tables = parts.tables
         converter = dict(conversion.converter)
         if fallback_reason:
             converter["fallback_reason"] = fallback_reason
@@ -265,53 +255,43 @@ def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
             if cleaned:
                 raw_labels.append({"id": str(idx), "text": cleaned, "role": "text"})
     if not raw_labels:
-        return {
-            "sha256": picture.sha256, "kind": "labels", "derivation": LABELS_ONLY,
-            "labels": [], "texts": [], "tables": [], "masked": [],
-            "converter": converter or {},
-            "gap": "code reads no text of this picture, and does not read its drawing",
-        }
+        return None
     masked_payload, masked = masking.reading(
         {"ocr": [lbl["text"] for lbl in raw_labels]})
     masked_texts = masked_payload["ocr"]
     labels = [{**lbl, "text": text} for lbl, text in zip(raw_labels, masked_texts, strict=True)]
     return {
         "sha256": picture.sha256, "kind": "labels", "derivation": LABELS_ONLY,
-        "labels": labels, "texts": masked_texts, "tables": tables,
+        "labels": labels, "texts": masked_texts, "tables": [],
         "converter": converter or {},
         "masked": [{"location": location, "label": span.label, "detector": span.detector}
                    for location, span in masked],
-        "gap": None,
     }
 
 
 def _read_table_picture(picture: Picture, raw_bytes: bytes,
-                        reader: DoclingReader) -> dict[str, Any]:
+                        reader: DoclingReader) -> dict[str, Any] | None:
     """Read a table picture locally via `POST /v1/picture/table` (falling back to Docling),
-    masking every cell and text span before saving."""
+    masking every cell and text span before saving. None when no table text could be read."""
     try:
         parts = read_table_ocr(raw_bytes, reader)
-    except (ConversionError, ConverterUnavailable, OSError, ValueError) as error:
-        return {
-            "sha256": picture.sha256, "kind": "table", "derivation": "ocr",
-            "tables": [], "lines": [], "texts": [], "masked": [], "converter": {},
-            "gap": f"table reader failed: {masking.message(error)}"[:300],
-        }
+    except (ConversionError, ConverterUnavailable, OSError, ValueError):
+        return None
     cells = [c for table in parts.tables for c in table["cells"] if c["text"]]
+    if not cells:
+        return None
     masked_payload, masked = masking.reading(
         {"ocr": [*parts.lines, *(c["text"] for c in cells), *parts.forms]})
     read = masked_payload["ocr"]
     masked_lines = read[:len(parts.lines)]
     for cell, text in zip(cells, read[len(parts.lines):][:len(cells)], strict=True):
         cell["text"] = text
-    gap = None if parts.tables else "table reader returned no table grid"
     return {
         "sha256": picture.sha256, "kind": "table", "derivation": "ocr",
         "tables": parts.tables, "lines": masked_lines, "texts": read,
         "converter": dict(parts.converter or {}),
         "masked": [{"location": location, "label": span.label, "detector": span.detector}
                    for location, span in masked],
-        "gap": gap,
     }
 
 
@@ -340,21 +320,20 @@ def _machine_read_pictures(store: JobStore, job_id: str, pictures: Sequence[Pict
         raw_bytes = (store.directory / job_id / picture.view).read_bytes()
         if is_table and has_paddle:
             reading = _read_table_picture(picture, raw_bytes, reader)
-            state.save_ocr(picture.sha256, reading["texts"], reading["tables"],
-                           converter=reading["converter"] or None)
-            state.add_reading(reading)
-            read_count += 1
         elif flat_mode and (
             is_diagram
             or flat_diagrams is True
             or (not is_table and picture.kind_hint not in ("screenshot", "photo"))
         ):
             reading = _read_flat_diagram(picture, raw_bytes, reader)
-            if reading["texts"] or reading["tables"]:
-                state.save_ocr(picture.sha256, reading["texts"], reading["tables"],
-                               converter=reading["converter"] or None)
-            state.add_reading(reading)
-            read_count += 1
+        else:
+            continue
+        if reading is None:
+            continue
+        state.save_ocr(picture.sha256, reading["texts"], reading["tables"],
+                       converter=reading["converter"] or None)
+        state.add_reading(reading)
+        read_count += 1
     return read_count
 
 
