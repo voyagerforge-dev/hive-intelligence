@@ -76,6 +76,40 @@ def blank(data: bytes) -> bool:
         return True
 
 
+def dhash(data: bytes) -> str | None:
+    """Deterministic 64-bit combined horizontal/vertical difference hash of a raster picture,
+    returned as 16 lowercase hex digits, or None for blank or unreadable bytes."""
+    try:
+        with _opened(data) as picture:
+            if picture.mode in ("RGBA", "LA") or (
+                picture.mode == "P" and "transparency" in picture.info
+            ):
+                rgba = picture.convert("RGBA")
+                backdrop = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                gray = Image.alpha_composite(backdrop, rgba).convert("L")
+            else:
+                gray = picture.convert("L")
+            lo, hi = gray.getextrema()
+            if lo == hi:
+                return None
+            # 32 horizontal gradient bits (9x4) + 32 vertical gradient bits (4x9) = 64 bits.
+            # Combining both axes avoids collisions on purely horizontal or vertical gradients.
+            horiz = list(gray.resize((9, 4), Image.Resampling.LANCZOS).getdata())
+            vert = list(gray.resize((4, 9), Image.Resampling.LANCZOS).getdata())
+            bits = 0
+            for y in range(4):
+                row = y * 9
+                for x in range(8):
+                    bits = (bits << 1) | int(horiz[row + x] > horiz[row + x + 1])
+            for y in range(8):
+                row = y * 4
+                for x in range(4):
+                    bits = (bits << 1) | int(vert[row + x] > vert[row + 4 + x])
+            return f"{bits:016x}"
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def openable(data: bytes) -> tuple[bytes, str] | None:
     """(bytes, extension) of a raster picture as a session can open it, or None."""
     try:

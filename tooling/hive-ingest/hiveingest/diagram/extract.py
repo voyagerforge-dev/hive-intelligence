@@ -14,8 +14,10 @@ from pathlib import Path
 from hiveingest import extraction, ledger, masking
 from hiveingest import records as records_store
 from hiveingest.diagram.collect import UNREADABLE, Source, read_file, read_record
+from hiveingest.diagram.judge import reuse_pictures
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
+    _gathered,
     edge_counts,
     picture_counts,
 )
@@ -25,6 +27,7 @@ from hiveingest.handlers.diagram import DiagramHandler
 from hiveingest.jobs import Job, JobStore
 from hiveingest.names import shown
 from hiveingest.records import Records
+from hiveingest.reference import ReferenceIndex, load_reference
 from hiveingest.selection import claimant, extractable, taken
 
 # Formats of a document whose record may hold pictures.
@@ -67,14 +70,16 @@ def _chosen(job: Job, paths: Sequence[str] | None) -> set[str] | None:
 
 
 class _Run:
-    def __init__(self, store: JobStore, job: Job, namespace: str):
+    def __init__(self, store: JobStore, job: Job, namespace: str,
+                 reference: ReferenceIndex | None = None):
         self.store, self.namespace = store, namespace
+        self.reference = reference
         self.job_id = str(job.record["job"])
         self.root = Path(str(job.record["root"]))
         self.state = DiagramState(job.ledger_path.parent)
         self.records = Records(job.ledger_path.parent)
         self.known = self.state.sources()
-        self.read = self.already = 0
+        self.read = self.already = self.reused_from_reference = 0
         self.failed: list[dict[str, str]] = []
         self.secrets: list[dict[str, str]] = []
 
@@ -158,10 +163,12 @@ class _Run:
         return True
 
     def reuse(self) -> None:
-        """Take the decisions that earlier jobs made about pictures that are new to this one."""
+        """Take the decisions that earlier jobs made about pictures that are new to this one,
+        from the machine-local register and, when given, the published corpus reference."""
         register = Register(self.store, self.namespace)
         held = self.state.reused()
-        decided = {d.ref for d in self.store.load(self.job_id).decisions}
+        job = self.store.load(self.job_id)
+        decided = {d.ref for d in job.decisions}
         transcribed = {t["sha256"] for t in self.state.transcriptions()}
         for source in self.state.sources().values():
             for picture in source["pictures"]:
@@ -172,6 +179,9 @@ class _Run:
                 if earlier and earlier["job"] != self.job_id:
                     self.state.add_reused(earlier)
                     held[sha256] = earlier
+        if self.reference is not None:
+            self.reused_from_reference += reuse_pictures(
+                self.store, self.job_id, _gathered(self.state.sources()).values(), self.reference)
 
 
 def _in_state(elements: Sequence[Mapping[str, object]], state: str) -> dict[str, object]:
@@ -181,8 +191,10 @@ def _in_state(elements: Sequence[Mapping[str, object]], state: str) -> dict[str,
 
 
 def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
-                     paths: Sequence[str] | None = None) -> dict[str, object]:
+                     paths: Sequence[str] | None = None, *,
+                     reference: str | Path | ReferenceIndex | None = None) -> dict[str, object]:
     """Read the drawings and pictures of a job that are not read yet, and summarise them."""
+    ref_index = load_reference(reference)
     with extraction.RUNNING:
         job = store.load(job_id)
         records = Records(job.ledger_path.parent)
@@ -193,7 +205,7 @@ def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
             return chosen is None or any(str(e["path"]) in chosen for e in files)
 
         records.hold(namespace)
-        run = _Run(store, job, namespace)
+        run = _Run(store, job, namespace, reference=ref_index)
         run.state.create()
         for identity, files in _groups(job.entries, _drawn, "diagram").items():
             if wanted(files):
@@ -226,6 +238,8 @@ def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
             "drawings": extraction.short(rows, "listed"),
             "edges": edge_counts(resolved.records),
             "pictures": picture_counts(resolved),
+            **({"reused_from_reference": run.reused_from_reference}
+               if ref_index is not None else {}),
             "documents_waiting": {**extraction.short(waiting, "files"),
                                   "next": "extract_documents, then extract_diagrams again"},
             "records": shown(run.state.directory / RECORDS),

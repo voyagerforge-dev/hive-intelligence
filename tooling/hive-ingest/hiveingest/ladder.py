@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from hivegen.systemone import (
     VALIDATED_MODEL_ID,
@@ -42,6 +42,9 @@ from hivegen.systemone import (
 )
 
 from hiveingest.registry import CATCH_ALL, CLAIMED, EXCLUDED, UNHANDLED, is_credential
+
+if TYPE_CHECKING:
+    from hiveingest.reference import ReferenceMatch
 
 CODE, JEV, CLAUDE, PERSON = "code", "jev", "claude", "person"
 # Not a rung: a routing file settled the file before the ladder. Nothing shows who wrote that
@@ -325,6 +328,10 @@ class Decision:
     placement: dict[str, Any] = field(default_factory=dict)
     # The standing rule that settled the decision automatically, if any.
     rule: str = ""
+    # Durable content fingerprints for cross-run reference reuse (no raw text or secrets).
+    fingerprints: dict[str, Any] = field(default_factory=dict)
+    # Provenance when settled from a published reference decision record.
+    reused: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def new(cls, number: str, kind: str, subjects: Sequence[str], options: dict[str, str],
@@ -350,7 +357,7 @@ class Decision:
     def settle_by_rule(self, rule: str, choice: str, why: str) -> None:
         if rule not in STANDING_RULES:
             raise LadderBug(f"decision {self.id}: unknown standing rule {rule!r}")
-        self.rule = rule
+        self.rule, self.reused = rule, {}
         self.step(CODE, "settled", rule=rule, answer=choice, why=why)
         self.decide(CODE, choice, why)
 
@@ -416,7 +423,7 @@ class Decision:
                 f"{', '.join(PERSON_KINDS)}.")
         self.status, self.person_kind, self.escalation = WAITING_PERSON, person_kind, why
         self.person_options = list(options)
-        self.rule = ""
+        self.rule, self.reused = "", {}
 
     @property
     def excerpt(self) -> dict[str, Any] | None:
@@ -571,6 +578,45 @@ class Decision:
         self.status, self.actor, self.choice, self.why = DECIDED, PERSON, choice, reason
         self.rule = ""
 
+    def settle_from_reference(self, match: ReferenceMatch) -> None:
+        """Settle a decision from a matching published reference decision record."""
+        entry = match.entry
+        choice, original_actor = entry.choice, entry.actor
+        model, confidence = entry.model, entry.confidence
+        assert choice is not None, "a lookup returns no match without a choice"
+        if original_actor not in (CODE, JEV, CLAUDE, PERSON):
+            raise LadderBug(f"decision {self.id}: unknown reference actor {original_actor!r}")
+        forbidden = _FORBIDDEN_ALONE.get(self.kind, frozenset())
+        if choice in forbidden and original_actor != PERSON:
+            raise LadderBug(
+                f"decision {self.id}: cannot settle forbidden-alone choice {choice!r} for "
+                f"{self.kind!r} from non-person actor {original_actor!r}")
+        provenance = match.provenance()
+        parts = [f"reused {original_actor} decision {entry.source_decision_id}"]
+        if entry.source_job_id:
+            parts.append(f"from job {entry.source_job_id}")
+        match_note = (f"{match.match_kind} match, distance {match.distance}"
+                      if match.match_kind != "exact"
+                      else f"{match.match_kind} match")
+        parts.append(f"({match_note})")
+        if original_actor == JEV and (model or confidence is not None):
+            jev_meta = ", ".join(p for p in (
+                model,
+                f"confidence {confidence:.2f}" if confidence is not None else "",
+            ) if p)
+            if jev_meta:
+                parts.append(f"[{jev_meta}]")
+        why = " ".join(parts)
+        detail: dict[str, Any] = {"answer": choice, "why": why, "reused": dict(provenance)}
+        if model is not None:
+            detail["model"] = model
+        if confidence is not None:
+            detail["confidence"] = confidence
+        self.rule = ""
+        self.reused = provenance
+        self.step(original_actor, "reused", **detail)
+        self.decide(original_actor, choice, why)
+
 
 def ask_jev_together(client: SystemOne, state: dict[str, Any],
                      questions: Sequence[tuple[Decision, str]],
@@ -685,6 +731,10 @@ def apply(entries: Sequence[dict[str, object]], decisions: Sequence[Decision]) -
             if entry["state"] != CLAIMED:
                 entry.pop("failed_handler", None)
             entry["decided_by"] = decision.actor
+            if decision.reused:
+                entry["reused"] = dict(decision.reused)
+            else:
+                entry.pop("reused", None)
 
 
 def last_number(decisions: Sequence[Decision]) -> int:
@@ -710,5 +760,12 @@ def verify(decisions: Sequence[Decision]) -> None:
             problems.append(f"{decision.id}: decided by no known actor ({decision.actor!r})")
         if decision.rule and decision.rule not in STANDING_RULES:
             problems.append(f"{decision.id}: settled by unknown standing rule ({decision.rule!r})")
+        if decision.reused:
+            needed = ("source_job_id", "source_decision_id", "original_actor", "match_kind")
+            missing = [k for k in needed if k not in decision.reused]
+            if missing:
+                problems.append(
+                    f"{decision.id}: reused decision is missing provenance field(s) "
+                    f"{', '.join(missing)}")
     if problems:
         raise LadderBug("the ladder does not add up:\n  " + "\n  ".join(problems[:20]))

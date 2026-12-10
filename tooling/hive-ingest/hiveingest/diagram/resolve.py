@@ -109,6 +109,7 @@ class Picture:
     """One picture, with every place that shows it, and what became of it."""
 
     sha256: str
+    dhash: str | None = None
     places: list[dict[str, Any]] = field(default_factory=list)
     view: str | None = None
     format: str = "unknown"
@@ -210,6 +211,7 @@ def _gathered(sources: Mapping[str, Mapping[str, Any]]) -> dict[str, Picture]:
                 and not entry["furniture"]):
             continue
         picture.places.append(place)
+        picture.dhash = picture.dhash or entry.get("dhash")
         picture.view = picture.view or entry["view"]
         if picture.format == "unknown":
             picture.format = entry["format"]
@@ -322,6 +324,8 @@ def _review(derivation: str, decision: Decision | None) -> dict[str, Any]:
         result["rule"] = decision.rule
     if decision.rule == RULE_EDGE_DOUBTED:
         result["doubted_by_jev"] = True
+    if decision.reused:
+        result["reused"] = dict(decision.reused)
     return result
 
 
@@ -409,6 +413,8 @@ def _drawing(drawing: Mapping[str, Any], decisions: Mapping[str, Decision],
                                reason=f"the edge is rejected: {why['why']}")
                 if "rule" in why:
                     element["rule"] = why["rule"]
+                if "reused" in why:
+                    element["reused"] = why["reused"]
             _unique(elements, element)
     if metafile:
         read = ("labels only: code does not read the lines of a metafile, so no edge is known"
@@ -606,10 +612,16 @@ def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
         reason = {LEFT_OUT: f"decoration: {picture.reason}", GAP: picture.reason}.get(state_of)
         rule = ((picture.check.rule if picture.check and picture.check.rule else None)
                 or (picture.decision.rule if picture.decision and picture.decision.rule else None))
+        reused_info = (
+            dict(picture.decision.reused)
+            if picture.decision and picture.decision.reused
+            else None
+        )
         _unique(ledger, {
             "id": picture.id, "kind": "picture", "state": state_of, "reason": reason,
             "actor": picture.actor if state_of == LEFT_OUT else None,
             **({"rule": rule} if rule else {}),
+            **({"reused": reused_info} if reused_info else {}),
             "sha256": picture.sha256, "path": picture.paths[0], "places": len(picture.places),
             "record": picture.record})
     return Resolved(pictures, records, ledger, questions, drawings)

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from hivegen.systemone import SystemOne, SystemOnePermanent, json_bytes
 
+from hiveingest import fingerprints
 from hiveingest.bloat import rules
 from hiveingest.bloat.clean import Loaded, clean, unjudged
 from hiveingest.credentials import holds_credentials
@@ -38,6 +39,7 @@ from hiveingest.ladder import (
 )
 from hiveingest.ledger import LEFT_OUT, RECORDED, Entry
 from hiveingest.records import Records
+from hiveingest.reference import ReferenceIndex
 
 QUESTION = "Does this passage carry product or design content?"
 # What a yes and a no of the question mean.
@@ -219,10 +221,12 @@ def _safe_keep_why(decision: Decision) -> str:
 
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
           floors: Thresholds | None = None,
-          *, model: str = MODEL) -> tuple[int, int]:
+          *, model: str = MODEL,
+          reference: ReferenceIndex | None = None) -> tuple[int, int, int]:
     """Ask the ladder every open question of the grey zone. Returns (questions put to Jev,
-    transient errors). The caller holds the lock of the job."""
+    transient errors, reused from reference). The caller holds the lock of the job."""
     asked: list[Decision] = []
+    reused = 0
     for decision in _open(store.load(job_id)):
         if decision.steps:  # judged before: only its elements grew
             store.save_decision(job_id, decision)
@@ -232,6 +236,18 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             decision.decide(CODE, KEEP, why)
             store.save_decision(job_id, decision)
         else:
+            decision.fingerprints = fingerprints.bloat_fingerprints(
+                decision.question["passage"], ref=decision.ref)
+            match = (
+                reference.lookup(BLOAT, decision.fingerprints, allowed_choices={KEEP, REMOVE})
+                if reference is not None
+                else None
+            )
+            if match is not None:
+                decision.settle_from_reference(match)
+                reused += 1
+                store.save_decision(job_id, decision)
+                continue
             decision.step(CODE, "escalated",
                           why=f"it reads like {', '.join(sorted(set(decision.rules.values())))}")
             asked.append(decision)
@@ -251,15 +267,16 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             if decision.status != DECIDED:
                 decision.settle_by_rule(RULE_BLOAT_SAFE_KEEP, KEEP, _safe_keep_why(decision))
             store.save_decision(job_id, decision)
-    return sent, transient
+    return sent, transient, reused
 
 
 def run(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
         floors: Thresholds | None = None,
-        *, model: str = MODEL) -> tuple[int, int]:
+        *, model: str = MODEL,
+        reference: ReferenceIndex | None = None) -> tuple[int, int, int]:
     """The code rules, then the grey zone, then the removals that stand now."""
     clean(store.load(job_id))
     try:
-        return judge(store, job_id, jev, floors, model=model)
+        return judge(store, job_id, jev, floors, model=model, reference=reference)
     finally:
         clean(store.load(job_id))

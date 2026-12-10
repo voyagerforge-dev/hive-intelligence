@@ -147,7 +147,7 @@ def _register(store: JobStore, job: Job, resolved: Resolved) -> None:
             continue
         entry = {"sha256": picture.sha256, "job": job.record["job"], "actor": picture.actor,
                  "reason": picture.reason}
-        if picture.state == DECORATION:
+        if picture.state == DECORATION and not (picture.decision and picture.decision.reused):
             register.keep({**entry, "outcome": DECORATION})
         elif picture.state == TRANSCRIPT:
             record = records[str(picture.record)]

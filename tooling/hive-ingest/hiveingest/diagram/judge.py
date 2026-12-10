@@ -5,23 +5,30 @@ Jev judges from the text of the files only. It never sees a picture.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import replace
 from itertools import groupby
 
 from hivegen.systemone import SystemOne, SystemOnePermanent
 
+from hiveingest import fingerprints
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
     CONTENT_CHOICE,
+    DECORATION,
+    DECORATION_CHOICE,
     EDGE_OPTIONS,
     HOLDS,
     PICTURE_OPTIONS,
     SECRET_WHY,
     TEXT_OPTIONS,
+    TRANSCRIPT,
     WAIT_DECIDE,
     Picture,
     Question,
+    _by_code,
 )
+from hiveingest.diagram.state import DiagramState
 from hiveingest.excerpt import STATE_BYTES, bounded
 from hiveingest.jobs import JobStore
 from hiveingest.ladder import (
@@ -42,6 +49,12 @@ from hiveingest.ladder import (
     last_number,
 )
 from hiveingest.names import shown
+from hiveingest.reference import (
+    AUTHORITY_RANK,
+    MATCH_EXACT,
+    ReferenceIndex,
+    authority_rank,
+)
 
 _SILENT_PICTURE = ("silent", "The texts do not say enough to tell.")
 _SILENT_CLAIM = ("silent", "The texts say nothing for or against it.")
@@ -55,11 +68,13 @@ _TOGETHER = 20
 
 class _Run:
     def __init__(self, store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-                 floors: Thresholds | None, model: str):
+                 floors: Thresholds | None, model: str,
+                 reference: ReferenceIndex | None = None):
         self.store, self.job_id, self.floors, self.model = store, job_id, floors, model
+        self.reference = reference
         self._jev = jev
         self.number = last_number(store.load(job_id).decisions)
-        self.asked = self.transient = 0
+        self.asked = self.transient = self.reused = 0
 
     def decision(self, kind: str, subjects: list[str], options: dict[str, str], ref: str,
                  about: str, view: str) -> Decision:
@@ -81,7 +96,9 @@ class _Run:
                 "are saved. Correct the Hive Jev key or the request, then run decide again."
             ) from None
         for decision, _ in questions:
-            self.asked += any(s["actor"] == JEV for s in decision.steps)
+            self.asked += any(
+                s["actor"] == JEV and s.get("outcome") != "reused" for s in decision.steps
+            )
             self.transient += any(s["actor"] == JEV and bool(s.get("transient"))
                                   for s in decision.steps)
             self.store.save_decision(self.job_id, decision)
@@ -97,6 +114,7 @@ class _Run:
             decision.settle_by_rule(RULE_WITHHELD_PICTURE, CONTENT_CHOICE, "not verified")
             self.store.save_decision(self.job_id, decision)
             return
+        decision.fingerprints = fingerprints.picture_fingerprints(picture.sha256, picture.dhash)
         decision.step(CODE, "escalated", why="no code rule settles it")
         self.ask(evidence, [(decision, _PICTURE_INSTRUCTIONS)], _SILENT_PICTURE)
 
@@ -119,22 +137,93 @@ class _Run:
                     decision.decide(CLAUDE, HOLDS, question.claim)
                 self.store.save_decision(self.job_id, decision)
                 continue
+            decision.fingerprints = fingerprints.diagram_claim_fingerprints(
+                question.kind, question.instructions, question.evidence)
+            if self.reference is not None:
+                match = self.reference.lookup(
+                    question.kind, decision.fingerprints,
+                    allowed_choices=set(_OPTIONS[question.kind]))
+                if match is not None:
+                    # Against a live Claude transcription claim, only agreement (`holds`) or a
+                    # higher-authority decision (`person`) may settle from the reference.
+                    allowed = (
+                        question.claim is None
+                        or match.entry.choice == HOLDS
+                        or match.entry.authority_rank > AUTHORITY_RANK[CLAUDE]
+                    )
+                    if allowed:
+                        decision.settle_from_reference(match)
+                        self.reused += 1
+                        self.store.save_decision(self.job_id, decision)
+                        continue
             made.append((decision, question.instructions))
         for start in range(0, len(made), _TOGETHER):
             self.ask(questions[0].evidence, made[start:start + _TOGETHER], _SILENT_CLAIM)
 
 
+def reuse_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
+                   reference: ReferenceIndex) -> int:
+    """Settle from the published reference each picture that this job has not answered. A picture
+    held from the local register keeps that answer unless the reference outranks it. Returns the
+    number settled. The caller holds the lock of the job."""
+    job = store.load(job_id)
+    state = DiagramState(job.ledger_path.parent)
+    held = state.reused()
+    answered = {d.ref for d in job.decisions} | {t["sha256"] for t in state.transcriptions()}
+    number = last_number(job.decisions)
+    settled = 0
+    for picture in pictures:
+        if picture.secret or picture.sha256 in answered:
+            continue
+        fps = fingerprints.picture_fingerprints(picture.sha256, picture.dhash)
+        match = reference.lookup(PICTURE, fps, allowed_choices=set(PICTURE_OPTIONS))
+        if match is None:
+            continue
+        earlier = held.get(picture.sha256)
+        leaves_out = match.entry.choice == DECORATION_CHOICE
+        code = replace(picture)
+        if _by_code(code) and (
+            earlier is None
+            or (earlier.get("outcome") == DECORATION) == leaves_out
+            or (code.state == DECORATION) != leaves_out
+        ):
+            continue
+        if earlier and (
+            match.match_kind != MATCH_EXACT
+            or authority_rank(str(earlier.get("actor", ""))) > match.entry.authority_rank
+            or (earlier.get("outcome") == TRANSCRIPT and match.entry.choice == CONTENT_CHOICE)
+        ):
+            continue
+        number += 1
+        decision = Decision.new(f"d-{number:04d}", PICTURE, picture.paths, PICTURE_OPTIONS)
+        decision.ref = picture.sha256
+        decision.about = f"is the picture {picture.id} decoration or content"
+        decision.view = str(store.directory / job_id / picture.view) if picture.view else ""
+        decision.fingerprints = fps
+        decision.settle_from_reference(match)
+        store.save_decision(job_id, decision)
+        settled += 1
+    return settled
+
+
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
           floors: Thresholds | None = None,
-          *, model: str = MODEL) -> dict[str, int]:
+          *, model: str = MODEL,
+          reference: ReferenceIndex | None = None) -> dict[str, int]:
     """Ask every open diagram question of a job. The caller holds the lock of the job.
 
     Each decision is saved as it is made, so a run that stops resumes where it was.
     """
     resolved = publish(store, job_id)
     if resolved is None:
-        return {"jev_asked": 0, "jev_transient_errors": 0}
-    run = _Run(store, job_id, jev, floors, model)
+        return {"jev_asked": 0, "jev_transient_errors": 0, "reused": 0}
+    reused = 0
+    if reference is not None:
+        reused = reuse_pictures(store, job_id, resolved.pictures.values(), reference)
+        resolved = publish(store, job_id)
+        assert resolved is not None
+    run = _Run(store, job_id, jev, floors, model, reference=reference)
+    run.reused = reused
     try:
         for picture in resolved.pictures.values():
             if (picture.state == WAIT_DECIDE and picture.decision is None
@@ -146,4 +235,4 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             run.claims(list(group))
     finally:
         publish(store, job_id)
-    return {"jev_asked": run.asked, "jev_transient_errors": run.transient}
+    return {"jev_asked": run.asked, "jev_transient_errors": run.transient, "reused": run.reused}

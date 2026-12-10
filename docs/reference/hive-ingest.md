@@ -53,7 +53,7 @@ hiveingest coverage <job>
 |---|---|
 | `scan <folder> [--routing FILE]` | scans every file into a new job and prints the run summary |
 | `coverage <job>` | prints the summary of a job, and fails if a ledger has a hole |
-| `decide <job> [--model ID]` | settles the open questions with code, then Jev: handlers, diagrams, [bloat](#bloat-removal) and [sheets](#sheet-questions) |
+| `decide <job> [--model ID] [--reference PATH]` | settles the open questions with code, optional [decision reuse](#reusing-published-decision-records), then Jev: handlers, diagrams, [bloat](#bloat-removal) and [sheets](#sheet-questions) |
 | `pending <job> [--limit N]` | prints the decisions that wait for Claude (`--limit` defaults to 5) |
 | `answer <job> <decision> <choice> --reason TEXT [--confirmed LABEL ...]` | records the answer of Claude; `--confirmed` lists the flagged labels confirmed by a second look at a failed picture check |
 | `queue <job>` | prints the items that wait for a person |
@@ -62,14 +62,15 @@ hiveingest coverage <job>
 | `extract <job> [PATH ...] [--namespace NAME]` | makes [document records](#document-records) and prints what it made |
 | `extract-sheets <job> [PATH ...] [--namespace NAME]` | makes [mapping records and table records](#mapping-and-table-records) and prints what it made |
 | `elements <job> <document> [--state STATE] [--offset N] [--limit N]` | prints a page of the elements of one record (`--offset` 0, `--limit` 20, max 100) |
-| `diagrams <job> [PATH ...] [--namespace NAME]` | makes [diagram records](#diagram-records) and prints what it made |
+| `diagrams <job> [PATH ...] [--namespace NAME] [--reference PATH]` | makes [diagram records](#diagram-records) and prints what it made |
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | prints a page of the shapes and pictures (`--offset` 0, `--limit` 20, max 100) |
 | `pictures <job> [--limit N]` | prints the pictures that wait for [transcription](#transcription) (`--limit` defaults to 5, max 20) |
 | `transcribe <job> <file>` | takes a JSON file with a list of transcriptions |
 | `restore <job> <element> --reason TEXT` | a person [restores a left-out element](#restore-an-element) with a correction |
 | `apispec <job> --out DIR --product NAME [--id-prefix ID] [--plugin FILE]` | builds [API records](#api-specifications) from a job |
 | `gaps <corpus> [--scope NAME] [--eval-reports DIR]` | prints the [gap map](#the-gap-map) of a corpus |
-| `place <job> <element> ... --corpus DIR --scope NAME [--model ID]` | [places](#placement) elements of records in a corpus |
+| `place <job> <element> ... --corpus DIR --scope NAME [--model ID] [--reference PATH]` | [places](#placement) elements of records in a corpus |
+| `build-reference <source> ... --out FILE` | compiles published `decisions.jsonl` files or corpus `ingest-runs/` into a compact per-kind [reference index](#reusing-published-decision-records) |
 | `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
 | `changes <job> [--limit N]` | prints the placements that wait for [a change](#changes) (`--limit` defaults to 5) |
 | `write <job> <file>` | takes a JSON file with a list of changes |
@@ -100,23 +101,23 @@ claude mcp add hive-ingest -- hiveingest --docling-url http://127.0.0.1:5001 ser
 | `extract_documents` | `job`, optional `namespace`, optional `paths` | [what the run made](#what-an-extraction-returns): the first left-out elements and gaps, counts, [bloat](#bloat-removal) counts, [tracked change](#tracked-changes) counts, short lists and the directory of the records |
 | `extract_sheets` | `job`, optional `namespace`, optional `paths` | [what the run made](#what-a-sheet-extraction-returns): the first left-out elements and gaps, the counts of rows and pairs, and a short list of records |
 | `list_elements` | `job`, `document`, optional `state`, `offset`, `limit` | a page of at most 100 elements of one record |
-| `extract_diagrams` | `job`, optional `namespace`, optional `paths` | counts of drawings, edges and pictures, the first gaps and left-out elements, and the documents that still need a record |
+| `extract_diagrams` | `job`, optional `namespace`, optional `paths`, optional `reference` | counts of drawings, edges and pictures, the first gaps and left-out elements, and the documents that still need a record |
 | `list_diagram_elements` | `job`, optional `state`, `offset`, `limit` | a page of at most 100 shapes and pictures |
 | `pending_pictures` | `job`, optional `limit` | a few pictures that wait for the assistant, each with the path of its file and the text around it |
 | `transcribe_pictures` | `job`, `pictures` | the state of each picture after the label check. One bad item applies none |
 | `coverage` | `job` | the run summary of that job, with the [bloat counts](#bloat-counts) |
-| `decide` | `job` | the run summary after code and Jev, and the Jev counts of this run |
+| `decide` | `job`, optional `reference` | the run summary after code, optional [decision reuse](#reusing-published-decision-records) and Jev, and the run counts |
 | `pending_decisions` | `job`, optional `limit` | a few decisions that wait for Claude, each with its options and a short excerpt |
 | `answer_decisions` | `job`, `answers` (each an `id`, `choice`, `reason` and optional `confirmed` labels for a picture check) | counts after the answers. One bad answer applies none |
 | `person_queue` | `job` | the items for a person, each with the path of its draft card |
 | `run_apispec` | `job`, `out`, `product`, optional `id_prefix` | the counts of the [API records](#api-specifications) |
 | `find_gaps` | `corpus`, optional `scope`, `eval_reports` | the [gap map](#the-gap-map): counts and short lists |
-| `place_record` | `job`, `corpus`, `scope`, `elements` | counts of the [placements](#placement) and the first ten |
+| `place_record` | `job`, `corpus`, `scope`, `elements`, optional `reference` | counts of the [placements](#placement) and the first ten |
 | `pending_changes` | `job`, optional `limit` | a few placements that wait for [a change](#changes) of the assistant |
 | `write_changes` | `job`, `changes` | counts after the changes. One bad change applies none |
 
-The two paths of `scan_folder`, the `out` folder of `run_apispec`, the `corpus` folder and the
-`eval_reports` folder must be absolute. The `paths` of the three extractions are ledger paths. The
+The two paths of `scan_folder`, the `out` folder of `run_apispec`, the `corpus` folder, the
+`eval_reports` folder and the optional `reference` path must be absolute. The `paths` of the three extractions are ledger paths. The
 tools return ids, counts and short lists. They never return a whole file, sheet or document, or the
 bytes of a picture. The summaries hold file names. `pending_decisions` holds the first rows or lines
 of a file or the rows of a [sheet question](#sheet-questions). In a job that an earlier release
@@ -205,6 +206,7 @@ Each entry holds these fields.
 | `decided_by` | the actor that decided the state: `code`, `pin`, `jev`, `claude` or `person`. Empty while the file is `ambiguous` |
 | `decision` | the id of the [ladder decision](#the-escalation-ladder) on the file, if one exists |
 | `failed_handler` | the handler that failed on the file, kept on an `unhandled` entry after an extraction failure until a later run or decision clears it |
+| `reused` | the [provenance](#authority-order-cancellation-and-provenance) of a handler answer that came from a published record |
 
 ### The gate
 
@@ -1079,7 +1081,8 @@ failed check. The diagram ledger lists it as a `gap` with the role `content chec
 
 The SHA-256 of its bytes names a picture. Every copy of it, in any file, is one picture with one
 decision. A later job of the same jobs directory and namespace uses the settled decision and
-transcription of an earlier job.
+transcription of an earlier job. It does not keep a `decoration` that came from a
+[published record](#reusing-published-decision-records) for later jobs.
 
 A transcription that a job kept before code [masked secrets](#secrets-inside-text) is not read.
 This applies to the job that made it and to every later job. Its picture waits to be judged or
@@ -1299,6 +1302,8 @@ handler takes an `ambiguous` file, [whether a picture is decoration](#how-a-pict
 transcribed text is right, whether a [grey-zone passage](#the-grey-zone) of a record is bloat,
 the two [sheet questions](#sheet-questions), and [where an element of a record belongs](#placement).
 `decisions.jsonl` also records three direct person/queue kinds (`check`, `restore` and `card`).
+With `--reference`, a [published answer](#reusing-published-decision-records) can settle a decision
+before it goes to a model.
 The diagram of this section shows the first kind.
 
 ```mermaid
@@ -1594,6 +1599,100 @@ JSON with the number settled, a count for each rule and `left_for_person`. A fai
 is never settled by it, because the second look needs a new look at the picture. `--dry-run`
 prints the same summary and writes nothing. A second run settles nothing more.
 
+### Reusing published decision records
+
+Later ingest runs can reuse settled answers from published decision records.
+Pass `--reference PATH` to `decide`, `diagrams` or `place`.
+In MCP, pass the absolute `reference` argument to `decide`, `extract_diagrams` or `place_record`.
+Without `--reference`, the engine keeps its default behavior and uses only the local picture cache.
+
+Each command takes `--reference` on its own.
+`diagrams` and `decide` compare the answer from the local picture cache with the reference.
+So `decide --reference` also applies a published correction to a picture that an earlier `diagrams` run took from the cache.
+The reference replaces the local answer when it matches the exact picture bytes with equal or higher authority.
+A local transcription stays when the reference says `content`.
+A code rule can also answer for a picture, such as one in a page header.
+The reference then adds no answer for a picture that the local cache does not hold.
+It replaces a cached answer only if it disagrees with that answer and agrees with the code rule.
+So a published `decoration` removes a cached transcription when the code rule leaves the picture out.
+A published `content` replaces a cached `decoration` when the code rule keeps the picture, as for a drawing preview.
+
+The `--reference` path accepts three inputs:
+
+- a compiled JSON reference index;
+- a single published `decisions.jsonl` file;
+- a corpus directory that holds `ingest-runs/<scope>/<job>/decisions.jsonl` files.
+
+Use `hiveingest build-reference` to compile one or more sources into a compact index file.
+Pass an existing index file alongside new `decisions.jsonl` files to update it.
+
+```bash
+hiveingest build-reference /path/to/corpus --out /path/to/reference-index.json
+hiveingest diagrams <job> --reference /path/to/reference-index.json
+hiveingest decide <job> --reference /path/to/reference-index.json
+hiveingest place <job> 'acme/doc/widgets@v1.0#t1' --corpus /path/to/corpus --scope acme --reference /path/to/reference-index.json
+```
+
+The compiled index is deterministic and grouped by decision kind.
+Each entry stores only structured fields: decision kind, content fingerprints, settled choice, actor and authority rank.
+It also stores Jev model id and confidence, source job id, source decision id, timestamp and cancellation state.
+It never stores raw passage text, OCR prose, file paths or secrets.
+
+The index holds first-hand answers only.
+A decision that was itself settled from a reference is not indexed again.
+So a correction of the original decision is never undone by a later reuse of the old answer.
+When a person or a standing rule later replaces a reused answer, the new answer is first-hand.
+
+#### Content fingerprints
+
+The engine matches items across runs with durable content fingerprints.
+Exact fingerprints always take priority over perceptual or near matches.
+
+A near or perceptual match can only settle an answer that leaves nothing out.
+That answer is `keep` for `bloat` and `content` for `picture`.
+A `remove` or `decoration` answer is reused only on an exact match.
+
+| Decision kind | Exact fingerprint | Near or perceptual fingerprint |
+|---|---|---|
+| `picture` | SHA-256 of the raw picture bytes | 64-bit combined horizontal and vertical dHash (Hamming distance at most 4; blank pictures get none) |
+| `bloat` | SHA-256 of the normalized passage tokens (and legacy `ref` key) | 64-band MinHash over normalized word pairs (at most 12 bands differ, at least 8 tokens, length ratio at least 0.75, identical technical identifier digest) |
+| `handler` | SHA-256 of file hash, format and options (plus path-free excerpt hash) | none |
+| `header-row`, `title-row` | SHA-256 of kind, options and path-free sheet context | none |
+| `placement` | SHA-256 of scope, candidate options and version-free element content | none |
+| `edge`, `text` | SHA-256 of kind, normalized instructions and path-free evidence | none |
+
+#### Authority order, cancellation and provenance
+
+The resolver enforces a strict authority order: `person` > `claude` > `jev` > `code`.
+Higher authority always beats lower authority, even when the lower-authority record is newer.
+Between equal-authority records for the same fingerprint, the newer timestamp wins.
+
+Corrections and cancellations stop errors from replaying:
+
+- A higher-authority decision supersedes earlier lower-authority answers for the same fingerprint.
+- A person `restore` decision supersedes an earlier `bloat` removal on that passage with `keep`.
+- A handler answer of `exclude`, `needs-handler` or `rescan`, and a placement answer of `exclude`, cancel earlier lower-or-equal-authority answers.
+
+Every reused decision writes full provenance into `decisions.jsonl`.
+These outputs hold it too:
+
+- `ledger.jsonl`, for a handler;
+- `diagrams/ledger.jsonl`, for a picture or a rejected edge;
+- a diagram record, in the review of an edge or a transcribed text;
+- an element ledger, for a removed passage;
+- `placements.jsonl`, for a placement.
+
+A kept passage and a sheet question hold it only in `decisions.jsonl`.
+Provenance names `source_job_id`, `source_decision_id`, `original_actor`, `match_kind` (`exact`, `perceptual` or `near`), and `model` plus `confidence` for Jev decisions.
+The run summary counts reused decisions under `ladder.reused`.
+
+#### Safety boundaries for reuse
+
+Two hard rules protect every reused decision:
+
+1. Credential-like or withheld content is never indexed and never reused.
+2. Reused answers obey the keep-only and text-safety limits of [the two floors](#the-two-floors-of-a-jev-answer). A reused Jev, Claude or code decision never settles `bloat` as `remove` or `text` as `wrong`. Only an authoritative `person` decision settles those choices.
+
 ### The Jev key
 
 `decide`, `place` and `replay-calibrate`, and the MCP tools `decide` and `place_record`, read the
@@ -1832,7 +1931,7 @@ derivation and the pictures by what became of them.
 Each group names at most ten files and counts the rest. An extraction returns
 [a summary of its own](#what-an-extraction-returns). The summary also holds the count for each
 handler, the count for each deciding actor, the ladder counts (including `settled_by_rule` counts
-per standing rule), unused pins, extension mismatches,
+per standing rule and `reused` counts by match kind), unused pins, extension mismatches,
 family counts and the path of the full ledger.
 
 ## The job store
@@ -1845,8 +1944,11 @@ A [placement](#placement) adds `placement.json`, which names its corpus and scop
 [`placements.jsonl`](#the-placement-ledger). Each line of `decisions.jsonl` is the state of one
 decision: its kind, its files, its options, its status and its steps. A decision on a passage, a
 restore or a placement also names its elements. A placement also holds its masked element, what
-code found in the corpus and the change. A step names its actor. A Jev step also holds the model,
-the question, the state that was sent, the answer and the probabilities. The last line of a decision
+code found in the corpus and the change. A line also holds the
+[content fingerprints](#content-fingerprints) that code computed, and the provenance of a
+[reused](#reusing-published-decision-records) answer. A step names its actor. The step of a Jev call
+also holds the model, the question, the state that was sent, the answer and the probabilities. A
+`reused` step holds the answer and its provenance. The last line of a decision
 counts. After each ladder command and each extraction, `ledger.jsonl` holds the current states and
 their actors. The diagram run adds
 [`diagrams/`](#where-the-diagram-records-are).
@@ -1874,6 +1976,8 @@ creates each job directory with access for its owner only.
 | `routing.py` | the handler decision: code rules, then Jev. `decide` then asks the diagram questions and the bloat questions, and puts the sheet questions to Jev |
 | `excerpt.py` | read the start of a file for the routing decision |
 | `jev.py` | the key and the Jev client, on `hivegen.systemone` |
+| `fingerprints.py` | durable exact, perceptual and near-match content fingerprints for cross-run decision reuse |
+| `reference.py` | compile and query published corpus decision records with authority ranking, cancellation and safety guards |
 | `replay.py` | replay saved person/Claude decisions from `decisions.jsonl` to calibrate a candidate Jev model |
 | `queues.py`, `drafts.py` | the decisions for Claude, the person queue and its draft cards |
 | `placement/` | the corpus reader, the gap map, the technical names, the candidate cards, the placement question, the changes and the placement ledger |

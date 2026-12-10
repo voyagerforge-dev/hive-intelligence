@@ -105,7 +105,14 @@ def entry(decision: Decision, decisions: Sequence[Decision]) -> dict[str, object
     person = next((d.choice for d in decisions
                    if d.id == override and d.person_kind == CARD_OVERRIDE and d.status == DECIDED),
                   None)
-    return {
+    prob = None
+    if said:
+        probs = said.get("probabilities")
+        if isinstance(probs, dict) and said["answer"] in probs:
+            prob = probs[said["answer"]]
+        else:
+            prob = said.get("confidence")
+    row: dict[str, object] = {
         "element": decision.ref,
         "decision": decision.id,
         "scope": decision.placement["scope"],
@@ -113,7 +120,7 @@ def entry(decision: Decision, decisions: Sequence[Decision]) -> dict[str, object
         "status": decision.status,
         "actor": decision.actor,
         "jev_answer": said["answer"] if said else None,
-        "probability": said["probabilities"][said["answer"]] if said else None,
+        "probability": prob,
         "target": target(decision),
         "outcome": outcome(decision),
         "text": written.get("text"),
@@ -121,6 +128,9 @@ def entry(decision: Decision, decisions: Sequence[Decision]) -> dict[str, object
         "override": override,
         "person": person,
     }
+    if decision.reused:
+        row["reused"] = dict(decision.reused)
+    return row
 
 
 def counts(decisions: Sequence[Decision]) -> dict[str, object]:

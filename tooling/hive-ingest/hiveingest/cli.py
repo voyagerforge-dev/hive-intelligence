@@ -36,6 +36,7 @@ from hiveingest.placement.changes import pending_changes, write_changes
 from hiveingest.placement.corpus import PlacementError
 from hiveingest.placement.gaps import find_gaps
 from hiveingest.placement.place import place_record
+from hiveingest.reference import ReferenceError, build_reference
 from hiveingest.registry import ClaimConflictError
 from hiveingest.replay import (
     DEFAULT_MAX_SPEND,
@@ -48,8 +49,9 @@ from hiveingest.sheets.extract import extract_sheets
 from hiveingest.summary import coverage
 
 REFUSALS = (JobError, LedgerGateError, RoutingError, ClaimConflictError, ScanError,
-            LadderError, LadderStopped, LadderBug, ConverterUnavailable, ExtractError,
-            DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError, PlacementError)
+            LadderError, LadderStopped, LadderBug, ReferenceError, ConverterUnavailable,
+            ExtractError, DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError,
+            PlacementError)
 
 
 def default_jobs_dir() -> Path:
@@ -94,6 +96,10 @@ def _parser() -> argparse.ArgumentParser:
     diagrams.add_argument("job")
     diagrams.add_argument("paths", nargs="*", help="ledger paths; without any, every new file")
     diagrams.add_argument("--namespace", help="client or product that starts every record id")
+    diagrams.add_argument(
+        "--reference", default=None,
+        help="compiled reference index, published decisions.jsonl, or corpus directory with "
+             "ingest-runs/ for cross-run decision reuse")
     shapes = commands.add_parser("diagram-elements", help="a page of the shapes and pictures")
     shapes.add_argument("job")
     shapes.add_argument("--state", help="'recorded', 'left out' or 'gap'")
@@ -110,6 +116,10 @@ def _parser() -> argparse.ArgumentParser:
     ladder.add_argument("job")
     ladder.add_argument("--model", default=MODEL,
                         help=f"exact calibrated Jev model id (default {MODEL})")
+    ladder.add_argument(
+        "--reference", default=None,
+        help="compiled reference index, published decisions.jsonl, or corpus directory with "
+             "ingest-runs/ for cross-run decision reuse")
     waiting = commands.add_parser("pending", help="the decisions that wait for Claude")
     waiting.add_argument("job")
     waiting.add_argument("--limit", type=int, default=queues.PENDING_LIMIT)
@@ -159,6 +169,20 @@ def _parser() -> argparse.ArgumentParser:
     place.add_argument("--scope", required=True, help="the client or product to place in")
     place.add_argument("--model", default=MODEL,
                        help=f"exact calibrated Jev model id (default {MODEL})")
+    place.add_argument(
+        "--reference", default=None,
+        help="compiled reference index, published decisions.jsonl, or corpus directory with "
+             "ingest-runs/ for cross-run decision reuse")
+    ref_build = commands.add_parser(
+        "build-reference",
+        help="compile published decisions.jsonl files into a compact per-kind reference index")
+    ref_build.add_argument(
+        "sources", nargs="+",
+        help="published decisions.jsonl files, existing reference indices, or corpus directories "
+             "containing ingest-runs/")
+    ref_build.add_argument(
+        "--out", required=True,
+        help="output JSON path for the compiled per-kind reference index")
     replay = commands.add_parser(
         "replay-calibrate",
         help="replay person/Claude decisions from decisions.jsonl against a candidate Jev model",
@@ -223,7 +247,8 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
         return list_elements(
             store, args.job, args.document, args.state, args.offset, args.limit)
     if args.command == "diagrams":
-        return extract_diagrams(store, args.job, args.namespace, args.paths or None)
+        return extract_diagrams(
+            store, args.job, args.namespace, args.paths or None, reference=args.reference)
     if args.command == "diagram-elements":
         return list_diagram_elements(store, args.job, args.state, args.offset, args.limit)
     if args.command == "pictures":
@@ -237,7 +262,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "apispec":
         return run_apispec(store, args.job, args.out, args.product, args.id_prefix, args.plugin)
     if args.command == "decide":
-        return decide(store, args.job, connect, model=args.model)
+        return decide(store, args.job, connect, model=args.model, reference=args.reference)
     if args.command == "pending":
         return queues.pending(store, args.job, args.limit)
     if args.command == "queue":
@@ -254,7 +279,9 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
         return find_gaps(args.corpus, args.scope, args.eval_reports)
     if args.command == "place":
         return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
-                            model=args.model)
+                            model=args.model, reference=args.reference)
+    if args.command == "build-reference":
+        return build_reference(args.sources, args.out)
     if args.command == "replay-calibrate":
         return replay_calibrate(
             args.decisions, args.model, args.out, connect,

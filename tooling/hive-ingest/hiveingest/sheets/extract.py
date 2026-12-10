@@ -19,7 +19,7 @@ from typing import cast
 
 import msoffcrypto
 
-from hiveingest import extraction, ledger, masking
+from hiveingest import extraction, fingerprints, ledger, masking
 from hiveingest import records as store_files
 from hiveingest.credentials import named_like_keys
 from hiveingest.detect import EXCEL_PASSWORD, protected_but_readable
@@ -86,6 +86,9 @@ def _ask(store: JobStore, job_id: str, files: Sequence[ledger.Entry], record: Re
         why = f"sheet {sheet}, row {asked.row}: {asked.why}"
         judged = {} if seen is None else {"state": bounded(
             {"path": shown(first["path"]), "format": first["format"], **seen}, STATE_BYTES)}
+        if "state" in judged:
+            decision.fingerprints = fingerprints.sheet_fingerprints(
+                asked.kind, list(decision.options), judged["state"])
         decision.step(CODE, "escalated", sheet=asked.sheet, row=asked.row, why=why, **judged)
         if seen is None:
             decision.to_person(UNHANDLED_FILE, list(decision.options), why)
