@@ -75,8 +75,8 @@ hiveingest coverage <job>
 | `place <job> <element> ... --corpus DIR --scope NAME [--model ID] [--reference PATH]` | [places](#placement) elements of records in a corpus |
 | `build-reference <source> ... --out FILE` | compiles published `decisions.jsonl` files or corpus `ingest-runs/` into a compact per-kind [reference index](#reusing-published-decision-records) |
 | `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
-| `changes <job> [--limit N]` | prints the placements that wait for [a change](#changes) (`--limit` defaults to 5) |
-| `write <job> <file>` | takes a JSON file with a list of changes |
+| `changes <job> [--limit N]` | prints the placements that wait for a target or [a change](#changes) (`--limit` defaults to 5) |
+| `write <job> <file>` | takes a JSON file with a list of changes and deferred targets |
 | `serve` | runs the MCP server over stdio |
 
 These options go before the command.
@@ -116,8 +116,8 @@ claude mcp add hive-ingest -- hiveingest --docling-url http://127.0.0.1:5001 ser
 | `run_apispec` | `job`, `out`, `product`, optional `id_prefix` | the counts of the [API records](#api-specifications) |
 | `find_gaps` | `corpus`, optional `scope`, `eval_reports` | the [gap map](#the-gap-map): counts and short lists |
 | `place_record` | `job`, `corpus`, `scope`, `elements`, optional `reference` | counts of the [placements](#placement) and the first ten |
-| `pending_changes` | `job`, optional `limit` | a few placements that wait for [a change](#changes) of the assistant |
-| `write_changes` | `job`, `changes` | counts after the changes. One bad change applies none |
+| `pending_changes` | `job`, optional `limit` | a few placements that wait for a target or [a change](#changes) |
+| `write_changes` | `job`, `changes` | counts after the changes and deferred targets. One bad item applies none |
 
 The two paths of `scan_folder`, the `out` folder of `run_apispec`, the `corpus` folder, the
 `eval_reports` folder and the optional `reference` path must be absolute. The `paths` of the three extractions are ledger paths. The
@@ -131,8 +131,8 @@ the text of each element that has one, also of a [tracked change](#tracked-chang
 `list_diagram_elements` returns up to 200 characters of the text of a shape or picture element.
 `pending_decisions` and `person_queue` name the edge or the transcribed text that an item is about.
 `pending_pictures` returns the text around a picture, and the assistant opens the picture file
-itself. For a [placement](#placement), `pending_decisions` and `pending_changes` return the element
-and the paths of cards, and the assistant opens the cards itself. So the assistant sees these, apart
+itself. For a [placement](#placement), `pending_changes` returns the element and the card paths.
+The assistant opens the cards itself. So the assistant sees these, apart
 from what the [credential check](#what-the-credential-check-keeps-from-a-model) withholds. A refusal of
 `run_apispec` can quote a name or a reference from a specification. The URL of docling-serve comes
 from the command line only. A tool call cannot change where the extraction sends the files.
@@ -344,8 +344,8 @@ Code masks these texts:
   before it cuts them short;
 - the text of a failure, of a failed check and of a card override, and the reason of an answer to a
   decision or of a [restore](#restore-an-element);
-- the element that [placement](#placement) reads, the title and description of a card in its
-  question, and the text and reason of a [change](#changes);
+- the element that [placement](#placement) reads, the title, description and bounded body excerpt of
+  each non-withheld card in its question, and the text and reason of a [change](#changes);
 - API records, which [hive-apispec](hive-apispec.md#possible-credentials) masks.
 
 Code reads each cell formula and each defined name in two ways: as written, and with its strings
@@ -1421,8 +1421,8 @@ Two safety invariants apply under every model id:
 | Probability | What happens |
 |---|---|
 | `act` or more (and in `alone`) | Jev decides |
-| `lean` to under `act` (or outside `alone`) | Jev leans; the next step decides (for `bloat`, `bloat-safe-keep` settles `keep`; for other kinds, Claude decides and a different answer is a disagreement settled by a [standing rule](#standing-disagreement-rules) or a person) |
-| under `lean` | Jev takes no side; the next step decides alone |
+| `lean` to under `act` (or outside `alone`) | Jev leans; the next step decides (for `bloat`, `bloat-safe-keep` settles `keep`; for `placement`, the item moves directly to `pending_changes`; for other kinds, Claude decides and a different answer is a disagreement settled by a [standing rule](#standing-disagreement-rules) or a person) |
+| under `lean` | Jev takes no side; the next step decides alone (for `placement`, the item moves directly to `pending_changes`) |
 
 The default model is `jev-1.13.0`, the validated model of the
 [System One contract](hive-serve.md#semantic-layer-optional-off-by-default), which keeps `act=0.93`
@@ -1748,7 +1748,6 @@ says "open question", "to be confirmed" or "not documented" in any case, or `TOD
 
 ```bash
 hiveingest place <job> 'acme/doc/widgets@v1.0#t1' --corpus /path/to/corpus --scope acme
-hiveingest pending <job>
 hiveingest changes <job>
 hiveingest write <job> changes.json
 ```
@@ -1794,37 +1793,65 @@ technical name.
 
 ### Candidate cards and the question
 
-Code offers at most eight cards of the scope. A correction card is never a candidate. The order is:
+Code offers up to ten cards of the scope.
+When scores at the tenth card are close, code keeps up to twelve cards.
+A correction card is never a candidate.
+Code ranks candidates in this order:
 
 1. a card that cites the element,
-2. a card that holds it,
-3. a card that shares its names, where a name of fewer elements weighs more,
-4. a card that cites its record,
-5. a card that shares its words.
+2. a card that holds the element,
+3. a card whose identifier, title or tags match a short document or component code of the element,
+4. a card that shares its technical names, where a name of fewer elements weighs more,
+5. a card that cites its record,
+6. a card that shares its words.
 
-For shared words, a rare word weighs more. A word in the file name, title, description or tags of a
-card weighs more. A word weighs less in a long card. A word that stands only inside a technical name
-of the element weighs less.
+Code reads short alphanumeric codes, such as `EX04`, `DC01` or `GAP15`, with a generic pattern.
+Codes in the record path, source path or section heading weigh more than codes in cell or body text.
+For shared words, a rare word weighs more.
+A word in the file name, title, description or tags of a card weighs more.
+A word weighs less in a long card.
+A word that stands only inside a technical name of the element weighs less.
 
-Jev gets one Choice question for each element. The options are the candidate cards, `new concept`
-and `duplicate, skip`. The state holds the masked element, and the id, title and description of each
-card, with the names that the card shares and whether it cites the element or its record. It holds
-at most 12,000 bytes. If no card is a candidate, code decides `new concept`.
+Jev gets one Choice question for each element.
+The options are the candidate cards, `new concept` and `duplicate, skip`.
+The state holds the masked element and each candidate card's id, title, description, shared names,
+matched codes, citation flag and bounded masked body excerpt.
+Code builds each body excerpt from headings and lines that hold the element's technical names first.
+It then adds leading body prose up to the per-card character budget.
+A placement question uses a dedicated 48,000-byte state budget.
+When the payload exceeds that budget, code trims the longest card bodies before it drops any item.
+If no card is a candidate, code decides `new concept`.
 
-The [floors](#the-two-floors-of-a-jev-answer) apply. Claude answers the rest with `pending` and
-`answer`, and Claude is not shown the answer of Jev. These checks also apply:
+The [floors](#the-two-floors-of-a-jev-answer) apply to each Jev answer.
+When Jev settles a placement at or above `act` with an allowed answer, the target stands.
+When Jev does not settle alone, code sets status `needs-target` and outcome
+`waiting for card writer`.
+This covers answers below `act`, abstentions, transient errors and an empty `alone` list.
+Such placements skip `pending_decisions` and go straight to [`pending_changes`](#changes).
+These safety checks also apply:
 
-- If an element reads like it holds a credential, it goes to a person as a failed check, and no
-  model sees it.
-- A title or description of a card that reads like a credential is left out of the question. If a
-  card reads like it holds a credential, the tools withhold its path.
-- If Jev or Claude says `duplicate, skip`, but no card of the scope holds some name of the element,
-  the check fails and a person settles it.
+- If an element reads like it holds a credential, it goes to a person as a failed check.
+  No model sees it.
+- If a card reads like it holds a credential, code omits its body excerpt and withholds its path.
+- Code filters credential-like lines and masks secrets in every included card title, description and
+  body excerpt before Jev sees the question.
+- If Jev or the writer chooses `duplicate, skip` while a technical name is missing, the check fails.
+  A person then settles the placement.
 
 ### Changes
 
-Claude reads the chosen card and writes the change. `pending_changes` lists a few of the placements
-that wait, each with the card, the changes allowed and, in `chosen_by`, who chose the place.
+Claude reads the target card - or ranked candidate cards - and writes the change in one pass.
+`pending_changes` lists a few waiting placements at a time.
+Each item sets `needs_target` to `false` or `true`.
+
+- When `needs_target` is `false`, a target already stands.
+  The item names `target`, `chosen_by`, `card` (or `card_withheld`), `holds`, `missing` and
+  `allowed`.
+- When `needs_target` is `true`, the card writer chooses the target and writes the change together.
+  The item lists `allowed_targets`, `allowed` and `candidates`.
+  Code orders `candidates` by Jev's probability distribution when available, or by candidate rank.
+  Each candidate entry holds `target`, `card` (or `card_withheld`), `holds`, `missing` and
+  `allowed`.
 
 | Place | The element is | Changes allowed |
 |---|---|---|
@@ -1832,24 +1859,41 @@ that wait, each with the card, the changes allowed and, in `chosen_by`, who chos
 | a card | held | `extend`, `correct`, and `fill a gap` if the card has an [open question](#open-questions) |
 | a card | unknown | `fill a gap`, `extend`, `correct` |
 | `new concept` | a gap, held or unknown | `fill a gap`, because a new card fills a gap in the corpus |
+| `duplicate, skip` | any | none (give `target` and `reason` with no `change` or `text`) |
 
-Each change is an `id`, a `change`, its `text` and a `reason`:
+For a settled placement, give `id`, `change`, `text` and `reason`:
 
 ```json
 [{"id": "d-0001", "change": "extend", "text": "The queue is WIDGET_IN_Q.", "reason": "same interface"}]
 ```
 
-- A `correct` change contradicts the card. It goes to the person queue as a card override, with a
-  draft in the shape of a correction. The person answers `accept` or `reject`.
-- If Jev chose the place and it is wrong, give `dispute` with another option and a reason, in place
-  of a change. This is a disagreement of Jev and Claude, so a person settles the place.
-- You cannot dispute a place that Claude, code or a person chose. The tool refuses it.
+For a placement with `needs_target: true`, give `target` in the same item:
+
+```json
+[
+  {"id": "d-0002", "target": "clients/acme/memory/m01-vendor-interfaces", "change": "extend", "text": "The queue is WIDGET_IN_Q.", "reason": "matching component"},
+  {"id": "d-0003", "target": "duplicate, skip", "reason": "card already states this queue"}
+]
+```
+
+- A `correct` change contradicts the card.
+  It goes to the person queue as a card override draft, and a person answers `accept` or `reject`.
+- Choosing `target: "duplicate, skip"` runs the duplicate check.
+  If the corpus lacks any technical name of the element, the check fails and a person settles it.
+- If Jev settled the place (`chosen_by` is `jev`) and it is wrong, give `dispute`, another option
+  and `reason` in place of a change.
+  This creates a disagreement for a person to settle.
+- You cannot dispute a place that Claude, code or a person chose, or a placement with
+  `needs_target: true`.
+  The tool refuses it.
 
 ### The placement ledger
 
-`placements.jsonl` in the job directory has one line for each placement: the element, the scope,
-whether it is held, the status, the actor, the answer and probability of Jev, the target, the
-outcome, the text and reason of the change, and the answer of a person to a correction.
+`placements.jsonl` in the job directory has one line for each placement.
+Each line records the element, scope, holding, status (including `needs-target`), actor, Jev answer
+and probability.
+It also records the target, outcome (including `waiting for card writer`), change text, reason and
+any person verdict on a correction.
 `decisions.jsonl` keeps each step, as for every decision of the ladder.
 
 ## API specifications

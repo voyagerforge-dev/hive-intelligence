@@ -84,7 +84,11 @@ def ladder_counts(job: Job) -> dict[str, object]:
     return {
         "decisions": len(job.decisions),
         "waiting_for_jev": sum(1 for d in job.decisions if d.status == ladder.OPEN),
-        "waiting_for_claude": sum(1 for d in job.decisions if d.status == ladder.WAITING_CLAUDE),
+        "waiting_for_claude": sum(
+            1 for d in job.decisions
+            if d.status == ladder.WAITING_CLAUDE and d.kind != ladder.PLACEMENT
+        ),
+        "waiting_for_card_writer": sum(1 for d in job.decisions if placement.needs_target(d)),
         "person_queue": queue_counts(job.decisions),
         "settled_by_rule": rule_counts(job.decisions),
         "reused": reused_counts(job.decisions),
@@ -155,7 +159,12 @@ def _sheets(job: Job) -> dict[str, object]:
 def _placements(job: Job) -> dict[str, object]:
     """Where the placements of elements stand."""
     found = placement.placements(job.decisions)
-    return {"elements": len(found), **placement.counts(found)}
+    return {
+        "elements": len(found),
+        **placement.counts(found),
+        "changes_waiting": sum(1 for d in found if placement.waits_for_change(d)),
+        "needs_target": sum(1 for d in found if placement.needs_target(d)),
+    }
 
 
 def summarise(job: Job) -> dict[str, object]:

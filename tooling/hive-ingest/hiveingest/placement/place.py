@@ -1,25 +1,29 @@
 """`place_record`: where each element of a record belongs in a corpus.
 
 Code finds the candidate cards. Jev picks one of them, `new concept` or `duplicate, skip`, with
-one Choice question for each element, and the ladder reads its answer against the floors. Claude
-takes what Jev does not settle. Only the masked element and the title and description of each
-candidate card go into a question. An element that reads like it holds a credential goes to a
-person, and no model sees it.
+one Choice question for each element, and the ladder reads its answer against the floors. What Jev
+does not settle alone goes directly to the card-writing step (`pending_changes` / `write_changes`)
+with ranked candidate cards, so no separate pre-writing turn is needed. Only the masked element
+and the title, description and bounded masked body excerpt of each non-withheld candidate card go
+into a question. An element that reads like it holds a credential goes to a person, and no model
+sees it.
 
 A job places against one corpus and one scope. Each element is placed once in a job.
 """
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
+from typing import Any
 
-from hivegen.systemone import SystemOne, SystemOnePermanent
+from hivegen.systemone import SystemOne, SystemOnePermanent, json_bytes
 
 from hiveingest import fingerprints, masking
 from hiveingest.credentials import holds_credentials
-from hiveingest.excerpt import STATE_BYTES, bounded
+from hiveingest.excerpt import bounded
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     CODE,
@@ -28,7 +32,9 @@ from hiveingest.ladder import (
     FAILED_CHECK,
     JEV,
     MODEL,
+    NEEDS_TARGET,
     NEW_CONCEPT,
+    WAITING_CLAUDE,
     Decision,
     LadderStopped,
     Thresholds,
@@ -52,8 +58,13 @@ INSTRUCTIONS = (
     "everything that the element says.")
 _NEW = "None of the cards is about its subject: it needs a card of its own."
 _SKIP = "A card already says everything that the element says: nothing is to be written."
+# Dedicated byte budget for placement questions (element plus bounded masked candidate card bodies).
+PLACEMENT_STATE_BYTES = 48_000
 # How much of an element and of a card goes into a question.
 _CELLS, _CELL_CHARS, _TEXT_CHARS, _TITLE_CHARS, _ABOUT_CHARS, _NAMES = 40, 300, 1500, 160, 240, 12
+_BODY_CHARS = 4_000
+_MIN_PARTIAL_LINE = 80
+_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 
 
 def withheld(card: Card) -> bool:
@@ -66,6 +77,113 @@ def _line(text: str, limit: int) -> str:
     return "" if holds_credentials([text]) else masking.message(text)[:limit]
 
 
+def _body_excerpt(card: Card, item: elements.Item, limit: int = _BODY_CHARS) -> str:
+    """Bounded masked excerpt of a non-withheld card body.
+
+    Never returns text for a credential-like card. Prioritizes lines holding the element's
+    technical names (with their section headings), then remaining headings, then leading body
+    prose in original reading order.
+    """
+    if withheld(card) or limit <= 0 or not card.body.strip():
+        return ""
+    raw_lines = [line for line in card.body.splitlines() if not holds_credentials([line])]
+    if not raw_lines:
+        return ""
+    masked_lines, _ = masking.lines(raw_lines)
+    kept = [
+        line.strip()
+        for line in masked_lines
+        if line.strip() and not holds_credentials([line])
+    ]
+    if not kept:
+        return ""
+
+    wanted = {name.casefold() for name in item.names}
+    is_heading: list[bool] = []
+    nearest_heading: list[int | None] = []
+    has_name: list[bool] = []
+    current_heading: int | None = None
+    for idx, line in enumerate(kept):
+        heading = bool(_HEADING.match(line))
+        is_heading.append(heading)
+        if heading:
+            current_heading = idx
+            nearest_heading.append(None)
+        else:
+            nearest_heading.append(current_heading)
+        has_name.append(bool(wanted and (wanted & identifiers.words(line))))
+
+    selected: dict[int, str] = {}
+    used = 0
+
+    def add(pos: int) -> bool:
+        nonlocal used
+        if pos in selected:
+            return True
+        line = kept[pos]
+        sep = 1 if selected else 0
+        avail = limit - used - sep
+        if avail <= 0:
+            return False
+        if len(line) <= avail:
+            selected[pos] = line
+            used += sep + len(line)
+            return True
+        if avail >= _MIN_PARTIAL_LINE:
+            clipped = line[:avail].rstrip()
+            if clipped:
+                selected[pos] = clipped
+                used += sep + len(clipped)
+                return True
+        return False
+
+    for pos, matched in enumerate(has_name):
+        if matched:
+            parent = nearest_heading[pos]
+            if parent is not None:
+                add(parent)
+            add(pos)
+    for pos, heading in enumerate(is_heading):
+        if heading:
+            add(pos)
+    for pos in range(len(kept)):
+        if not add(pos) and limit - used < _MIN_PARTIAL_LINE:
+            break
+
+    if not selected:
+        return ""
+    excerpt = "\n".join(selected[pos] for pos in sorted(selected))
+    excerpt = masking.message(excerpt)[:limit].strip()
+    if not excerpt or holds_credentials(excerpt.splitlines()):
+        return ""
+    return excerpt
+
+
+def _bounded_placement(question: dict[str, Any],
+                       limit: int = PLACEMENT_STATE_BYTES) -> dict[str, Any]:
+    """Fit a placement state into `limit` bytes by shrinking candidate bodies before dropping items."""
+    state_copy = json.loads(json.dumps(question))
+    cards = state_copy.get("cards")
+    if isinstance(cards, list):
+        while json_bytes(state_copy) > limit:
+            with_body = [card for card in cards if isinstance(card, dict) and card.get("body")]
+            if not with_body:
+                break
+            excess = json_bytes(state_copy) - limit
+            longest = max(with_body, key=lambda card: len(str(card["body"])))
+            body = str(longest["body"])
+            step = max(64, (excess + len(with_body) - 1) // len(with_body))
+            if step >= len(body):
+                longest.pop("body", None)
+            else:
+                trimmed = body[:-step].rstrip()
+                if trimmed:
+                    longest["body"] = trimmed
+                else:
+                    longest.pop("body", None)
+    return bounded(state_copy, limit)
+
+
 def _element(item: elements.Item) -> dict:
     held: dict = {"record": item.record, "section": item.section, "kind": item.type}
     if item.fields:
@@ -75,10 +193,24 @@ def _element(item: elements.Item) -> dict:
     return held
 
 
-def _cards(found: list[Candidate]) -> list[dict]:
-    return [{"card": c.card.id, "title": _line(c.card.title, _TITLE_CHARS),
-             "description": _line(c.card.description, _ABOUT_CHARS),
-             "shares": c.shares[:_NAMES], "cites": c.cites} for c in found]
+def _cards(found: list[Candidate], item: elements.Item) -> list[dict[str, object]]:
+    entries: list[dict[str, object]] = []
+    for candidate in found:
+        card = candidate.card
+        entry: dict[str, object] = {
+            "card": card.id,
+            "title": _line(card.title, _TITLE_CHARS),
+            "description": _line(card.description, _ABOUT_CHARS),
+            "shares": candidate.shares[:_NAMES],
+            "cites": candidate.cites,
+        }
+        if candidate.codes:
+            entry["codes"] = list(candidate.codes)
+        excerpt = _body_excerpt(card, item, _BODY_CHARS)
+        if excerpt:
+            entry["body"] = excerpt
+        entries.append(entry)
+    return entries
 
 
 def _holding_of(item: elements.Item, card: Card) -> tuple[list[str], list[str]]:
@@ -113,7 +245,7 @@ def _decision(number: int, item: elements.Item, scope: Scope,
     if decision.placement["element"] is not None:
         decision.fingerprints = fingerprints.placement_fingerprints(
             scope.name, list(decision.options), decision.placement["element"])
-    question = {"task": TASK, "element": decision.placement["element"], "cards": _cards(found)}
+    question = {"task": TASK, "element": decision.placement["element"], "cards": _cards(found, item)}
     return decision, question
 
 
@@ -140,7 +272,12 @@ def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[
             state.check_duplicate(decision)
             return
     decision.step(CODE, "escalated", why=f"{len(cards)} candidate card(s)")
-    decision.ask_jev(jev(), bounded(question, STATE_BYTES), INSTRUCTIONS, floors, model=model)
+    decision.ask_jev(
+        jev(), _bounded_placement(question, PLACEMENT_STATE_BYTES), INSTRUCTIONS, floors, model=model)
+    if decision.status == WAITING_CLAUDE:
+        # Defer unsettled placements straight to pending_changes so the card writer picks target
+        # and writes the change in one pass, with no separate pre-writing decision turn.
+        decision.status = NEEDS_TARGET
     state.check_duplicate(decision)
 
 
@@ -176,7 +313,10 @@ def _summary(store: JobStore, job: Job, ids: list[str], before: int,
         "elements": len(here),
         "placed_before": before,
         **state.counts(here),
-        "waiting_for_claude": sum(1 for d in here if d.status == "waiting-claude"),
+        "waiting_for_claude": sum(
+            1 for d in here if d.status == WAITING_CLAUDE and not state.needs_target(d)
+        ),
+        "needs_target": sum(1 for d in here if state.needs_target(d)),
         "changes_waiting": sum(1 for d in here if state.waits_for_change(d)),
         "person_queue": queue_counts(job.decisions),
         "run": run,

@@ -7,16 +7,24 @@ from pathlib import Path
 
 import pytest
 from hivegen.corrections import correction_to_record
-from hivegen.systemone import SystemOnePermanent, SystemOneTransient
+from hivegen.systemone import SystemOnePermanent, SystemOneTransient, json_bytes
 
 from hiveingest import queues
 from hiveingest.cli import main
 from hiveingest.jobs import JobStore
-from hiveingest.ladder import LadderError, LadderStopped
-from hiveingest.placement import identifiers
+from hiveingest.ladder import (
+    NEEDS_TARGET,
+    LadderError,
+    LadderStopped,
+    Thresholds,
+)
+from hiveingest.placement import candidates, identifiers
+from hiveingest.placement import state as placement_state
 from hiveingest.placement.changes import pending_changes, write_changes
 from hiveingest.placement.corpus import PlacementError
-from hiveingest.placement.place import place_record
+from hiveingest.placement.place import PLACEMENT_STATE_BYTES, place_record
+from hiveingest.reference import build_reference
+from hiveingest.replay import replay_calibrate
 from hiveingest.summary import coverage
 from tests import builders as b
 from tests import corpusbuild as c
@@ -281,41 +289,81 @@ def test_a_second_call_asks_nothing_twice(store, tmp_path, root):
 
 # -- up the ladder -------------------------------------------------------------------------------
 
-def test_claude_decides_what_jev_is_unsure_of_and_reads_the_cards(store, tmp_path, root):
+def test_unsure_jev_defers_directly_to_card_writer_without_pending_decisions(
+        store, tmp_path, root):
     job = job_of(store, tmp_path, c.VENDOR)
-    place(store, job, root, sure(probability=0.5), c.row(1))
+    summary = place(store, job, root, sure(probability=0.5), c.row(1))
 
-    (waiting,) = queues.pending(store, job)["decisions"]
-    assert waiting["kind"] == "placement"
-    assert waiting["cards"][c.VENDOR_CARD] == str(root / f"{c.VENDOR_CARD}.md")
+    assert summary["waiting_for_claude"] == 0
+    assert summary["needs_target"] == 1
+    assert summary["changes_waiting"] == 1
+    assert summary["outcomes"] == {placement_state.FOR_WRITER: 1}
+    assert queues.pending(store, job)["decisions"] == []
+
+    (waiting,) = pending_changes(store, job)["changes"]
+    assert waiting["needs_target"] is True
+    assert waiting["target"] is None
+    assert waiting["chosen_by"] is None
+    assert c.VENDOR_CARD in waiting["allowed_targets"]
+    assert {NEW, DUPLICATE} <= set(waiting["allowed_targets"])
+    by_target = {cand["target"]: cand for cand in waiting["candidates"]}
+    assert by_target[c.VENDOR_CARD]["card"] == str(root / f"{c.VENDOR_CARD}.md")
+    assert by_target[c.VENDOR_CARD]["holds"] == ["Topic", "Service"]
+    assert by_target[c.VENDOR_CARD]["missing"] == ["Message"]
+    assert by_target[c.VENDOR_CARD]["allowed"] == [EXTEND, CORRECT]
     assert "probability" not in json.dumps(waiting)
-    queues.answer(store, job, [{"id": waiting["id"], "choice": c.VENDOR_CARD,
-                                "reason": "the card is about this queue"}])
 
+    with pytest.raises(LadderError, match="pending_changes"):
+        queues.answer(store, job, [{"id": waiting["id"], "choice": c.VENDOR_CARD, "reason": "r"}])
+
+    written = write_changes(store, job, [{
+        "id": waiting["id"], "target": c.VENDOR_CARD, "change": EXTEND,
+        "text": "The outbound message is ALL_LoadVendors.",
+        "reason": "the card is about this queue",
+    }])
+    assert written["written"] == 1
+    assert written["outcomes"] == {EXTEND: 1}
+    assert pending_changes(store, job)["count"] == 0
     placed = c.placements(store, job)[c.row(1)]
-    assert (placed["target"], placed["actor"]) == (c.VENDOR_CARD, "claude")
+    assert (placed["status"], placed["target"], placed["actor"], placed["outcome"]) == (
+        "decided", c.VENDOR_CARD, "claude", EXTEND)
 
 
-def test_a_claude_answer_against_a_leaning_jev_goes_to_a_person(store, tmp_path, root):
-    job = job_of(store, tmp_path, c.VENDOR)
-    place(store, job, root, sure(vendor=NEW, probability=0.85), c.row(1))
-    (waiting,) = queues.pending(store, job)["decisions"]
-    queues.answer(store, job, [{"id": waiting["id"], "choice": c.VENDOR_CARD, "reason": "r"}])
+def test_leaning_jev_and_empty_alone_defer_to_card_writer_in_one_pass(store, tmp_path, root):
+    job = job_of(store, tmp_path, c.VENDOR, c.GEAR)
+    # Row 1 leans below act floor (0.85); row 2 gets 0.99 but alone=() forbids settling alone.
+    place_record(
+        store, job, str(root), "acme", [c.row(1), c.row(2)],
+        sure(vendor=NEW, other=c.VENDOR_CARD, probability=0.85),
+        floors=Thresholds(act=0.93, lean=0.80, alone=()),
+    )
 
-    (item,) = queues.person_queue(store, job)["items"]
-    assert item["kind"] == "disagreement"
-    queues.settle(store, job, item["id"], c.VENDOR_CARD, "the vendor card")
+    assert queues.pending(store, job)["decisions"] == []
+    waiting = waiting_changes(store, job)
+    assert len(waiting) == 2
+    assert all(item["needs_target"] is True for item in waiting.values())
+    placed = c.placements(store, job)
+    assert placed[c.row(1)]["status"] == NEEDS_TARGET
+    assert placed[c.row(1)]["outcome"] == placement_state.FOR_WRITER
 
-    placed = c.placements(store, job)[c.row(1)]
-    assert (placed["target"], placed["actor"]) == (c.VENDOR_CARD, "person")
+    written = write_changes(store, job, [
+        {"id": waiting[c.row(1)]["id"], "target": c.VENDOR_CARD, "change": EXTEND,
+         "text": "Adds ALL_LoadVendors.", "reason": "vendor queue belongs on vendor card"},
+        {"id": waiting[c.row(2)]["id"], "target": NEW, "change": FILL,
+         "text": "Gears use GEARS_IN_Q.", "reason": "no existing card covers gears"},
+    ])
+    assert written["written"] == 2
+    assert written["person_queue"]["count"] == 0
+    assert c.placements(store, job)[c.row(1)]["target"] == c.VENDOR_CARD
+    assert c.placements(store, job)[c.row(2)]["target"] == NEW
 
 
 def test_the_draft_of_a_disputed_place_names_the_row_in_its_title(store, tmp_path, root):
     # A record gives many placements, so the file name alone does not tell them apart.
     job = job_of(store, tmp_path, c.VENDOR)
-    place(store, job, root, sure(vendor=NEW, probability=0.85), c.row(1))
-    (waiting,) = queues.pending(store, job)["decisions"]
-    queues.answer(store, job, [{"id": waiting["id"], "choice": c.VENDOR_CARD, "reason": "r"}])
+    place(store, job, root, sure(vendor=NEW, probability=0.99), c.row(1))
+    (waiting,) = pending_changes(store, job)["changes"]
+    write_changes(store, job, [{"id": waiting["id"], "dispute": c.VENDOR_CARD, "reason": "r"}])
 
     (item,) = queues.person_queue(store, job)["items"]
 
@@ -336,13 +384,19 @@ def test_the_drafts_of_failed_checks_name_their_rows_in_their_titles(store, tmp_
             item["draft"]).read_text(encoding="utf-8")
 
 
-def test_a_transient_jev_error_goes_to_claude(store, tmp_path, root):
+def test_a_transient_jev_error_defers_to_card_writer(store, tmp_path, root):
     job = job_of(store, tmp_path, c.VENDOR)
 
     summary = place(store, job, root, b.FakeJev(lambda s: SystemOneTransient("429")), c.row(1))
 
     assert summary["run"] == {"jev_asked": 1, "jev_transient_errors": 1}
-    assert summary["waiting_for_claude"] == 1
+    assert summary["waiting_for_claude"] == 0
+    assert summary["needs_target"] == 1
+    assert summary["changes_waiting"] == 1
+    assert queues.pending(store, job)["count"] == 0
+    (waiting,) = pending_changes(store, job)["changes"]
+    assert waiting["needs_target"] is True
+    assert waiting["candidates"][0]["target"] == c.VENDOR_CARD
 
 
 def test_a_permanent_jev_error_stops_the_run(store, tmp_path, root):
@@ -374,15 +428,22 @@ def test_a_duplicate_of_what_the_cards_hold_is_skipped(store, tmp_path, root):
     assert pending_changes(store, job)["count"] == 0
 
 
-def test_a_claude_duplicate_is_checked_too(store, tmp_path, root):
-    job = job_of(store, tmp_path, c.GEAR)
-    place(store, job, root, b.FakeJev(lambda s: (NEW, 0.3)), c.row(1))
-    (waiting,) = queues.pending(store, job)["decisions"]
+def test_a_writer_duplicate_is_checked_too(store, tmp_path, root):
+    job = job_of(store, tmp_path, c.GEAR, FULL)
+    place(store, job, root, b.FakeJev(lambda s: (NEW, 0.3)))
+    waiting = waiting_changes(store, job)
 
-    queues.answer(store, job, [{"id": waiting["id"], "choice": DUPLICATE, "reason": "r"}])
+    written = write_changes(store, job, [
+        {"id": waiting[c.row(1)]["id"], "target": DUPLICATE, "reason": "already covered"},
+        {"id": waiting[c.row(2)]["id"], "target": DUPLICATE, "reason": "all names held"},
+    ])
 
+    assert written["skipped"] == 1
+    assert written["written"] == 0
     (item,) = queues.person_queue(store, job)["items"]
     assert item["kind"] == "failed-check"
+    assert c.placements(store, job)[c.row(1)]["target"] is None
+    assert c.placements(store, job)[c.row(2)]["outcome"] == DUPLICATE
 
 
 # -- secrets -------------------------------------------------------------------------------------
@@ -548,13 +609,15 @@ def test_claude_can_dispute_the_card_that_jev_chose(store, tmp_path, root):
     assert c.row(1) not in waiting_changes(store, job)
 
 
-@pytest.mark.parametrize("chooser", ["claude", "code"])
+@pytest.mark.parametrize("chooser", ["person", "code"])
 def test_a_place_that_jev_did_not_choose_cannot_be_disputed(store, tmp_path, root, chooser):
-    if chooser == "claude":
+    if chooser == "person":
         job = job_of(store, tmp_path, c.VENDOR)
-        place(store, job, root, sure(probability=0.5), c.row(1))
-        (asked,) = queues.pending(store, job)["decisions"]
-        queues.answer(store, job, [{"id": asked["id"], "choice": c.VENDOR_CARD, "reason": "r"}])
+        place(store, job, root, sure(vendor=NEW, probability=0.99), c.row(1))
+        (first,) = pending_changes(store, job)["changes"]
+        write_changes(store, job, [{"id": first["id"], "dispute": c.VENDOR_CARD, "reason": "r"}])
+        (item,) = queues.person_queue(store, job)["items"]
+        queues.settle(store, job, item["id"], c.VENDOR_CARD, "vendor card stands")
     else:
         job = job_of(store, tmp_path, STRANGER)
         place(store, job, root, b.no_jev, c.row(1))
@@ -661,3 +724,354 @@ def test_the_tools_place_and_write_over_stdio(store, tmp_path, root):
     assert waiting["count"] == 1
     assert written["outcomes"] == {FILL: 1}
     assert "absolute" in relative
+
+
+# -- improved candidate recall: generic document/component codes and close-score expansion -------
+
+def test_generic_code_extraction_normalizes_codes_and_ignores_noise():
+    extracted = candidates.codes("Designs/EX04 - Inbound (GAP-15, DC_01, MOD 07) v1.0 fig05")
+    assert extracted == frozenset({"ex4", "gap15", "dc1", "mod7"})
+    # Single-letter prefixes, years, stopwords, encodings and generic doc words do not match.
+    noise = candidates.codes(
+        "m01-card v2 t1.r12 mar2026 fy2026 sha256 utf8 http2 page12 rev03 Wave 2 ALL 99 ID 4"
+    )
+    assert noise == frozenset()
+
+
+def test_component_code_match_prevents_generic_catalogue_cards_crowding_out_owner(
+        store, tmp_path, root):
+    # Twelve generic catalogue cards all share the common broker name `CommonBroker`,
+    # while the owning EX04 card does not hold the new queue yet.
+    for n in range(12):
+        c.memory(
+            root, f"clients/acme/memory/c{n:02d}-catalogue",
+            f"Catalogue entry {n} routes messages through CommonBroker.",
+            title=f"Interface Catalogue {n}",
+        )
+    owner = "clients/acme/memory/m04-ex04-inbound"
+    c.memory(
+        root, owner,
+        "Inbound staging process for dock transfers.",
+        title="EX04 Inbound Staging",
+        tags=["ex04", "inbound"],
+    )
+    job = c.table_record(
+        store, tmp_path / "ex04",
+        [
+            ["Inbound receipt", "STAGING_NEW_Q", "ALL_StageBatch", "CommonBroker", "None"],
+            ["Inbound confirm", "CONFIRM_NEW_Q", "ALL_ConfirmBatch", "CommonBroker", "None"],
+        ],
+        name="EX04 Inbound Design v1.0.pdf",
+    )
+    jev = b.FakeJev(lambda s: (owner, 0.99))
+
+    place_record(store, job, str(root), "acme", ["acme/doc/ex04-inbound-design@v1.0#t1.r1"], jev)
+
+    ((sent_state, _),) = jev.asked
+    assert sent_state["cards"][0]["card"] == owner
+    assert sent_state["cards"][0]["codes"] == ["ex4"]
+
+
+def test_component_code_in_row_values_matches_owning_card_tags_and_title(store, tmp_path, root):
+    for n in range(12):
+        c.memory(
+            root, f"clients/acme/memory/c{n:02d}-generic",
+            f"Generic workflow note {n} for CommonBroker.",
+            title=f"Workflow Overview {n}",
+        )
+    owner = "clients/acme/memory/m15-putaway-rules"
+    c.memory(root, owner, "Putaway zone rules.", title="GAP15 Putaway Rules", tags=["gap-15"])
+    job = job_of(
+        store, tmp_path,
+        ["GAP 15 Putaway", "PUTAWAY_NEW_Q", "", "CommonBroker", "None"],
+        ["Other row", "OTHER_NEW_Q", "", "CommonBroker", "None"],
+    )
+    jev = b.FakeJev(lambda s: (owner, 0.99))
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    assert sent_state["cards"][0]["card"] == owner
+    assert "gap15" in sent_state["cards"][0]["codes"]
+
+
+def test_candidate_limit_expands_from_ten_to_twelve_only_when_scores_are_close(
+        store, tmp_path, root):
+    # Fifteen equally matching cards -> expands from LIMIT (10) up to MAX_LIMIT (12).
+    for n in range(15):
+        c.memory(
+            root, f"clients/acme/memory/p{n:02d}-pallet",
+            "Pallet staging dock routing.", title=f"Pallet staging {n}",
+        )
+    job = job_of(store, tmp_path, ["Pallet staging", "", "", "", ""])
+    jev = b.FakeJev(lambda s: (NEW, 0.99))
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    assert len(sent_state["cards"]) == candidates.MAX_LIMIT == 12
+
+    # Ten strong matches plus five weak matches -> stays at LIMIT (10).
+    root2 = c.corpus(tmp_path / "corpus2")
+    for n in range(10):
+        c.memory(
+            root2, f"clients/acme/memory/s{n:02d}-strong",
+            "Pallet staging dock transfer conveyor.", title=f"Pallet staging dock {n}",
+        )
+    for n in range(5):
+        filler = " ".join(f"filler{n}w{k}" for k in range(250))
+        c.memory(
+            root2, f"clients/acme/memory/w{n:02d}-weak",
+            f"{filler} pallet.", title=f"Unrelated note {n}",
+        )
+    job2 = c.table_record(
+        store, tmp_path / "sharp", [["Pallet staging dock transfer conveyor", "", "", "", ""]],
+    )
+    jev2 = b.FakeJev(lambda s: (NEW, 0.99))
+
+    place_record(store, job2, str(root2), "acme", [c.row(1)], jev2)
+
+    ((sent_state2, _),) = jev2.asked
+    assert len(sent_state2["cards"]) == candidates.LIMIT == 10
+
+
+# -- bounded masked card body excerpts in placement questions ------------------------------------
+
+def test_placement_question_includes_bounded_body_prioritizing_headings_and_names(
+        store, tmp_path, root):
+    long_middle = "\n".join(f"Routine paragraph {i} about staging buffers and bins."
+                            for i in range(160))
+    body = (
+        "## Overview\n"
+        "Top summary of vendor master imports.\n\n"
+        "## Details\n"
+        f"{long_middle}\n\n"
+        "## Queues\n"
+        "Inbound queue VENDORS_IN_Q hands payloads to StoreVendorBatch.\n"
+    )
+    c.memory(root, c.VENDOR_CARD, body, title="Vendor interfaces",
+             description="Vendor master data flow.")
+    job = job_of(store, tmp_path, c.VENDOR)
+    jev = sure()
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    vendor_entry = next(card for card in sent_state["cards"] if card["card"] == c.VENDOR_CARD)
+    assert "body" in vendor_entry
+    assert "## Overview" in vendor_entry["body"]
+    assert "## Queues" in vendor_entry["body"]
+    assert "VENDORS_IN_Q" in vendor_entry["body"]
+    assert "Top summary of vendor master imports." in vendor_entry["body"]
+    assert json_bytes(sent_state) <= PLACEMENT_STATE_BYTES
+
+
+def test_placement_state_budget_trims_bodies_without_dropping_candidate_cards(
+        store, tmp_path, root):
+    for n in range(12):
+        long_body = "\n".join(
+            f"Paragraph {k} about pallet staging card {n} with extra operational detail."
+            for k in range(120)
+        )
+        c.memory(root, f"clients/acme/memory/b{n:02d}-pallet", long_body,
+                 title=f"Pallet staging {n}")
+    job = job_of(store, tmp_path, ["Pallet staging", "", "", "", ""])
+    jev = b.FakeJev(lambda s: (NEW, 0.99))
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, question),) = jev.asked
+    assert json_bytes(sent_state) <= PLACEMENT_STATE_BYTES
+    assert len(sent_state["cards"]) == 12
+    assert {card["card"] for card in sent_state["cards"]} == (
+        set(question["criteria"]) - {NEW, DUPLICATE}
+    )
+    assert all(card.get("body") for card in sent_state["cards"])
+
+
+def test_withheld_card_body_is_never_sent_and_maskable_body_secret_is_masked(
+        store, tmp_path, root):
+    withheld_id = "clients/acme/memory/m03-creds"
+    c.memory(
+        root, withheld_id,
+        "Vendor queue VENDORS_IN_Q uses StoreVendorBatch.\n"
+        "API_KEY=Sup3rS3cretToken9999\n"
+        "Ordinary trailing note that must not leak.",
+        title="Vendor credentials",
+        description="Safe summary.",
+    )
+    maskable_id = "clients/acme/memory/m04-login"
+    c.memory(
+        root, maskable_id,
+        "Vendor queue VENDORS_IN_Q.\n"
+        "Operators log in with svcuser / PlainSecretPass88 on the portal.",
+        title="Vendor login note",
+        description="How operators reach the portal.",
+    )
+    job = job_of(store, tmp_path, c.VENDOR)
+    jev = sure(probability=0.5)
+
+    place(store, job, root, jev, c.row(1))
+
+    ((sent_state, _),) = jev.asked
+    by_id = {card["card"]: card for card in sent_state["cards"]}
+    assert "body" not in by_id[withheld_id]
+    assert "body" in by_id[maskable_id]
+    assert "[masked]" in by_id[maskable_id]["body"]
+    dumped = json.dumps([jev.asked, pending_changes(store, job)]) + everything_written(store, job)
+    assert "Sup3rS3cretToken9999" not in dumped
+    assert "Ordinary trailing note" not in json.dumps(jev.asked)
+    assert "PlainSecretPass88" not in dumped
+
+    # In pending_changes, the withheld card also carries card=None and card_withheld.
+    (waiting,) = pending_changes(store, job)["changes"]
+    cands = {cand["target"]: cand for cand in waiting["candidates"]}
+    assert cands[withheld_id]["card"] is None
+    assert "credential" in cands[withheld_id]["card_withheld"]
+
+
+# -- deferred card-writer ranking, corrections, validation, replay and reuse ---------------------
+
+def test_pending_changes_ranks_candidates_by_jev_probabilities(store, tmp_path, root):
+    second = "clients/acme/memory/m03-alt-vendor"
+    c.memory(root, second, "Alternative vendor notes with VENDORS_IN_Q.", title="Alt Vendor")
+    job = job_of(store, tmp_path, c.VENDOR)
+
+    class RankedJev:
+        def __call__(self):
+            return self
+
+        def ask(self, sent_state, questions, *, model):
+            opts = list(questions["choice"]["criteria"])
+            probs = {o: 0.01 for o in opts}
+            probs[second] = 0.72
+            probs[c.VENDOR_CARD] = 0.20
+            probs[NEW] = 1.0 - sum(v for k, v in probs.items() if k != NEW)
+            return {
+                "model": model,
+                "answers": {
+                    "choice": {
+                        "type": "choice", "choice": second,
+                        "probabilities": probs, "confidence": 0.72,
+                    }
+                },
+            }
+
+    place(store, job, root, RankedJev(), c.row(1))
+
+    (waiting,) = pending_changes(store, job)["changes"]
+    assert waiting["needs_target"] is True
+    assert [cand["target"] for cand in waiting["candidates"][:2]] == [second, c.VENDOR_CARD]
+    assert waiting["allowed_targets"][:2] == [second, c.VENDOR_CARD]
+
+
+def test_deferred_correction_still_queues_card_override_for_person(store, tmp_path, root):
+    job = job_of(store, tmp_path, c.VENDOR)
+    before = c.snapshot(root)
+    place(store, job, root, sure(probability=0.5), c.row(1))
+    (waiting,) = pending_changes(store, job)["changes"]
+
+    written = write_changes(store, job, [{
+        "id": waiting["id"], "target": c.VENDOR_CARD, "change": CORRECT,
+        "text": "The service is StoreSupplierBatch.",
+        "reason": "record updates the service name",
+    }])
+
+    assert written["written"] == 1
+    assert written["person_queue"]["kinds"]["card-override"] == 1
+    (item,) = queues.person_queue(store, job)["items"]
+    draft = correction_to_record(Path(item["draft"]).read_text(encoding="utf-8"))
+    assert draft["corrects"] == c.VENDOR_CARD
+    assert "StoreSupplierBatch" in draft["correction"]
+    assert c.snapshot(root) == before
+
+
+@pytest.mark.parametrize("bad", [
+    {"change": EXTEND, "text": "t", "reason": "r"},
+    {"target": "clients/acme/memory/no-such-card", "change": EXTEND, "text": "t", "reason": "r"},
+    {"target": NEW, "change": EXTEND, "text": "t", "reason": "r"},
+    {"target": DUPLICATE, "change": FILL, "reason": "r"},
+    {"target": DUPLICATE, "text": "extra", "reason": "r"},
+    {"dispute": NEW, "reason": "r"},
+])
+def test_bad_deferred_change_is_refused_and_applies_none(store, tmp_path, root, bad):
+    job = job_of(store, tmp_path, c.VENDOR, c.GEAR)
+    place(store, job, root, sure(probability=0.5))
+    waiting = waiting_changes(store, job)
+    good = {
+        "id": waiting[c.row(1)]["id"], "target": c.VENDOR_CARD, "change": EXTEND,
+        "text": "Adds ALL_LoadVendors.", "reason": "r",
+    }
+    invalid = {"id": waiting[c.row(2)]["id"], **bad}
+
+    with pytest.raises(LadderError):
+        write_changes(store, job, [good, invalid])
+
+    assert pending_changes(store, job)["count"] == 2
+    assert c.placements(store, job)[c.row(1)]["outcome"] == placement_state.FOR_WRITER
+
+
+def test_settled_placement_refuses_target_override(store, tmp_path, root):
+    job = placed_job(store, tmp_path, root)
+    vendor = waiting_changes(store, job)[c.row(1)]
+
+    with pytest.raises(LadderError, match="already settled"):
+        write_changes(store, job, [{
+            "id": vendor["id"], "target": NEW, "change": FILL, "text": "t", "reason": "r",
+        }])
+
+
+def test_deferred_writer_decision_is_compatible_with_replay_and_reference_reuse(
+        store, tmp_path, root):
+    job1 = c.table_record(store, tmp_path / "in1", [c.VENDOR], name="Widget Interfaces v1.0.pdf")
+    place(store, job1, root, sure(probability=0.5), c.row(1))
+    (waiting,) = pending_changes(store, job1)["changes"]
+    write_changes(store, job1, [{
+        "id": waiting["id"], "target": c.VENDOR_CARD, "change": EXTEND,
+        "text": "The message is ALL_LoadVendors.", "reason": "vendor interface row",
+    }])
+
+    # Replay calibration reads the Claude-decided placement and replays its body-backed question.
+    decisions_file = store.directory / job1 / "decisions.jsonl"
+    replay_out = tmp_path / "replay.json"
+    summary = replay_calibrate(decisions_file, "jev-1.14.0", replay_out, sure())
+    assert summary["kinds"]["placement"]["selected"] == 1
+    assert summary["kinds"]["placement"]["top1_rate"] == 1.0
+
+    # Reference index reuses the card writer's chosen target on a re-versioned record without Jev.
+    ref_path = tmp_path / "ref.json"
+    build_reference([decisions_file], ref_path)
+    job2 = c.table_record(store, tmp_path / "in2", [c.VENDOR], name="Widget Interfaces v2.0.pdf")
+    reused = place_record(
+        store, job2, str(root), "acme",
+        ["acme/doc/widget-interfaces@v2.0#t1.r1"], b.no_jev, reference=ref_path,
+    )
+    assert reused["run"] == {"jev_asked": 0, "jev_transient_errors": 0, "reused": 1}
+    assert reused["needs_target"] == 0
+    row2 = c.placements(store, job2)["acme/doc/widget-interfaces@v2.0#t1.r1"]
+    assert (row2["target"], row2["actor"]) == (c.VENDOR_CARD, "claude")
+
+
+def test_deferred_placement_over_stdio_picks_target_and_writes_in_one_call(store, tmp_path, root):
+    job = job_of(store, tmp_path, c.VENDOR)
+    # Seed a deferred placement via local call (no live Jev over stdio).
+    place(store, job, root, sure(probability=0.5), c.row(1))
+
+    _, (pending_dec, waiting, written) = drive(store.directory, [
+        ("pending_decisions", {"job": job}),
+        ("pending_changes", {"job": job}),
+        ("write_changes", lambda done: {"job": job, "changes": [{
+            "id": done[1]["changes"][0]["id"],
+            "target": c.VENDOR_CARD,
+            "change": EXTEND,
+            "text": "The outbound message is ALL_LoadVendors.",
+            "reason": "matches vendor interface card",
+        }]}),
+    ])
+
+    assert pending_dec["count"] == 0
+    assert waiting["count"] == 1
+    assert waiting["changes"][0]["needs_target"] is True
+    assert written["written"] == 1
+    assert written["outcomes"] == {EXTEND: 1}
+    assert written["changes_waiting"] == 0

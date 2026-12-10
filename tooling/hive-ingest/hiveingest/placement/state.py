@@ -18,6 +18,7 @@ from hiveingest.ladder import (
     EXCLUDE,
     FAILED_CHECK,
     JEV,
+    NEEDS_TARGET,
     NEW_CONCEPT,
     PERSON,
     PLACEMENT,
@@ -31,11 +32,16 @@ LEDGER = "placements.jsonl"
 FILL, EXTEND, CORRECT = "fill a gap", "extend", "correct"
 # The outcomes of a placement that is not finished.
 CHANGE_WAITING, EXCLUDED = "change waiting", "excluded"
-FOR_CLAUDE, FOR_PERSON = "waiting for claude", "waiting for a person"
+FOR_WRITER, FOR_PERSON = "waiting for card writer", "waiting for a person"
 
 
 def placements(decisions: Sequence[Decision]) -> list[Decision]:
     return [d for d in decisions if d.kind == PLACEMENT]
+
+
+def needs_target(decision: Decision) -> bool:
+    """Whether a placement waits for the card writer to pick its target and write its change."""
+    return decision.kind == PLACEMENT and decision.status in (NEEDS_TARGET, WAITING_CLAUDE)
 
 
 def target(decision: Decision) -> str | None:
@@ -48,25 +54,34 @@ def change(decision: Decision) -> dict | None:
 
 
 def waits_for_change(decision: Decision) -> bool:
-    return target(decision) not in (None, DUPLICATE) and change(decision) is None
+    return needs_target(decision) or (
+        target(decision) not in (None, DUPLICATE) and change(decision) is None
+    )
 
 
-def allowed(decision: Decision) -> list[str]:
-    """The changes that Claude can write for a placement that has a target.
+def allowed_for(decision: Decision, chosen: str) -> list[str]:
+    """The changes that Claude can write for a placement given a target choice.
 
-    A new concept needs a new card, which fills a gap in the corpus. On a card, code settles what
-    it can read: an element that no card of the scope holds fills a gap, and one that a card holds
-    does not, unless the chosen card says that it has an open question. Only judgment says that a
-    card contradicts the element.
+    A duplicate takes no prose change. A new concept needs a new card, which fills a gap in the
+    corpus. On a card, code settles what it can read: an element that no card of the scope holds
+    fills a gap, and one that a card holds does not, unless the chosen card says that it has an
+    open question. Only judgment says that a card contradicts the element.
     """
-    chosen, holding = str(target(decision)), decision.placement["holding"]
+    if chosen == DUPLICATE:
+        return []
     if chosen == NEW_CONCEPT:
         return [FILL]
+    holding = decision.placement["holding"]
     if holding == GAP:
         return [FILL, CORRECT]
     if holding == UNKNOWN or decision.placement["cards"][chosen]["open_question"]:
         return [FILL, EXTEND, CORRECT]
     return [EXTEND, CORRECT]
+
+
+def allowed(decision: Decision) -> list[str]:
+    """The changes that Claude can write for a placement that has a target."""
+    return allowed_for(decision, str(target(decision)))
 
 
 def check_duplicate(decision: Decision) -> None:
@@ -88,8 +103,10 @@ def jev(decision: Decision) -> dict | None:
 
 
 def outcome(decision: Decision) -> str:
+    if needs_target(decision):
+        return FOR_WRITER
     if decision.status != DECIDED:
-        return FOR_CLAUDE if decision.status == WAITING_CLAUDE else FOR_PERSON
+        return FOR_PERSON
     if decision.choice == EXCLUDE:
         return EXCLUDED
     if decision.choice == DUPLICATE:
