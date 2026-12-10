@@ -305,9 +305,9 @@ none of them:
   which profile a deployment is really serving.
 
 **Retrieval is read-only, not public.** It still hands a client's memory cards, issue cards and
-records to anyone who names that client, so it needs the same authentication in front. Leave
-`CLIENTS_DIR` empty to keep client cards and records off a connector entirely. Never expose
-`hive-serve` without the proxy, in either profile.
+records to anyone who names that client, so it needs the same authentication in front. Never expose
+`hive-serve` without the proxy, in either profile. To keep client content off a connector, see
+[tool profiles](../reference/hive-serve.md#tool-profiles).
 
 ## Client context
 
@@ -325,7 +325,7 @@ Postgres, at `LEDGER_DSN`, holding objectives, their entries, and personal memor
 The [hive-serve reference](../reference/hive-serve.md#the-ledger) has the storage contract; this
 page will not repeat it.
 
-**It is the only state in the system that is not in git.** Cards can be restored from any clone.
+**It is not in git.** Cards can be restored from any clone.
 The ledger cannot be restored from anywhere unless you have backed it up. If you take one
 operational action after reading this page, make it that one - and note that being a database
 someone's platform will back up is precisely why it stopped being a file.

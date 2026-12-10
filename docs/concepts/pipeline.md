@@ -813,7 +813,7 @@ A one-off "explain X" stays on the base skill. No learning plan.
 ### The work ledger
 
 One Postgres database, named by `LEDGER_DSN`. It holds **per-owner state**, never canonical
-knowledge, and it is the only thing here that is not a file in git. See
+knowledge, and it is not a file in git. See
 [the ledger](../reference/hive-serve.md#the-ledger) for the storage contract and why it is not a
 file.
 

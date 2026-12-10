@@ -110,11 +110,12 @@ ledger credential at all; `/metrics` then reports the corpus gauges and no `hive
 samples. The REST door is identical in both profiles, because it has no write route.
 
 **Read-only is not public.** The retrieval tools still serve the whole corpus, including a client's
-memory cards, issue cards and records to any caller who names that client, because the `client` argument is
+memory cards, issue cards, records and [visual assets](#visual-assets) to any caller who names that client, because the `client` argument is
 retrieval context rather than authorization ([the resolver](#the-resolver)). A deployment
 reachable beyond its host needs HTTPS and an authenticating proxy in front in either profile; see
 [a remote connector](../guides/serving-cards.md#a-remote-connector). To keep client-scoped cards
-and records off a connector entirely, leave `CLIENTS_DIR` empty.
+and records off a connector entirely, leave `CLIENTS_DIR` empty. That setting does not cover client
+visual assets: keep `ASSETS_DIR` empty, or keep `clients/` out of it.
 
 Any other value, including an empty one, refuses at startup naming `TOOL_PROFILE`. **An unset one
 is `full`**, so a misspelt variable *name* leaves the full profile running without a word. Check
@@ -327,7 +328,8 @@ assistants fetch images on demand.
 Store visual assets outside the corpus Git repository and point `ASSETS_DIR` at that directory.
 Leave `ASSETS_DIR` empty to disable visual asset serving. The server refuses to start if
 `ASSETS_DIR` is not a directory. It also refuses if `ASSETS_DIR` equals, contains or sits inside
-`CONCEPTS_DIR`, `CLIENTS_DIR` or `RECORDS_DIR`.
+`CONCEPTS_DIR`, `CLIENTS_DIR` or `RECORDS_DIR`. A clone of the corpus does not restore these files,
+so back them up separately.
 
 ```text
 <ASSETS_DIR>/held-back.txt                    optional global deny list
@@ -364,7 +366,7 @@ Every asset read and every `get_card` notice applies the same checks:
   omits them. Base64 encoding makes such a file at most 5 MiB (5,242,880 bytes), which is the
   image limit of the Anthropic Messages API.
 
-For `get_card` notices, the server remembers each image digest and each parsed `held-back.txt`
+The server remembers each parsed `held-back.txt`, and for `get_card` notices each image digest,
 until the file's size or timestamps change.
 
 ### The `get_asset` tool
@@ -776,7 +778,7 @@ not back up a file in a volume. Being a database is what makes it get backed up.
 deliberately no dual-engine support: two placeholder styles chosen at runtime is how you get a
 query that is fine against the engine you tested and broken against the one you deployed.
 
-**The only state in the system that is not in git.** Cards restore from any clone. This does not.
+**It is not in git.** Cards restore from any clone. This does not.
 
 ## Identity
 

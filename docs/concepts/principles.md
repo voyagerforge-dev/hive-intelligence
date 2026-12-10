@@ -151,6 +151,6 @@ every client sit in one repository, separated by directory and by resolver logic
 the repository can read all of it. If clients need cryptographic separation, they need separate
 corpora.
 
-**The ledger is the only state not in git.** A Postgres database holding objectives and personal
+**The ledger is not in git.** A Postgres database holding objectives and personal
 memory; see [the ledger](../reference/hive-serve.md#the-ledger). Back it up, because nothing else
 will bring it back.
