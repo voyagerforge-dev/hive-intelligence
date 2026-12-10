@@ -116,6 +116,7 @@ are not among the three deprecated stages.
 | Module | Purpose |
 |---|---|
 | `load.py` | read atomic markdown, slice the corpus into one functional area |
+| `links.py` | authoritative closed 7-kind typed-link vocabulary (`LINK_KINDS`) and frontmatter link helpers |
 | `taxonomy.py` | propose a concept taxonomy for an area (`propose_taxonomy` deprecated); read and write taxonomy YAML |
 | `assign.py` | classify each document into exactly one concept, or exclude it (`assign_docs`, `classify_doc` deprecated) |
 | `card.py` | card model (`build_okf_card`) and concept distillation (`distill_concept` deprecated) |
@@ -289,11 +290,12 @@ The gate-3 mechanism, and it refuses more than it accepts:
 |---|---|
 | `status` is not `approved` | drafts are not knowledge |
 | a card already exists at the target path | promotion never overwrites |
-| any `related:` id does not resolve | a dangling edge is a broken graph |
+| any `related:` or `links:` id does not resolve | a dangling edge is a broken graph |
+| a `links:` entry is malformed or its `kind` is unknown | the link vocabulary is [closed](../concepts/cards.md#links-and-citations) |
 | required frontmatter missing | the card cannot be indexed |
 
 It returns `(promoted, invalid)` rather than raising, so one bad draft does not block a batch. The
-last three land in `invalid` with their reason; a draft that is not `approved` is passed over
+last four land in `invalid` with their reason; a draft that is not `approved` is passed over
 silently, named in neither list.
 
 ### `llm.py`

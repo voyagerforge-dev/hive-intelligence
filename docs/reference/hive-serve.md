@@ -34,8 +34,8 @@ profile opens no ledger and needs no `LEDGER_DSN`.
 | `GET /card/{card_id}` | one card as JSON `{"id": ..., "markdown": ...}` (404 if missing) |
 | `POST /resolve` | a bundle: cards, their links, their corrections |
 
-`POST /resolve` takes `{"ids": [...], "depth": 1}` and **rejects unknown fields**. `client` in
-particular is not accepted: the REST door serves shared knowledge only, and silently ignoring the
+`POST /resolve` takes `{"ids": [...], "depth": 1, "query": "..."}` (`query` is optional) and **rejects unknown fields**.
+`client` in particular is not accepted: the REST door serves shared knowledge only, and silently ignoring the
 field would return a 200 that looks exactly like scoping working.
 
 `GET /find_concepts` takes no `client` either, and neither does `GET /concepts`; unknown query
@@ -138,7 +138,7 @@ return exactly the seven retrieval tools.
 | `server.py` | CLI and ASGI assembly |
 | `config.py` | typed settings |
 | `metrics.py` | Prometheus registry, instrumentation, TTL-cached corpus gauges |
-| `index.py` | emit `index.md` and render `related` into inline links. Not on the serving path |
+| `index.py` | emit `index.md` and render `links` and `related` into inline links. Not on the serving path |
 | `agent.py`, `eval.py`, `run_eval.py` | offline evaluation. **Not on the serving path** |
 | `calibrate.py` | [calibrating the relevance floor](#calibrating-the-relevance-floor) on labelled questions. **Not on the serving path** |
 
@@ -172,7 +172,7 @@ config:
 ---
 sequenceDiagram
     accTitle: One question, from tool call to card bundle
-    accDescr: find_concepts loads the lean index through a fingerprinted in-process cache, filters candidates by scope, state and date, ranks them with the keyword scorer and returns a small ranked set. resolve reads each seed card, follows related links one level, drops cross-regime and cross-client neighbours, caps the bundle, attaches approved corrections from the same cached index and returns it. No model runs on this path.
+    accDescr: find_concepts loads the lean index through a fingerprinted in-process cache, filters candidates by scope, state and date, ranks them with the keyword scorer and returns a small ranked set. resolve reads each seed card, follows card links one level, drops cross-regime and cross-client neighbours, caps the bundle, attaches approved corrections from the same cached index and returns it. No model runs on this path.
     participant A as Agent
     participant M as mcp_app.py
     participant T as tools.py
@@ -202,7 +202,7 @@ sequenceDiagram
     A->>M: resolve(ids,<br/>depth=1, client?)
     M->>T: resolve_cards(...)
     T->>R: resolve(...)
-    R->>F: read each<br/>seed card, follow<br/>related one level
+    R->>F: read each<br/>seed card, follow<br/>links one level
     F-->>R: card texts
     Note over R: drops cross-regime<br/>and cross-client<br/>neighbours, caps at<br/>max_cards and<br/>max_chars
     R->>R: corrections_by_target<br/>on cached load_index<br/>attach status approved only
@@ -327,7 +327,7 @@ returned. A cursor is not a snapshot; files can change between calls.
 `hiveserve.tools.find_concepts_with_reasons` runs the keyless connector search with the same scope,
 product, date and result limit. It returns the same `hits`, reasons keyed by hit ID, and `excluded`
 rows for word-matching, in-scope notes removed by lifecycle rules. Reasons report the matched
-query words. For related and correction traversal, `hiveserve.tools.resolve_cards(..., include_reasons=True)`
+query words. For link and correction traversal, `hiveserve.tools.resolve_cards(..., include_reasons=True)`
 adds `links` keyed by resolved card ID, with the admitting `from_id` and link `kind`. It does not
 change bundle selection or apply a search date to direct resolution. Neither explanation invokes
 a model or changes any existing connector reply.
@@ -823,9 +823,12 @@ it. Both doors, the metrics collector and the eval all funnel through here, so n
 disagree about what "unset" means.
 
 **`load_index`** builds the index from frontmatter and distinct, immutable body-token sets.
-It retains no full body strings and exposes no body field through search or listings. Client cards get a
-`client` facet **derived from the id path**, not from author-supplied frontmatter, so a card cannot
-declare itself into another client's scope.
+It retains no full body strings and exposes no body field through search or listings.
+It populates `related` from the unique union of typed `links` targets and legacy `related` targets.
+Candidate-union graph expansion in `candidates.py` therefore works on typed-link cards without extra reads.
+`load_index` ignores optional `concept_kind` metadata, so selector prompts never emit `concept_kind` tags.
+Client cards get a `client` facet **derived from the id path**, not from author-supplied frontmatter,
+so a card cannot declare itself into another client's scope.
 
 **The index is cached in-process and invalidated by a per-file stat fingerprint.**
 `load_index` used to `rglob` and `yaml.safe_load` every card on every call; on a large corpus
@@ -854,9 +857,27 @@ same-size older-card edit, delete, db-tier exclusion, concurrent readers, cold v
 
 ```
 seed        ids that exist AND are in scope
-expand      follow related: edges, up to `depth` levels
+expand      follow typed links: and fallback related: edges, up to `depth` levels
 budget      stop at `max_cards` (default 8); then optionally trim to `max_chars`
 ```
+
+When a card defines typed `links` (from the [closed 7-kind vocabulary](../concepts/cards.md#links-and-citations)),
+`resolve` follows them automatically without an environment flag.
+Any remaining `related` targets follow as untyped `"related"` links.
+
+When a caller passes `query` (including `agent.answer_question`, `tools.resolve_cards`, MCP `resolve`, and REST `POST /resolve`),
+`resolve` ranks outgoing links at each hop.
+It scores camelCase-aware token overlap against each target's id, title, description, and link `source` quote.
+Links with equal overlap keep their authored order: typed `links` first, then the remaining `related` targets.
+Without a `query`, `resolve` follows links in that authored order.
+
+Typed hops emit a `<!-- linked from <from_id> via <kind> -->` marker above the linked card in `bundle`.
+Legacy untyped `related` hops emit no marker, which keeps legacy bundle output unchanged.
+When `link_reasons` (or `resolve_cards(..., include_reasons=True)`) is requested, each entry records `{"from_id": ..., "kind": ...}` with the actual link kind.
+
+**Link `source` quotes do not consume `max_chars`.**
+During character trimming, `resolve` excludes frontmatter `links[].source` strings from each card's counted length.
+Long provenance citations therefore do not evict neighbour cards from the bundle.
 
 The two guards run on every neighbour, and both share a subtlety worth stating:
 
@@ -870,7 +891,7 @@ The two guards run on every neighbour, and both share a subtlety worth stating:
 > permanently hide a card from a valid one, and the symptom would be an answer missing a card for
 > reasons invisible in the output.
 
-**Broken links are tolerated.** A `related:` id with no file is skipped silently rather than
+**Broken links are tolerated.** A `links:` or `related:` target with no file is skipped silently rather than
 raising. A corpus mid-edit stays servable; `validate-atomic` and the lint scripts are where dangling
 links are supposed to be caught.
 

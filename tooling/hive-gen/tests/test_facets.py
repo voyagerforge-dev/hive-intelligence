@@ -34,9 +34,11 @@ def test_cross_facet_edges_flags_crossing():
     a = stamp_facets("---\ntitle: A\nrelated:\n- b\n---\nx\n", {"regime": "ops"})
     b = stamp_facets("---\ntitle: B\nrelated: []\n---\ny\n", {"regime": "traditional"})
     c = stamp_facets("---\ntitle: C\nrelated:\n- b\n---\nz\n", {"regime": "traditional"})
-    edges = cross_facet_edges({"a": a, "b": b, "c": c}, facet="regime")
+    d = stamp_facets("---\ntitle: D\nlinks:\n- to: b\n  kind: needs\n---\nw\n", {"regime": "ops"})
+    edges = cross_facet_edges({"a": a, "b": b, "c": c, "d": d}, facet="regime")
     assert ("a", "b") in edges                # ops -> traditional crosses
     assert ("c", "b") not in edges            # traditional -> traditional is fine
+    assert ("d", "b") in edges                # a typed link crosses just the same
 
 
 

@@ -5,6 +5,8 @@ import re
 
 import yaml
 
+from hivegen.links import extract_link_targets
+
 
 def _split(card_text: str) -> tuple[str, str]:
     """Return (frontmatter_block, remainder_including_closing_fence_and_body)."""
@@ -61,7 +63,7 @@ def cross_facet_edges(cards: dict[str, str], facet: str = "regime") -> list[tupl
     edges: list[tuple[str, str]] = []
     for cid, text in cards.items():
         src = values.get(cid)
-        for dst in read_facets(text).get("related") or []:
+        for dst in extract_link_targets(read_facets(text)):
             if dst not in cards:
                 continue
             dv = values.get(dst)

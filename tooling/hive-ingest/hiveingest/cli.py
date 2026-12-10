@@ -30,6 +30,7 @@ from hiveingest.jev import connect
 from hiveingest.jobs import JobError, JobStore
 from hiveingest.ladder import MODEL, LadderBug, LadderError, LadderStopped
 from hiveingest.ledger import LedgerGateError
+from hiveingest.links import LinkBuildError, build_links
 from hiveingest.pins import RoutingError
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
 from hiveingest.placement.changes import pending_changes, write_changes
@@ -51,7 +52,7 @@ from hiveingest.summary import coverage
 REFUSALS = (JobError, LedgerGateError, RoutingError, ClaimConflictError, ScanError,
             LadderError, LadderStopped, LadderBug, ReferenceError, ConverterUnavailable,
             ExtractError, DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError,
-            PlacementError)
+            PlacementError, LinkBuildError)
 
 
 def default_jobs_dir() -> Path:
@@ -161,6 +162,13 @@ def _parser() -> argparse.ArgumentParser:
     gaps.add_argument("--scope", help="a client or a product; without it, the whole corpus")
     gaps.add_argument("--eval-reports", help="folder of eval reports (default .data/eval of "
                                              "the corpus)")
+    links = commands.add_parser(
+        "build-links",
+        help="propose deterministic cross-tier typed links across a corpus, with no model")
+    links.add_argument("corpus", help="root folder of the corpus")
+    links.add_argument("--apply", action="store_true",
+                       help="write the proposed links into the links: front-matter block of each "
+                            "card; without it nothing is written")
     place = commands.add_parser("place", help="place elements of records in a corpus")
     place.add_argument("job")
     place.add_argument("elements", nargs="+", help="ids of rows, sections, figures, tables or "
@@ -277,6 +285,8 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
         return apply_standing_rules(store, args.job, args.dry_run)
     if args.command == "gaps":
         return find_gaps(args.corpus, args.scope, args.eval_reports)
+    if args.command == "build-links":
+        return build_links(args.corpus, apply=args.apply)
     if args.command == "place":
         return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
                             model=args.model, reference=args.reference)

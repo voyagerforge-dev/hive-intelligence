@@ -157,11 +157,13 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, semantic) -> 
 
     @mcp.tool(**_read_only("Resolve Card Bundle"))
     @track_tool("resolve")
-    def resolve(ids: list[str], depth: int = 1, client: str | None = None) -> dict:
-        """Load cards by id plus cross-linked neighbours in the selected client context."""
+    def resolve(ids: list[str], depth: int = 1, client: str | None = None,
+                query: str | None = None) -> dict:
+        """Load cards by id plus cross-linked neighbours in the selected client context.
+        Optionally pass `query` to rank each card's outgoing links under bundle limits."""
         return tools.resolve_cards(cdir, ids, depth=depth, max_cards=settings.max_cards,
                                    max_chars=settings.max_chars, clients_dir=cldir,
-                                   client=client)
+                                   client=client, query=query)
 
     @mcp.tool(**_read_only("Search Database Objects"))
     @track_tool("find_db_objects")

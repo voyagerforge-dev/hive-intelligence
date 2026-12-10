@@ -3,7 +3,7 @@
 Ingest tools for a folder of technical files. Package `hiveingest`, CLI `hiveingest`. It runs on
 the machine that holds the files.
 
-Today the package does eleven jobs:
+Today the package does twelve jobs:
 
 1. It accounts for every file of a folder, and it says which handler takes each file.
 2. It excludes [credential files](#credential-files) before any handler sees them, also an archive
@@ -25,10 +25,12 @@ Today the package does eleven jobs:
 9. It [leaves bloat out](#bloat-removal) of the document records, and it lists every removal.
 10. It builds the [gap map](#the-gap-map) of a corpus: what the corpus lacks or holds weakly.
 11. It [places](#placement) the elements of records in a corpus, and it proposes each change.
+12. It proposes [typed links](#typed-links) between the cards of a corpus.
 
-The other handlers only claim files. The package writes no concept card into a corpus. The package
-puts only the API records, which are `dbobject` cards, into a corpus, and only into the folder that
-you name. If you copy the other records into a corpus,
+The other handlers only claim files. The package never writes concept-card prose into a corpus. It
+puts the API records, which are `dbobject` cards, into a corpus, and only into the folder that you
+name. [`build-links`](#typed-links) writes nothing by default. With `--apply`, it updates only the
+`links` front-matter block of concept cards. If you copy the other records into a corpus,
 [`hive-serve` reads them](hive-serve.md#records).
 
 The scan calls no model. No extraction calls a language model. The escalation ladder can call one
@@ -69,6 +71,7 @@ hiveingest coverage <job>
 | `restore <job> <element> --reason TEXT` | a person [restores a left-out element](#restore-an-element) with a correction |
 | `apispec <job> --out DIR --product NAME [--id-prefix ID] [--plugin FILE]` | builds [API records](#api-specifications) from a job |
 | `gaps <corpus> [--scope NAME] [--eval-reports DIR]` | prints the [gap map](#the-gap-map) of a corpus |
+| `build-links <corpus> [--apply]` | proposes [deterministic typed links](#typed-links) across corpus cards without a model; writes them only with `--apply` |
 | `place <job> <element> ... --corpus DIR --scope NAME [--model ID] [--reference PATH]` | [places](#placement) elements of records in a corpus |
 | `build-reference <source> ... --out FILE` | compiles published `decisions.jsonl` files or corpus `ingest-runs/` into a compact per-kind [reference index](#reusing-published-decision-records) |
 | `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
@@ -1911,6 +1914,39 @@ A routing file inside the folder has its own entry. This applies to the file at 
 file that the job names. The state is `excluded`, the reason is `hive-ingest routing file`, and no
 pin takes it.
 
+## Typed links
+
+`hiveingest build-links <corpus>` proposes deterministic cross-tier `links` entries for the frontmatter of concept cards.
+It runs in code and calls no model.
+By default it writes nothing, and it prints each proposed link with its card.
+With `--apply`, it writes the proposed links into the cards.
+`<corpus>` is the root folder of the corpus.
+The command reads only its `concepts/` folder, and it refuses a path that has none.
+
+```bash
+hiveingest build-links /path/to/corpus
+hiveingest build-links /path/to/corpus --apply
+```
+
+It applies three rules across the corpus:
+
+- `stored_in`: links concept cards to matching compact schema cards under `/db/schemas/`.
+- `exposed_by`: links concept cards that reference a parent `/db/howto/<area>/<slug>` page to its `/db/howto/<area>/<slug>--<step>` child pages.
+- `diagnosed_by` and `configured_by`: adds reverse links where a sibling troubleshooting or configuration card links to a concept card.
+  The builder classifies that card by its `doc_type` or `concept_kind`, and otherwise by its tags and file name.
+
+The builder skips cross-regime reverse links and split `~part-NNN` schema fragments.
+It preserves existing manual `links` entries and legacy `related` lists, and deduplicates by `(to, kind)`.
+With `--apply`, it changes only the `links` block of a card, and the rest of the file stays as it was.
+If it cannot do that for a card, for example when `links` is not a list, it refuses and writes no card.
+It replaces each card file in one step, so a failed write leaves no partly written card.
+An existing `links` entry of a kind that the builder writes does not count as evidence for reverse links or schema groups.
+Running the command with `--apply` twice therefore makes no second change.
+
+Where code cannot match names deterministically, `hiveingest.links.verify_proposed_link` checks a proposed link against a verbatim quote from the source text.
+It validates the [closed 7-kind vocabulary](../concepts/cards.md#links-and-citations) and checks that the quote appears in the source text exactly as written.
+It calls no model, so it does not judge whether the quote supports the link.
+
 ## Version families
 
 Files that differ only by a version, date, copy mark or status word at the end of the name share a
@@ -1981,6 +2017,7 @@ creates each job directory with access for its owner only.
 | `replay.py` | replay saved person/Claude decisions from `decisions.jsonl` to calibrate a candidate Jev model |
 | `queues.py`, `drafts.py` | the decisions for Claude, the person queue and its draft cards |
 | `placement/` | the corpus reader, the gap map, the technical names, the candidate cards, the placement question, the changes and the placement ledger |
+| `links.py` | deterministic cross-tier typed link builder (`build-links`) and verbatim quote verification (`verify_proposed_link`) |
 | `jobs.py` | the job store |
 | `summary.py` | the run summary |
 | `docling.py`, `docling_local.py` | docling-serve, and the Docling on this machine |

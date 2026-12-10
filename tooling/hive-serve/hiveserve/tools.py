@@ -199,10 +199,11 @@ def get_card_text(concepts_dir, card_id: str, clients_dir=None) -> str:
 
 
 def resolve_cards(concepts_dir, ids, depth: int = 1, max_cards: int = 8, max_chars: int | None = None,
-                  clients_dir=None, client=None, *, include_reasons: bool = False) -> dict:
+                  clients_dir=None, client=None, *, include_reasons: bool = False,
+                  query: str | None = None) -> dict:
     links: dict[str, dict] | None = {} if include_reasons else None
     resolved = resolve(concepts_dir, list(ids), depth=depth, max_cards=max_cards, max_chars=max_chars,
-                       clients_dir=clients_dir, client=client, link_reasons=links)
+                       clients_dir=clients_dir, client=client, link_reasons=links, query=query)
     result = {key: resolved[key] for key in ("card_ids", "bundle", "dropped", "corrections")}
     if links is not None:
         result["links"] = {cid: links[cid] for cid in resolved["card_ids"] if cid in links}

@@ -84,3 +84,34 @@ def test_lint_conflict_candidate_same_client_shared_related(tmp_path):
     _mem(clients, "acme", "m3", product="widgets", status="approved", related="[widgets/alloc]")  # other client
     _, candidates = lint(clients, concepts)
     assert {frozenset(c) for c in candidates} == {frozenset((a, b))}   # same client only
+
+
+def test_lint_follows_typed_links_for_dangling_targets_and_candidates(tmp_path):
+    concepts = tmp_path / "concepts"
+    clients = tmp_path / "clients"
+    _concept(concepts, "widgets/alloc")
+    shared = "[{to: widgets/alloc, kind: needs}]"
+    a = _mem(clients, "alpha", "m1", product="widgets", status="approved", links=shared)
+    b = _mem(clients, "alpha", "m2", product="widgets", status="approved",
+             related="[widgets/alloc]")
+    broken = _mem(clients, "alpha", "m3", product="widgets", status="draft",
+                  links="[{to: widgets/missing, kind: needs}]")
+
+    errors, candidates = lint(clients, concepts)
+
+    assert errors == [f"{broken}: dangling link target 'widgets/missing'"]
+    assert [sorted(pair) for pair in candidates] == [[a, b]]
+
+
+def test_lint_rejects_typed_links_outside_the_closed_vocabulary(tmp_path):
+    concepts = tmp_path / "concepts"
+    clients = tmp_path / "clients"
+    _concept(concepts, "widgets/alloc")
+    card = _mem(clients, "alpha", "m1", product="widgets", status="approved",
+                links="[{to: widgets/alloc, kind: triggers}, {kind: needs}]")
+
+    errors, _ = lint(clients, concepts)
+
+    assert len(errors) == 2
+    assert errors[0].startswith(f"{card}: links[0] has invalid kind 'triggers'")
+    assert errors[1] == f"{card}: links[1] must have a non-empty string 'to'"

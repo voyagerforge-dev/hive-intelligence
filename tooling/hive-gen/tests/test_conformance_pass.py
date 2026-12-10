@@ -110,3 +110,28 @@ def test_changed_card_is_normalized_once_in_a_mixed_corpus(tmp_path, monkeypatch
     assert card.stat().st_mtime_ns == normalized_mtime
     assert capsys.readouterr().out == (
         "processed 2 cards | Related sections 1 | Citations sections 1\n")
+
+
+@pytest.mark.parametrize(
+    "link_keys",
+    [
+        "links:\n- to: widget/assembly-process\n  kind: configured_by\n",
+        (
+            "links:\n- to: widget/assembly-process\n  kind: configured_by\n"
+            "related:\n- widget/framing\n"
+        ),
+    ],
+    ids=["typed-only", "typed-and-related"],
+)
+def test_related_section_renders_typed_and_legacy_targets(tmp_path, link_keys):
+    _write_card(tmp_path / "widget/assembly-process.md", PLAIN_CARD)
+    _write_card(tmp_path / "widget/framing.md", "---\ntype: concept\ntitle: Framing\n---\n\nx\n")
+    card = tmp_path / "widget/calibration-routine.md"
+    _write_card(card, f"---\ntype: concept\ntitle: Calibration\n{link_keys}---\n\nBody.\n")
+
+    assert conformance_pass.main([str(tmp_path)]) == 0
+
+    expected = "## Related\n\n- [Widget Assembly Process](/widget/assembly-process.md)\n"
+    if "related:" in link_keys:
+        expected += "- [Framing](/widget/framing.md)\n"
+    assert card.read_text().split("Body.\n\n", 1)[1] == expected

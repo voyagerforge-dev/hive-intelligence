@@ -7,10 +7,25 @@ import re
 from pathlib import Path
 
 import yaml
+from hivegen.links import LINK_KIND_SET, extract_link_targets, extract_typed_links
 from hivegen.records import RECORD
 from hivegen.records import TEXT as RECORD_TEXT
 
-from hiveserve.ranking import tokenize
+from hiveserve.ranking import STOPWORDS, tokenize
+
+_CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+def _rich_tokens(text: str) -> set[str]:
+    """Tokenize text with camelCase and PascalCase identifier splitting."""
+    toks = set(tokenize(text or ""))
+    for word in re.findall(r"[A-Za-z0-9]+", text or ""):
+        if not word.islower() and not word.isdigit():
+            for part in _CAMEL.findall(word):
+                low = part.lower()
+                if len(low) > 1 and low not in STOPWORDS:
+                    toks.add(low)
+    return toks
+
 
 _FRONTMATTER = re.compile(
     r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL)
@@ -28,6 +43,18 @@ def _split_card(text: str) -> tuple[dict, str]:
 
 def parse_frontmatter(text: str) -> dict:
     return _split_card(text)[0]
+
+
+def _budget_chars(card_text: str) -> int:
+    """Character count applied to ``max_chars``, excluding ``links[].source`` provenance quotes."""
+    links = parse_frontmatter(card_text).get("links")
+    if not isinstance(links, list):
+        return len(card_text)
+    return len(card_text) - sum(
+        len(entry["source"])
+        for entry in links
+        if isinstance(entry, dict) and isinstance(entry.get("source"), str)
+    )
 
 
 def client_of_id(card_id: str):
@@ -200,10 +227,10 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
                     # only through ranking, which indexes their terms so a paraphrase reaches
                     # the card; they are otherwise inert here. Absent -> empty -> no effect.
                     "tags": fm.get("tags") or [], "facets": fm.get("facets") or {},
-                    # related links, so the candidate union can expand the graph from the
-                    # index without a second file read; resolve still owns the guarded,
-                    # budgeted traversal that actually assembles a bundle.
-                    "related": fm.get("related") or [],
+                    # related links (including typed `links:` targets), so the candidate union can
+                    # expand the graph from the index without a second file read; resolve still
+                    # owns the guarded, budgeted traversal that actually assembles a bundle.
+                    "related": extract_link_targets(fm),
                     # An explicit, per-card egress attestation. The privacy projection sends a
                     # card's text to TypeSafe ONLY when this is true; absent/false means "treat
                     # as sensitive", so an un-attested corpus never leaves the machine.
@@ -230,7 +257,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
                         "version": fm.get("version"), "product": fm.get("product"),
                         "client": parts[0],
                         "tags": fm.get("tags") or [], "facets": fm.get("facets") or {},
-                        "related": fm.get("related") or [],
+                        "related": extract_link_targets(fm),
                         "corrects": fm.get("corrects"), "status": fm.get("status"),
                         "since": fm.get("since"), **browse_metadata(fm)})
     return out
@@ -252,7 +279,8 @@ def get_card(concepts_dir, card_id: str, clients_dir=None) -> str | None:
 
 def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
             max_chars: int | None = None, corrections: dict[str, list[str]] | None = None,
-            clients_dir=None, client=None, link_reasons: dict[str, dict] | None = None) -> dict:
+            clients_dir=None, client=None, link_reasons: dict[str, dict] | None = None,
+            query: str | None = None) -> dict:
     def cpath(cid):
         return card_path(concepts_dir, cid, clients_dir)
 
@@ -264,13 +292,16 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
         cl = client_of_id(cid)
         return cl is None or cl == client          # client-scoped cards only in their own scope
 
+    q_toks = _rich_tokens(query) if query else set()
     selected: list[str] = []
     dropped: list[str] = []
+    edge_info: dict[str, tuple[str, str]] = {}
     frontier = [i for i in ids if cpath(i) is not None and in_scope(i)]
     seen = set(frontier)
     level = 0
     while frontier:
         next_frontier: list[str] = []
+        found: list[tuple[int, str, str, str]] = []
         for cid in frontier:
             if len(selected) >= max_cards:
                 dropped.append(cid)
@@ -279,7 +310,7 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
             if level < depth:
                 fm = cfm(cid)
                 parent_regime = fm.get("regime")
-                for rid in fm.get("related") or []:
+                for rid, lkind, lsrc in extract_typed_links(fm):
                     if rid in seen:
                         continue
                     rp = cpath(rid)
@@ -291,10 +322,19 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                     rcl = client_of_id(rid)
                     if rcl is not None and rcl != client:
                         continue  # cross-client / out-of-scope memory guard (do NOT mark seen)
-                    seen.add(rid)
-                    if link_reasons is not None:
-                        link_reasons[rid] = {"from_id": cid, "kind": "related"}
-                    next_frontier.append(rid)
+                    overlap = 0
+                    if q_toks:
+                        rtext = f"{rid} {rfm.get('title', '')} {rfm.get('description', '')} {lsrc}"
+                        overlap = len(q_toks & _rich_tokens(rtext))
+                    found.append((overlap, rid, cid, lkind))
+        for _, rid, from_cid, lkind in sorted(found, key=lambda item: -item[0]):
+            if rid in seen:
+                continue
+            seen.add(rid)
+            edge_info[rid] = (from_cid, lkind)
+            if link_reasons is not None:
+                link_reasons[rid] = {"from_id": from_cid, "kind": lkind}
+            next_frontier.append(rid)
         frontier = next_frontier
         level += 1
     if max_chars is not None:
@@ -302,11 +342,12 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
         used = 0
         for cid in selected:
             text = cpath(cid).read_text()
-            if kept and used + len(text) > max_chars:
+            cost = _budget_chars(text)
+            if kept and used + cost > max_chars:
                 dropped.append(cid)
             else:
                 kept.append(cid)
-                used += len(text)
+                used += cost
         selected = kept
     if corrections is None:
         corrections = corrections_by_target(load_index(concepts_dir, clients_dir))
@@ -321,6 +362,14 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                     link_reasons[corr] = {"from_id": cid, "kind": "corrects"}
     all_ids = selected + correction_ids
     card_texts = {cid: cpath(cid).read_text() for cid in all_ids}
-    bundle = "\n\n---\n\n".join(card_texts[cid] for cid in all_ids)
+
+    def _format_bundle_card(cid: str) -> str:
+        edge = edge_info.get(cid)
+        if edge is not None and edge[1] in LINK_KIND_SET:
+            from_id, lkind = edge
+            return f"<!-- linked from {from_id} via {lkind} -->\n{card_texts[cid]}"
+        return card_texts[cid]
+
+    bundle = "\n\n---\n\n".join(_format_bundle_card(cid) for cid in all_ids)
     return {"card_ids": all_ids, "bundle": bundle, "card_texts": card_texts,
             "dropped": dropped, "corrections": correction_ids}

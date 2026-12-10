@@ -396,8 +396,8 @@ flowchart TB
 - **Distill** concatenates a concept's assigned documents and produces `{title, description, tags,
   related, body}`. The `related` ids are **constrained to the real taxonomy**, so links cannot be
   hallucinated. Output lands in `drafts/` as `status: draft`. **Gate 2: you review and flip.**
-- **Promote** validates required frontmatter and that every `related:` id resolves, then moves
-  valid approved drafts into `concepts/`. **Gate 3: only approved and valid land.**
+- **Promote** validates required frontmatter and [card links](../reference/hive-gen.md#promotepy),
+  then moves valid approved drafts into `concepts/`. **Gate 3: only approved and valid land.**
 
 Which model runs each step is configuration. See the
 [configuration reference](../reference/configuration.md).
@@ -405,7 +405,7 @@ Which model runs each step is configuration. See the
 ### The card, anatomy
 
 A card is markdown with frontmatter and curated prose. The frontmatter makes it a node in a graph:
-`related:` gives the edges, `sources:` gives the provenance.
+[`links:` and `related:`](cards.md#links-and-citations) give the edges, `sources:` gives the provenance.
 
 ```yaml
 ---

@@ -98,7 +98,7 @@ def answer_question(concepts_dir, question, *, select_llm, answer_llm,
                                             known_ids={c["id"] for c in concepts})
         resolved = resolve(concepts_dir, selected, depth=depth, max_cards=max_cards,
                            max_chars=max_chars, corrections=corr_map,
-                           clients_dir=clients_dir, client=client)
+                           clients_dir=clients_dir, client=client, query=question)
     user = f"KNOWLEDGE CARDS:\n{resolved['bundle']}\n\nQUESTION: {question}"
     answer = answer_llm.complete(_ANSWER_SYS, user) or ""
     return {"answer": answer, "selected_ids": selected, "select_empty": select_empty,

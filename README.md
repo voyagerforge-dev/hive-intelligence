@@ -34,8 +34,9 @@ reason over.
   your Jev key once a question reaches Jev), builds Docling document records (preserving DOCX
   tracked changes as CriticMarkup and removing bloat with a removal list), native spreadsheet
   mapping and table records, diagram records with picture recovery, and maps corpus gaps to propose
-  where each element belongs. It writes no concept card. Its only corpus write is the API
-  `dbobject` cards that `apispec` puts in its `--out` folder.
+  where each element belongs. It writes no concept-card prose. Its corpus writes are the API
+  `dbobject` cards that `apispec` puts in its `--out` folder and, only with `build-links --apply`,
+  the `links:` front-matter block of concept cards.
 - **Deterministic recall.** Exact/keyword/tag/facet/graph candidate selection, privacy projection,
   hard constraints and writes all run in code, so the same request returns the same cards every
   time. Record search (`find_records`, `get_record`) and database-object search (`find_db_objects`)

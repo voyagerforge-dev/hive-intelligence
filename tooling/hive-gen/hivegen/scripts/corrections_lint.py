@@ -1,5 +1,5 @@
-"""Lint OKF correction cards. Errors (exit 1): dangling corrects target, bad supersedes,
-status inconsistency. Warning: >1 active correction on one concept (potential conflict).
+"""Lint OKF correction cards. Errors (exit 1): dangling corrects target, invalid typed link,
+bad supersedes, status inconsistency. Warning: >1 active correction on one concept (potential conflict).
 Usage: hivegen-corrections-lint <concepts_dir>"""
 import argparse
 import glob
@@ -8,6 +8,7 @@ import os
 import yaml
 
 from hivegen.corpus import require_dir
+from hivegen.links import validate_link_entries
 
 
 def _fm(p):
@@ -30,6 +31,7 @@ def lint(concepts_dir):
     active_by_target = {}
     superseded_targets = set()
     for cid, fm in corrections.items():
+        errors.extend(validate_link_entries(fm.get("links"), label=cid)[1])
         tgt = fm.get("corrects")
         if tgt not in cards or cards.get(tgt, {}).get("type") == "correction":
             errors.append(f"{cid}: dangling corrects target '{tgt}'")
