@@ -172,7 +172,7 @@ config:
 ---
 sequenceDiagram
     accTitle: One question, from tool call to card bundle
-    accDescr: find_concepts loads the lean index through a fingerprinted in-process cache, filters candidates by scope, state and date, ranks them with the keyword scorer and returns a small ranked set. resolve reads each seed card, follows related links one level, drops cross-regime and cross-client neighbours, caps the bundle, attaches approved corrections from the same cached index and returns it. No model runs on this path.
+    accDescr: find_concepts loads the lean index through a fingerprinted in-process cache, filters candidates by scope, state and date, ranks them with the keyword scorer and returns a small ranked set. resolve reads each seed card, follows card links one level, drops cross-regime and cross-client neighbours, caps the bundle, attaches approved corrections from the same cached index and returns it. No model runs on this path.
     participant A as Agent
     participant M as mcp_app.py
     participant T as tools.py
@@ -202,7 +202,7 @@ sequenceDiagram
     A->>M: resolve(ids,<br/>depth=1, client?)
     M->>T: resolve_cards(...)
     T->>R: resolve(...)
-    R->>F: read each<br/>seed card, follow<br/>related one level
+    R->>F: read each<br/>seed card, follow<br/>links one level
     F-->>R: card texts
     Note over R: drops cross-regime<br/>and cross-client<br/>neighbours, caps at<br/>max_cards and<br/>max_chars
     R->>R: corrections_by_target<br/>on cached load_index<br/>attach status approved only
@@ -327,7 +327,7 @@ returned. A cursor is not a snapshot; files can change between calls.
 `hiveserve.tools.find_concepts_with_reasons` runs the keyless connector search with the same scope,
 product, date and result limit. It returns the same `hits`, reasons keyed by hit ID, and `excluded`
 rows for word-matching, in-scope notes removed by lifecycle rules. Reasons report the matched
-query words. For related and correction traversal, `hiveserve.tools.resolve_cards(..., include_reasons=True)`
+query words. For link and correction traversal, `hiveserve.tools.resolve_cards(..., include_reasons=True)`
 adds `links` keyed by resolved card ID, with the admitting `from_id` and link `kind`. It does not
 change bundle selection or apply a search date to direct resolution. Neither explanation invokes
 a model or changes any existing connector reply.
@@ -891,7 +891,7 @@ The two guards run on every neighbour, and both share a subtlety worth stating:
 > permanently hide a card from a valid one, and the symptom would be an answer missing a card for
 > reasons invisible in the output.
 
-**Broken links are tolerated.** A `related:` id with no file is skipped silently rather than
+**Broken links are tolerated.** A `links:` or `related:` target with no file is skipped silently rather than
 raising. A corpus mid-edit stays servable; `validate-atomic` and the lint scripts are where dangling
 links are supposed to be caught.
 

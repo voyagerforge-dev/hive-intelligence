@@ -105,9 +105,10 @@ stateDiagram-v2
     held --> approved: the person fixes it
 ```
 
-A card is held back when a required frontmatter key is missing, when a `related` id names no card
-the corpus or the draft set knows, or when a card of that name is already promoted; `promote` names
-each reason and leaves the file where it is.
+A card is held back when a required frontmatter key is missing, when a `related` or `links` target
+names no card the corpus or the draft set knows, when a [`links` entry](#links-and-citations) is
+invalid, or when a card of that name is already promoted; `promote` names each reason and leaves the
+file where it is.
 
 There is no rejected state and no deleted state either. A draft nobody approves simply stays in
 `drafts/`: `promote` passes over it, naming it neither among the cards it promoted nor among the

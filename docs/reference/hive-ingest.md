@@ -1933,6 +1933,7 @@ It applies three rules across the corpus:
 - `stored_in`: links concept cards to matching compact schema cards under `/db/schemas/`.
 - `exposed_by`: links concept cards that reference a parent `/db/howto/<area>/<slug>` page to its `/db/howto/<area>/<slug>--<step>` child pages.
 - `diagnosed_by` and `configured_by`: adds reverse links where a sibling troubleshooting or configuration card links to a concept card.
+  The builder classifies that card by its `doc_type` or `concept_kind`, and otherwise by its tags and file name.
 
 The builder skips cross-regime reverse links and split `~part-NNN` schema fragments.
 It preserves existing manual `links` entries and legacy `related` lists, and deduplicates by `(to, kind)`.

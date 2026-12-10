@@ -59,7 +59,7 @@ flagged where they appear.
 | `OKF_DEFAULT_OWNER` | `local-operator` | ledger owner when no identity header is present |
 | `MAX_CARDS` | `8` | bundle size cap for `resolve` (REST, MCP and `run_eval`) |
 | `MAX_CHARS` | `40000` | bundle character cap, and the page size of `get_record` |
-| `RESOLVE_DEPTH` | `1` | how far `run_eval` follows `related`; REST `POST /resolve` and MCP `resolve` default `depth` to `1` per call |
+| `RESOLVE_DEPTH` | `1` | how far `run_eval` follows card links; REST `POST /resolve` and MCP `resolve` default `depth` to `1` per call |
 | `BIFROST_BASE` | empty | model gateway, **evaluation only**. The serving path never uses it |
 | `BIFROST_API_KEY` | empty | as above |
 | `SELECT_MODEL` | `deepseek/deepseek-v4-flash` | evaluation harness only. Provider id, not a gateway alias |

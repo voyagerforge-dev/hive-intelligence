@@ -116,8 +116,10 @@ def test_changed_card_is_normalized_once_in_a_mixed_corpus(tmp_path, monkeypatch
     "link_keys",
     [
         "links:\n- to: widget/assembly-process\n  kind: configured_by\n",
-        "links:\n- to: widget/assembly-process\n  kind: configured_by\n"
-        "related:\n- widget/framing\n",
+        (
+            "links:\n- to: widget/assembly-process\n  kind: configured_by\n"
+            "related:\n- widget/framing\n"
+        ),
     ],
     ids=["typed-only", "typed-and-related"],
 )
