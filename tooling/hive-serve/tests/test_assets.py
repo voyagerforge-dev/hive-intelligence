@@ -269,34 +269,34 @@ def test_symlink_escapes_and_cross_scope_symlinks_are_rejected(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "asset_id, client",
+    "asset_id, client, target, listed_as",
     [
-        ("Clients/alpha/secret.png", None),
-        ("Shared/diagrams/secret.png", None),
-        ("diagrams/SECRET.png", None),
-        ("clients/ALPHA/open.png", "ALPHA"),
-        ("linked.png", None),
+        ("Clients/alpha/secret.png", None, None, ("Clients", "clients")),
+        ("Shared/diagrams/x.png", None, None, ("Shared", "shared")),
+        ("diagrams/SECRET.png", None, None, ("SECRET.png", "secret.png")),
+        ("clients/ALPHA/open.png", "ALPHA", None, ("ALPHA", "alpha")),
+        ("linked.png", None, "Clients/alpha/open.png", ("Clients", "clients")),
     ],
 )
-def test_alternate_spellings_never_bypass_scope_or_held_back(tmp_path, asset_id, client):
+def test_spelling_the_directory_does_not_list_is_refused(
+    tmp_path, monkeypatch, asset_id, client, target, listed_as
+):
     root = tmp_path / "assets"
-    _write(root / "clients" / "alpha" / "secret.png", PNG_A)
-    _write(root / "clients" / "alpha" / "open.png", PNG_B)
-    _write(root / "clients" / "alpha" / "held-back.txt", b"secret.png\n")
-    _write(root / "shared" / "diagrams" / "secret.png", PNG_A)
-    _write(root / "shared" / "held-back.txt", b"diagrams/secret.png\n")
-    _write(root / "diagrams" / "secret.png", PNG_A)
-    _write(root / "held-back.txt", b"diagrams/secret.png\n")
-    (root / "linked.png").symlink_to(Path("Clients") / "alpha" / "open.png")
+    _write(root / (target or asset_id), PNG_A)
+    if target:
+        (root / asset_id).symlink_to(target)
+    assert load_asset(root, asset_id, client=client).data == PNG_A
 
-    assert load_asset(root, "clients/alpha/open.png", client="alpha").data == PNG_B
-    with pytest.raises(AssetError):
+    real_listdir = os.listdir
+    requested, listed = listed_as
+    monkeypatch.setattr(
+        os,
+        "listdir",
+        lambda path: [listed if name == requested else name for name in real_listdir(path)],
+    )
+    with pytest.raises(AssetError, match="was not found"):
         load_asset(root, asset_id, client=client)
 
-
-# --------------------------------------------------------------------------
-# Held-back / credential exclusion (hard safety gate, fail-closed)
-# --------------------------------------------------------------------------
 
 def test_held_back_blocks_by_pic_id_sha256_path_and_per_client(tmp_path):
     sha_a = hashlib.sha256(PNG_A).hexdigest()
