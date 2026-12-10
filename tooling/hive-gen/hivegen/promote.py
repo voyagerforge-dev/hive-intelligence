@@ -5,8 +5,10 @@ from pathlib import Path
 
 import yaml
 
+from hivegen.links import validate_link_entries
+
 _REQUIRED = {"type", "title", "description", "tags", "resource", "sources",
-             "related", "distilled_at", "status"}
+             "distilled_at", "status"}
 
 
 def parse_frontmatter(text: str) -> dict:
@@ -19,9 +21,17 @@ def parse_frontmatter(text: str) -> dict:
 def validate_card(text: str, known_ids: set[str]) -> list[str]:
     fm = parse_frontmatter(text)
     errors = [f"missing frontmatter key: {k}" for k in _REQUIRED if k not in fm]
+    if "related" not in fm and "links" not in fm:
+        errors.append("missing frontmatter key: related")
     for rid in fm.get("related", []) or []:
         if rid not in known_ids:
             errors.append(f"related id not in taxonomy: {rid}")
+    if "links" in fm:
+        valid_links, link_errors = validate_link_entries(fm.get("links"))
+        errors.extend(link_errors)
+        for to, kind, _src in valid_links:
+            if to not in known_ids:
+                errors.append(f"{kind} link id not in taxonomy: {to}")
     return errors
 
 

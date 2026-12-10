@@ -69,6 +69,7 @@ hiveingest coverage <job>
 | `restore <job> <element> --reason TEXT` | a person [restores a left-out element](#restore-an-element) with a correction |
 | `apispec <job> --out DIR --product NAME [--id-prefix ID] [--plugin FILE]` | builds [API records](#api-specifications) from a job |
 | `gaps <corpus> [--scope NAME] [--eval-reports DIR]` | prints the [gap map](#the-gap-map) of a corpus |
+| `build-links <corpus> [--product NAME] [--dry-run]` | builds [deterministic typed links](#typed-links) across corpus cards without a model |
 | `place <job> <element> ... --corpus DIR --scope NAME [--model ID] [--reference PATH]` | [places](#placement) elements of records in a corpus |
 | `build-reference <source> ... --out FILE` | compiles published `decisions.jsonl` files or corpus `ingest-runs/` into a compact per-kind [reference index](#reusing-published-decision-records) |
 | `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
@@ -1911,6 +1912,30 @@ A routing file inside the folder has its own entry. This applies to the file at 
 file that the job names. The state is `excluded`, the reason is `hive-ingest routing file`, and no
 pin takes it.
 
+## Typed links
+
+`hiveingest build-links <corpus>` generates deterministic cross-tier `links` entries in concept card frontmatter.
+It runs in code and calls no model.
+
+```bash
+hiveingest build-links /path/to/corpus --dry-run
+hiveingest build-links /path/to/corpus --product widget
+```
+
+It applies three rules across the corpus:
+
+- `stored_in`: links concept cards to matching compact schema cards under `/db/schemas/`.
+- `exposed_by`: links concept cards that reference a parent `/db/howto/<area>/<slug>` page to its `/db/howto/<area>/<slug>--<step>` child pages.
+- `diagnosed_by` and `configured_by`: adds reverse links where a sibling troubleshooting or configuration card links to a concept card.
+
+The builder skips cross-regime reverse links and split `~part-NNN` schema fragments.
+It preserves existing manual `links` entries and legacy `related` lists, and deduplicates by `(to, kind)`.
+Running the command twice makes no second change.
+
+Where code cannot match names deterministically, `hiveingest.links.verify_proposed_link` checks a proposed link against a verbatim quote from the source text.
+It validates the [closed 7-kind vocabulary](../concepts/cards.md#links-and-citations) and checks that the quote appears in the source text (exact or whitespace-normalized).
+When a caller passes a `SystemOne` client, it also runs a calibrated Jev check through `hiveingest.ladder` and fails closed below the calibrated threshold.
+
 ## Version families
 
 Files that differ only by a version, date, copy mark or status word at the end of the name share a
@@ -1981,6 +2006,7 @@ creates each job directory with access for its owner only.
 | `replay.py` | replay saved person/Claude decisions from `decisions.jsonl` to calibrate a candidate Jev model |
 | `queues.py`, `drafts.py` | the decisions for Claude, the person queue and its draft cards |
 | `placement/` | the corpus reader, the gap map, the technical names, the candidate cards, the placement question, the changes and the placement ledger |
+| `links.py` | deterministic cross-tier typed link builder (`build-links`) and verbatim quote verification (`verify_proposed_link`) |
 | `jobs.py` | the job store |
 | `summary.py` | the run summary |
 | `docling.py`, `docling_local.py` | docling-serve, and the Docling on this machine |

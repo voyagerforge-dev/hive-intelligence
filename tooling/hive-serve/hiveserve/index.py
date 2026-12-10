@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from hivegen.links import extract_link_targets
+
 from hiveserve.resolver import load_index, parse_frontmatter
 
 _MARK = "## Related"
@@ -26,7 +28,7 @@ def build_index_md(concepts_dir) -> str:
 def render_crosslinks(card_text: str, titles: dict[str, str]) -> str:
     body = _OUR_SECTION.sub("", card_text).rstrip()  # drop only our prior section
     fm = parse_frontmatter(card_text)
-    related = fm.get("related") or []
+    related = extract_link_targets(fm)
     if not related:
         return body + "\n"
     links = [f"- [{titles.get(rid, rid)}](./{rid}.md)" for rid in related]

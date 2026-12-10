@@ -274,11 +274,38 @@ with separately controlled access. See
 
 ## Links and citations
 
-`related` lists other card ids. On the assistant route, drafts reference verified shared card ids
-looked up in the corpus (never invented); in the
-[deprecated `hive-gen` distillation stage](../reference/hive-gen.md#deprecated-model-stages),
-`related` ids were also constrained in code to ids present in the input taxonomy. `promote()`
-refuses any draft whose `related` ids do not resolve.
+Cards can declare typed `links` in frontmatter, legacy untyped `related` ids, or both.
+Each entry in `links` is an object with `to`, `kind`, and an optional `source` quote.
+
+```yaml
+links:
+  - to: widget/db/schemas/core/CalibrationProfile
+    kind: stored_in
+    source: "Calibration settings persist in CalibrationProfile."
+  - to: widget/calibration-setup
+    kind: configured_by
+```
+
+`kind` must belong to the closed vocabulary of seven values:
+
+| Kind | Meaning |
+|---|---|
+| `stored_in` | points to a schema card or table card that stores this concept |
+| `exposed_by` | points to an operation card or how-to sub-page that exposes this concept |
+| `configured_by` | points to a configuration card that sets rules for this concept |
+| `diagnosed_by` | points to a troubleshooting card that diagnoses failures in this concept |
+| `contradicts` | points to a card with an opposing rule or exception |
+| `part_of` | points to a broader parent concept card |
+| `needs` | points to a prerequisite concept card |
+
+Cards with only `related` keep working without changes.
+Cards may also carry an optional `concept_kind` field as authoring metadata only.
+The retrieval index does not include `concept_kind`.
+
+On the assistant route, drafts reference verified shared card ids looked up in the corpus (never invented).
+In the [deprecated `hive-gen` distillation stage](../reference/hive-gen.md#deprecated-model-stages),
+`related` ids were also constrained in code to ids present in the input taxonomy.
+`promote()` refuses any draft whose `related` or `links` targets do not resolve, or whose `kind` is invalid.
 
 `sources` records provenance. A card that cannot say where its content came from is a card nobody
 can check, which defeats the purpose of curating in the first place.

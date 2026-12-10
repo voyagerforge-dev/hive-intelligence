@@ -116,6 +116,7 @@ are not among the three deprecated stages.
 | Module | Purpose |
 |---|---|
 | `load.py` | read atomic markdown, slice the corpus into one functional area |
+| `links.py` | authoritative closed 7-kind typed-link vocabulary (`LINK_KINDS`) and frontmatter link helpers |
 | `taxonomy.py` | propose a concept taxonomy for an area (`propose_taxonomy` deprecated); read and write taxonomy YAML |
 | `assign.py` | classify each document into exactly one concept, or exclude it (`assign_docs`, `classify_doc` deprecated) |
 | `card.py` | card model (`build_okf_card`) and concept distillation (`distill_concept` deprecated) |

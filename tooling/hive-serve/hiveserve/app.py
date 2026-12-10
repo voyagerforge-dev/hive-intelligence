@@ -16,6 +16,7 @@ class ResolveRequest(BaseModel):
 
     ids: list[str]
     depth: int = 1
+    query: str | None = None
 
 
 def build_rest_router(settings, semantic=None) -> APIRouter:
@@ -56,6 +57,7 @@ def build_rest_router(settings, semantic=None) -> APIRouter:
     @router.post("/resolve")
     def resolve(req: ResolveRequest) -> dict:
         return tools.resolve_cards(cdir, req.ids, depth=req.depth,
-                                   max_cards=settings.max_cards, max_chars=settings.max_chars)
+                                   max_cards=settings.max_cards, max_chars=settings.max_chars,
+                                   query=req.query)
 
     return router

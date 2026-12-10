@@ -233,8 +233,10 @@ For existing scripts that relied on `ATOMIC_DIR`, add `--atomic` with the intend
 A valid directory with no matching files still reports "0 files stamped", as does a correct
 re-run over an already-stamped corpus.
 
-`validate` checks unique slugs, `doc_type` enum membership and resolvable links, and derives
-`relations.yaml`. It exits non-zero on any error, which is what makes it usable as a gate in CI.
+`validate` checks unique slugs, `doc_type` enum membership, resolvable `related` links, and typed `links` entries, and derives `relations.yaml`.
+For each entry in `links`, it checks that `to` is a non-empty string, `kind` belongs to the [closed 7-kind vocabulary](../concepts/cards.md#links-and-citations), optional `source` is a string, and `to` resolves to a known slug.
+Valid typed links record `{"from": ..., "to": ..., "type": <kind>}` in `relations.yaml`.
+It exits non-zero on any error, which makes it usable as a gate in CI.
 
 ## Tests
 

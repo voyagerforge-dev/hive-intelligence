@@ -7,10 +7,83 @@ import re
 from pathlib import Path
 
 import yaml
+from hivegen.links import LINK_KIND_SET, extract_link_targets, extract_typed_links
 from hivegen.records import RECORD
 from hivegen.records import TEXT as RECORD_TEXT
 
-from hiveserve.ranking import tokenize
+from hiveserve.ranking import STOPWORDS, tokenize
+
+_CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+_LINK_PRIORITY: dict[str, int] = {
+    "contradicts": 0,
+    "stored_in": 1,
+    "diagnosed_by": 2,
+    "configured_by": 3,
+    "needs": 4,
+    "exposed_by": 5,
+    "part_of": 6,
+    "related": 7,
+}
+
+
+def _rich_tokens(text: str) -> set[str]:
+    """Tokenize text with camelCase and PascalCase identifier splitting."""
+    toks = set(tokenize(text or ""))
+    for word in re.findall(r"[A-Za-z0-9]+", text or ""):
+        if not word.islower() and not word.isdigit():
+            for part in _CAMEL.findall(word):
+                low = part.lower()
+                if len(low) > 1 and low not in STOPWORDS:
+                    toks.add(low)
+    return toks
+
+
+def _target_tier_rank(cid: str) -> int:
+    """Corpus-agnostic tie-break preferring compact how-to and schema cards over large modules."""
+    parts = cid.split("/")
+    if "db" in parts[:-1]:
+        sub = parts[parts.index("db") + 1]
+        if sub == "howto":
+            return 0 if "--" not in parts[-1] else 1
+        if sub == "schemas":
+            return 1
+        if sub == "modules":
+            return 3
+    return 2
+
+
+def _extract_links(fm: dict) -> list[tuple[str, str, str]]:
+    """Return ordered ``(target_id, link_kind, source_cite)`` triples from ``links:``/``related:``."""
+    triples = extract_typed_links(fm)
+    if any(kind != "related" for _, kind, _ in triples):
+        triples.sort(key=lambda item: (_LINK_PRIORITY.get(item[1], 7), _target_tier_rank(item[0])))
+    return triples
+
+
+def _budget_chars(card_text: str) -> int:
+    """Character count applied to ``max_chars``, excluding ``links[].source`` provenance quotes."""
+    match = _FRONTMATTER.match(card_text)
+    if match is None:
+        return len(card_text)
+    fm = yaml.safe_load(match[1])
+    if not isinstance(fm, dict):
+        return len(card_text)
+    raw_links = fm.get("links")
+    if not isinstance(raw_links, list) or not any(
+        isinstance(entry, dict) and "source" in entry for entry in raw_links
+    ):
+        return len(card_text)
+    stripped = [
+        {k: v for k, v in entry.items() if k != "source"} if isinstance(entry, dict) else entry
+        for entry in raw_links
+    ]
+    fm_without_sources = {**fm, "links": stripped}
+    effective_front = (
+        "---\n" + yaml.safe_dump(fm_without_sources, sort_keys=False, allow_unicode=True) + "---\n"
+    )
+    body_len = len(card_text) - match.end()
+    return min(len(card_text), len(effective_front) + body_len)
 
 _FRONTMATTER = re.compile(
     r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL)
@@ -200,10 +273,10 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
                     # only through ranking, which indexes their terms so a paraphrase reaches
                     # the card; they are otherwise inert here. Absent -> empty -> no effect.
                     "tags": fm.get("tags") or [], "facets": fm.get("facets") or {},
-                    # related links, so the candidate union can expand the graph from the
-                    # index without a second file read; resolve still owns the guarded,
-                    # budgeted traversal that actually assembles a bundle.
-                    "related": fm.get("related") or [],
+                    # related links (including typed `links:` targets), so the candidate union can
+                    # expand the graph from the index without a second file read; resolve still
+                    # owns the guarded, budgeted traversal that actually assembles a bundle.
+                    "related": extract_link_targets(fm),
                     # An explicit, per-card egress attestation. The privacy projection sends a
                     # card's text to TypeSafe ONLY when this is true; absent/false means "treat
                     # as sensitive", so an un-attested corpus never leaves the machine.
@@ -230,7 +303,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
                         "version": fm.get("version"), "product": fm.get("product"),
                         "client": parts[0],
                         "tags": fm.get("tags") or [], "facets": fm.get("facets") or {},
-                        "related": fm.get("related") or [],
+                        "related": extract_link_targets(fm),
                         "corrects": fm.get("corrects"), "status": fm.get("status"),
                         "since": fm.get("since"), **browse_metadata(fm)})
     return out
@@ -252,7 +325,8 @@ def get_card(concepts_dir, card_id: str, clients_dir=None) -> str | None:
 
 def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
             max_chars: int | None = None, corrections: dict[str, list[str]] | None = None,
-            clients_dir=None, client=None, link_reasons: dict[str, dict] | None = None) -> dict:
+            clients_dir=None, client=None, link_reasons: dict[str, dict] | None = None,
+            query: str | None = None) -> dict:
     def cpath(cid):
         return card_path(concepts_dir, cid, clients_dir)
 
@@ -264,14 +338,18 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
         cl = client_of_id(cid)
         return cl is None or cl == client          # client-scoped cards only in their own scope
 
+    q_toks = _rich_tokens(query) if query else set()
     selected: list[str] = []
     dropped: list[str] = []
+    edge_info: dict[str, tuple[str, str]] = {}
     frontier = [i for i in ids if cpath(i) is not None and in_scope(i)]
     seen = set(frontier)
     level = 0
     while frontier:
         next_frontier: list[str] = []
-        for cid in frontier:
+        ranked_next: list[tuple[int, int, int, int, int, str, str, str]] = []
+        seq = 0
+        for p_idx, cid in enumerate(frontier):
             if len(selected) >= max_cards:
                 dropped.append(cid)
                 continue
@@ -279,7 +357,7 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
             if level < depth:
                 fm = cfm(cid)
                 parent_regime = fm.get("regime")
-                for rid in fm.get("related") or []:
+                for rid, lkind, lsrc in _extract_links(fm):
                     if rid in seen:
                         continue
                     rp = cpath(rid)
@@ -291,10 +369,36 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                     rcl = client_of_id(rid)
                     if rcl is not None and rcl != client:
                         continue  # cross-client / out-of-scope memory guard (do NOT mark seen)
-                    seen.add(rid)
-                    if link_reasons is not None:
-                        link_reasons[rid] = {"from_id": cid, "kind": "related"}
-                    next_frontier.append(rid)
+                    if q_toks:
+                        rtext = f"{rid} {rfm.get('title', '')} {rfm.get('description', '')} {lsrc}"
+                        overlap = len(q_toks & _rich_tokens(rtext))
+                        ranked_next.append((
+                            -overlap,
+                            _LINK_PRIORITY.get(lkind, 7),
+                            _target_tier_rank(rid),
+                            p_idx,
+                            seq,
+                            rid,
+                            cid,
+                            lkind,
+                        ))
+                        seq += 1
+                    else:
+                        seen.add(rid)
+                        edge_info[rid] = (cid, lkind)
+                        if link_reasons is not None:
+                            link_reasons[rid] = {"from_id": cid, "kind": lkind}
+                        next_frontier.append(rid)
+        if ranked_next:
+            ranked_next.sort()
+            for _, _, _, _, _, rid, from_cid, lkind in ranked_next:
+                if rid in seen:
+                    continue
+                seen.add(rid)
+                edge_info[rid] = (from_cid, lkind)
+                if link_reasons is not None:
+                    link_reasons[rid] = {"from_id": from_cid, "kind": lkind}
+                next_frontier.append(rid)
         frontier = next_frontier
         level += 1
     if max_chars is not None:
@@ -302,11 +406,12 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
         used = 0
         for cid in selected:
             text = cpath(cid).read_text()
-            if kept and used + len(text) > max_chars:
+            cost = _budget_chars(text)
+            if kept and used + cost > max_chars:
                 dropped.append(cid)
             else:
                 kept.append(cid)
-                used += len(text)
+                used += cost
         selected = kept
     if corrections is None:
         corrections = corrections_by_target(load_index(concepts_dir, clients_dir))
@@ -321,6 +426,14 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                     link_reasons[corr] = {"from_id": cid, "kind": "corrects"}
     all_ids = selected + correction_ids
     card_texts = {cid: cpath(cid).read_text() for cid in all_ids}
-    bundle = "\n\n---\n\n".join(card_texts[cid] for cid in all_ids)
+
+    def _format_bundle_card(cid: str) -> str:
+        edge = edge_info.get(cid)
+        if edge is not None and edge[1] in LINK_KIND_SET:
+            from_id, lkind = edge
+            return f"<!-- linked from {from_id} via {lkind} -->\n{card_texts[cid]}"
+        return card_texts[cid]
+
+    bundle = "\n\n---\n\n".join(_format_bundle_card(cid) for cid in all_ids)
     return {"card_ids": all_ids, "bundle": bundle, "card_texts": card_texts,
             "dropped": dropped, "corrections": correction_ids}
