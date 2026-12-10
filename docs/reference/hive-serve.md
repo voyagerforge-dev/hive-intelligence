@@ -350,7 +350,7 @@ As with cards and records, `client` is retrieval context and not authorization.
 Every asset read and every `get_card` notice applies the same checks:
 
 - **Path containment:** Asset ids must be relative POSIX paths. The server rejects absolute paths,
-  `..`, `.`, hidden dot-segments, backslashes, colons and control bytes. It also rejects symlinks
+  `..`, `.`, hidden dot-segments, backslashes, colons, `#` and control bytes. It also rejects symlinks
   that leave the asset's own scope folder, and symlinked `shared`, `clients` or client folders.
 - **Held-back deny lists:** Put one entry per line in `held-back.txt`. The parser ignores blank
   lines and `#` comments. An entry is a full asset id, a file name, a stem, a SHA-256 hex digest or

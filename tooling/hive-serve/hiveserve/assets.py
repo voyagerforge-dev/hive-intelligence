@@ -14,7 +14,7 @@ Directory layout under `<ASSETS_DIR>`. Each asset has one id, its path below `<A
 
 Security invariants enforced on every read and advertisement:
 - Relative POSIX asset ids under `shared/` or `clients/<client>/` only; reject absolute paths,
-  `..`, `.`, hidden dot-segments, backslashes, colons, control characters and null bytes.
+  `..`, `.`, hidden dot-segments, backslashes, colons, `#`, control characters and null bytes.
 - Realpath containment: an asset stays inside its own scope folder, and neither a scope folder
   nor `clients/` may be a symlink.
 - Held-back deny lists fail closed: an unreadable, broken-symlink or malformed `held-back.txt`
@@ -97,7 +97,7 @@ def require_assets_dir(assets_dir: object, setting: str = "ASSETS_DIR",
     path = Path(given).expanduser()
     if not path.is_dir():
         raise ValueError(
-            f"{setting}={given} is not a directory (resolved to {path.resolve()}). "
+            f"{setting}={given} is not a directory (resolved to {os.path.realpath(path)}). "
             f"Set {setting} to an existing external asset directory, or leave it empty to "
             f"disable visual asset serving."
         )
@@ -151,7 +151,8 @@ def parse_asset_id(asset_id: str) -> tuple[str, tuple[str, ...], str | None]:
         raise AssetError("Asset id must be a string.")
     if not asset_id.strip():
         raise AssetError("Asset id must not be empty.")
-    if "\x00" in asset_id or "\\" in asset_id or any(ord(ch) < 32 for ch in asset_id):
+    # `#` starts a comment in held-back.txt, so a name containing it could not be held back.
+    if any(ch in "\\#" or ord(ch) < 32 for ch in asset_id):
         raise AssetError(f"Invalid asset id {asset_id!r}: contains forbidden characters.")
     if asset_id.startswith("/"):
         raise AssetError(f"Invalid asset id {asset_id!r}: absolute paths are not allowed.")
@@ -181,7 +182,7 @@ def _read_held_back_file(path: Path, assets_root: Path) -> frozenset[str]:
     try:
         resolved = path.resolve(strict=True)
         st = resolved.stat()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: symlink loop on Python 3.12
         raise AssetPolicyError(
             "Visual asset serving refused: held-back deny list could not be resolved."
         ) from exc
@@ -252,10 +253,12 @@ def _resolve_asset_file(assets_root: Path, asset_id: str, parts: tuple[str, ...]
                 f"Invalid asset path {asset_id!r}: asset scope directory escapes boundary."
             )
         resolved = assets_root.joinpath(*parts).resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: symlink loop on Python 3.12
         raise AssetError(f"Asset {asset_id!r} was not found.") from exc
     if resolved == scope_dir or not resolved.is_relative_to(scope_dir):
         raise AssetError(f"Invalid asset path {asset_id!r}: path escapes asset scope boundary.")
+    if "#" in resolved.relative_to(assets_root).as_posix():
+        raise AssetError(f"Invalid asset path {asset_id!r}: link target contains '#'.")
     return resolved
 
 

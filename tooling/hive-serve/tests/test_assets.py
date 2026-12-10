@@ -23,6 +23,7 @@ from hiveserve import metrics, tools
 from hiveserve.assets import (
     AssetError,
     AssetPolicyError,
+    available_card_assets,
     detect_image_mime,
     extract_card_asset_refs,
     load_asset,
@@ -418,6 +419,40 @@ def test_held_back_also_matches_stem_and_shared_subdir_deny_list(tmp_path):
     (tmp_path / "shared/held-back.txt").write_text("pic-abcdef012345\n", encoding="utf-8")
     with pytest.raises(AssetError, match="held back"):
         load_asset(tmp_path, "shared/diagrams/pic-abcdef012345.png")
+
+
+def test_a_name_the_deny_list_cannot_spell_is_never_served(tmp_path):
+    # `#` starts a comment in held-back.txt, so no entry can name such a file.
+    _write(tmp_path / "shared/login#prod.png", PNG_A)
+    (tmp_path / "shared/alias.png").symlink_to("login#prod.png")
+    (tmp_path / "held-back.txt").write_text("login#prod.png\n", encoding="utf-8")
+    refs = ["shared/login#prod.png", "shared/alias.png"]
+
+    for ref in refs:
+        with pytest.raises(AssetError):
+            load_asset(tmp_path, ref)
+    assert available_card_assets(tmp_path, {"assets": refs}) == []
+
+
+def test_symlink_loop_is_refused_without_disclosing_host_paths(tmp_path):
+    _write(tmp_path / "shared/ok.png", PNG_A)
+    (tmp_path / "shared/loop.png").symlink_to("loop.png")
+    card = {"assets": ["shared/ok.png", "shared/loop.png"]}
+
+    with pytest.raises(AssetError) as asset_loop:
+        load_asset(tmp_path, "shared/loop.png")
+    assert str(tmp_path) not in str(asset_loop.value)
+    assert available_card_assets(tmp_path, card) == ["shared/ok.png"]
+
+    (tmp_path / "held-back.txt").symlink_to("held-back.txt")
+    with pytest.raises(AssetPolicyError) as deny_loop:
+        load_asset(tmp_path, "shared/ok.png")
+    assert str(tmp_path) not in str(deny_loop.value)
+    assert available_card_assets(tmp_path, card) == []
+
+    (tmp_path / "assets").symlink_to("assets")
+    with pytest.raises(ValueError, match="ASSETS_DIR=.*not a directory"):
+        require_assets_dir(tmp_path / "assets")
 
 
 @pytest.mark.parametrize("case", [
