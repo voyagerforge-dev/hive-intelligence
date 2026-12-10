@@ -1609,8 +1609,9 @@ The reference replaces the local answer when it matches the exact picture bytes 
 A local transcription stays when the reference says `content`.
 A code rule can also answer for a picture, such as one in a page header.
 The reference then adds no answer for a picture that the local cache does not hold.
-If the code rule leaves the picture out, the reference only removes a cached transcription.
-If the code rule gives another result, such as a drawing preview, the reference can still replace the cached answer.
+It replaces a cached answer only if it disagrees with that answer and agrees with the code rule.
+So a published `decoration` removes a cached transcription when the code rule leaves the picture out.
+A published `content` replaces a cached `decoration` when the code rule keeps the picture, as for a drawing preview.
 
 The `--reference` path accepts three inputs:
 

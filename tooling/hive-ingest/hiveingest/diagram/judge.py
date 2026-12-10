@@ -16,6 +16,7 @@ from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
     CONTENT_CHOICE,
     DECORATION,
+    DECORATION_CHOICE,
     EDGE_OPTIONS,
     HOLDS,
     PICTURE_OPTIONS,
@@ -179,10 +180,12 @@ def reuse_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
         if match is None:
             continue
         earlier = held.get(picture.sha256)
+        leaves_out = match.entry.choice == DECORATION_CHOICE
         code = replace(picture)
         if _by_code(code) and (
             earlier is None
-            or (earlier.get("outcome") != TRANSCRIPT and code.state == DECORATION)
+            or (earlier.get("outcome") == DECORATION) == leaves_out
+            or (code.state == DECORATION) != leaves_out
         ):
             continue
         if earlier and (

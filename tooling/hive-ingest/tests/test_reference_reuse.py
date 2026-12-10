@@ -803,6 +803,11 @@ def test_reference_adds_no_decision_where_a_code_rule_already_answers(tmp_path, 
     (entry,) = DiagramState(store.directory / job).ledger()
     assert entry["state"] == "left out"
 
+    # A published answer that agrees with the cached one changes nothing either.
+    reused, store, job = run("agreed", {"actor": CODE, "outcome": "decoration"}, DECORATION_CHOICE)
+    assert reused == 0
+    assert not store.load(job).decisions
+
     # A person's decoration still cancels a lower-ranked local transcription of such a picture.
     reused, store, job = run("transcript", {
         "actor": CLAUDE, "outcome": TRANSCRIPT, "transcription": transcription,
@@ -814,7 +819,12 @@ def test_reference_adds_no_decision_where_a_code_rule_already_answers(tmp_path, 
 
 
 @pytest.mark.parametrize("command", ["decide", "diagrams"])
-def test_published_correction_replaces_a_held_decoration_on_a_drawing_preview(tmp_path, command):
+@pytest.mark.parametrize(("answer", "state", "expected_reused"), [
+    (CONTENT_CHOICE, "recorded", 1),
+    (DECORATION_CHOICE, "left out", 0),
+])
+def test_only_a_published_correction_replaces_a_held_decoration_on_a_drawing_preview(
+        tmp_path, command, answer, state, expected_reused):
     from tests import slidebuild as sl
     from tests import visiobuild as v
 
@@ -829,7 +839,7 @@ def test_published_correction_replaces_a_held_decoration_on_a_drawing_preview(tm
         DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
     })
     correction.fingerprints = fp.picture_fingerprints(sha, fp.picture_dhash(shown))
-    correction.person_answers(CONTENT_CHOICE, "it shows the flow")
+    correction.person_answers(answer, "a person looked")
     published = tmp_path / "pub" / "20260715T120000Z-12345678"
     published.mkdir(parents=True)
     (published / "decisions.jsonl").write_text(
@@ -850,12 +860,12 @@ def test_published_correction_replaces_a_held_decoration_on_a_drawing_preview(tm
         reused = extract_diagrams(
             store, job, namespace="acme", reference=published)["reused_from_reference"]
 
-    assert reused == 1
+    assert reused == expected_reused
     ledger = DiagramState(store.directory / job).ledger()
     (picture,) = [e for e in ledger if e["kind"] == "picture"]
-    assert picture["state"] == "recorded"
-    assert picture["record"].startswith("acme/diagram/")
-    assert picture["reused"]["original_actor"] == PERSON
+    assert picture["state"] == state
+    decisions = [d for d in store.load(job).decisions if d.kind == PICTURE]
+    assert [d.reused["original_actor"] for d in decisions] == [PERSON] * expected_reused
 
 
 def test_local_picture_register_remains_backwards_compatible_without_reference(tmp_path):
