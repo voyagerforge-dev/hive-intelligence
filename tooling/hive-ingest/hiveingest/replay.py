@@ -1,7 +1,7 @@
 """Replay saved person/Claude decisions against a candidate Jev model to measure calibration.
 
-Reads a published `decisions.jsonl`, selects decisions settled by a person or by Claude that carry
-their original Jev question and state, re-asks a specified exact Jev model id, caches answers
+Reads a published `decisions.jsonl`, selects decisions that hold an answer of a person or of Claude
+and carry their original Jev question and state, re-asks a specified exact Jev model id, caches answers
 without storing passage text, and writes per-kind agreement/precision tables plus a proposed
 calibration entry (floors and `alone` allowlist) to a local JSON file.
 
@@ -13,9 +13,8 @@ import hashlib
 import json
 import math
 import os
-import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -37,17 +36,21 @@ from hiveingest.credentials import holds_credentials, named_like_keys
 from hiveingest.ladder import (
     BLOAT,
     CLAUDE,
+    CODE,
     CONTENT_CHOICE,
     DECIDED,
     DECORATION_CHOICE,
+    DISAGREEMENT_RULES,
     DUPLICATE,
     EDGE,
+    EXCLUDE,
     HANDLER,
     HEADER_ROW,
     HOLDS,
     JEV,
     JEV_KINDS,
     KEEP,
+    NEEDS_HANDLER,
     NEW_CONCEPT,
     NONE,
     PERSON,
@@ -56,6 +59,7 @@ from hiveingest.ladder import (
     REMOVE,
     TEXT,
     TITLE_ROW,
+    UNHANDLED_FILE,
     LadderError,
     LadderStopped,
     is_floating_alias,
@@ -153,6 +157,24 @@ def _stable_rank(decision_id: str) -> str:
     return hashlib.sha256(decision_id.encode("utf-8")).hexdigest()
 
 
+def _gold(record: dict[str, Any], options: Collection[str]) -> tuple[str, str] | None:
+    """The answer of Claude or a person to measure a candidate against, as (actor, choice)."""
+    actor, choice = record.get("actor"), record.get("choice")
+    if actor == CODE and record.get("rule") in DISAGREEMENT_RULES:
+        actor = CLAUDE
+        choice = next(
+            (s["answer"] for s in reversed(record["steps"])
+             if isinstance(s, dict) and s.get("actor") == CLAUDE and "answer" in s),
+            None,
+        )
+    elif (actor == PERSON and record.get("person_kind") == UNHANDLED_FILE
+          and choice in (EXCLUDE, NEEDS_HANDLER)):
+        choice = NONE
+    if actor not in (CLAUDE, PERSON) or not isinstance(choice, str) or choice not in options:
+        return None
+    return actor, choice
+
+
 def load_replay_items(
     decisions_path: Path,
     model: str,
@@ -161,7 +183,7 @@ def load_replay_items(
     max_items: int | None = None,
     max_items_per_kind: int | None = None,
 ) -> tuple[list[ReplayItem], dict[str, int]]:
-    """Select replayable person/Claude decisions from `decisions.jsonl`."""
+    """Select the decisions of `decisions.jsonl` that hold an answer of a person or Claude."""
     _validate_model(model)
     selected_kinds = _validate_kinds(kinds)
     if max_items is not None and max_items < 1:
@@ -190,10 +212,7 @@ def load_replay_items(
         kind = str(record.get("kind", ""))
         if kind not in selected_kinds:
             continue
-        if record.get("status") != DECIDED or record.get("actor") not in (CLAUDE, PERSON):
-            continue
-        choice = record.get("choice")
-        if not isinstance(choice, str) or not choice:
+        if record.get("status") != DECIDED:
             continue
         steps = record.get("steps")
         if not isinstance(steps, list):
@@ -210,15 +229,21 @@ def load_replay_items(
         qtype = str(question.get("type", ""))
         if qtype == "noul":
             send_state: dict[str, Any] = dict(bloat_judge.CONTEXT)
+            options: Collection[str] = (KEEP, REMOVE)
             abstain = None
         elif qtype == "choice":
             send_state = dict(jev_step["state"])
             criteria = question.get("criteria")
             if not isinstance(criteria, dict) or not criteria:
                 continue
+            options = criteria
             abstain = ABSTAIN_OPTION if ABSTAIN_OPTION in criteria else None
         else:
             continue
+        gold = _gold(record, options)
+        if gold is None:
+            continue
+        gold_actor, gold_choice = gold
         subjects = [str(s) for s in record.get("subjects", [])]
         if _has_credentials(subjects, send_state, question):
             skipped_credentials[kind] += 1
@@ -227,8 +252,8 @@ def load_replay_items(
         by_kind[kind].append(ReplayItem(
             decision_id=decision_id,
             kind=kind,
-            gold_choice=choice,
-            gold_actor=str(record["actor"]),
+            gold_choice=gold_choice,
+            gold_actor=gold_actor,
             question_type=qtype,
             send_state=send_state,
             question=question,
@@ -344,6 +369,14 @@ def _estimate_batch_tokens(state: dict[str, Any], questions: dict[str, dict[str,
     return max(1, math.ceil(total_bytes / _ESTIMATED_BYTES_PER_TOKEN))
 
 
+def _question_map(batch: list[ReplayItem]) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
+    """The questions of one request, and the question id of each decision."""
+    if len(batch) == 1 and batch[0].question_type == "choice" and batch[0].abstain is None:
+        return {"choice": batch[0].question}, {batch[0].decision_id: "choice"}
+    return ({item.decision_id: item.question for item in batch},
+            {item.decision_id: item.decision_id for item in batch})
+
+
 def _ask_batch(
     client: SystemOne,
     model: str,
@@ -351,15 +384,7 @@ def _ask_batch(
     batch: list[ReplayItem],
 ) -> tuple[list[dict[str, Any]], int, bool]:
     """Send one batch to Jev. Returns (records_to_store, input_tokens, transient_failed)."""
-    single_choice = (len(batch) == 1 and batch[0].question_type == "choice"
-                     and batch[0].abstain is None)
-    if single_choice:
-        questions = {"choice": batch[0].question}
-        qid_for = {batch[0].decision_id: "choice"}
-    else:
-        questions = {item.decision_id: item.question for item in batch}
-        qid_for = {item.decision_id: item.decision_id for item in batch}
-
+    questions, qid_for = _question_map(batch)
     try:
         raw = client.ask(state, questions, model=model)
     except SystemOneTransient as error:
@@ -675,99 +700,50 @@ def replay_calibrate(
 
     if uncached:
         client = jev()
-        all_batches = _batches(uncached)
-        lock = threading.Lock()
-        estimated_reserved_usd = 0.0
-
-        def spent_usd() -> float:
-            return new_input_tokens * cost_per_token
-
-        if workers == 1:
-            for state, batch in all_batches:
-                q_map = ({"choice": batch[0].question}
-                         if len(batch) == 1 and batch[0].question_type == "choice"
-                         and batch[0].abstain is None
-                         else {item.decision_id: item.question for item in batch})
-                est_usd = _estimate_batch_tokens(state, q_map) * cost_per_token
-                if spent_usd() + est_usd > max_spend:
-                    cap_reached = True
-                    stopped_reason = "spend_cap_reached"
-                    break
-                try:
-                    batch_results, tokens, transient = _ask_batch(client, model, state, batch)
-                except SystemOnePermanent as error:
-                    raise LadderStopped(
-                        f"Jev refused replay request for model {model!r}: {error}") from None
-                requests_sent += 1
-                new_input_tokens += tokens
-                if transient:
-                    transient_errors += len(batch)
-                else:
-                    _append_cache(cache_file, batch_results)
-                for result in batch_results:
-                    results_by_key[result["key"]] = result
-                if spent_usd() >= max_spend:
-                    cap_reached = True
-                    stopped_reason = "spend_cap_reached"
-                    break
-        else:
-            # Wave-based bounded parallelism so spend cap is checked before each wave.
-            batch_iter = iter(all_batches)
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                exhausted = False
-                while not exhausted and not cap_reached:
-                    wave: list[tuple[dict[str, Any], list[ReplayItem]]] = []
-                    with lock:
-                        reserved = spent_usd()
-                    while len(wave) < workers:
-                        try:
-                            state, batch = next(batch_iter)
-                        except StopIteration:
-                            exhausted = True
-                            break
-                        q_map = ({"choice": batch[0].question}
-                                 if len(batch) == 1 and batch[0].question_type == "choice"
-                                 and batch[0].abstain is None
-                                 else {item.decision_id: item.question for item in batch})
-                        est_usd = _estimate_batch_tokens(state, q_map) * cost_per_token
-                        if reserved + est_usd > max_spend:
-                            cap_reached = True
-                            stopped_reason = "spend_cap_reached"
-                            break
-                        reserved += est_usd
-                        estimated_reserved_usd = reserved
-                        wave.append((state, batch))
-                    if not wave:
-                        break
-                    futures = {
-                        pool.submit(_ask_batch, client, model, state, batch): batch
-                        for state, batch in wave
-                    }
-                    permanent_error: SystemOnePermanent | None = None
-                    for future in as_completed(futures):
-                        batch = futures[future]
-                        try:
-                            batch_results, tokens, transient = future.result()
-                        except SystemOnePermanent as error:
-                            permanent_error = error
-                            continue
-                        requests_sent += 1
-                        new_input_tokens += tokens
-                        if transient:
-                            transient_errors += len(batch)
-                        else:
-                            _append_cache(cache_file, batch_results)
-                        for result in batch_results:
-                            results_by_key[result["key"]] = result
-                    if permanent_error is not None:
-                        raise LadderStopped(
-                            f"Jev refused replay request for model {model!r}: "
-                            f"{permanent_error}") from None
-                    if spent_usd() >= max_spend:
+        batches = iter(_batches(uncached))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            while not cap_reached:
+                reserved = new_input_tokens * cost_per_token
+                wave: list[tuple[dict[str, Any], list[ReplayItem]]] = []
+                for state, batch in batches:
+                    questions = _question_map(batch)[0]
+                    reserved += _estimate_batch_tokens(state, questions) * cost_per_token
+                    if reserved > max_spend:
                         cap_reached = True
                         stopped_reason = "spend_cap_reached"
                         break
-        del estimated_reserved_usd
+                    wave.append((state, batch))
+                    if len(wave) == workers:
+                        break
+                if not wave:
+                    break
+                futures = {
+                    pool.submit(_ask_batch, client, model, state, batch): batch
+                    for state, batch in wave
+                }
+                permanent_error: SystemOnePermanent | None = None
+                for future in as_completed(futures):
+                    batch = futures[future]
+                    try:
+                        batch_results, tokens, transient = future.result()
+                    except SystemOnePermanent as error:
+                        permanent_error = error
+                        continue
+                    requests_sent += 1
+                    new_input_tokens += tokens
+                    if transient:
+                        transient_errors += len(batch)
+                    else:
+                        _append_cache(cache_file, batch_results)
+                    for result in batch_results:
+                        results_by_key[result["key"]] = result
+                if permanent_error is not None:
+                    raise LadderStopped(
+                        f"Jev refused replay request for model {model!r}: "
+                        f"{permanent_error}") from None
+                if new_input_tokens * cost_per_token >= max_spend:
+                    cap_reached = True
+                    stopped_reason = "spend_cap_reached"
 
     selected_kinds = _validate_kinds(kinds)
     items_by_kind: dict[str, list[ReplayItem]] = defaultdict(list)
@@ -821,7 +797,7 @@ def replay_calibrate(
     staging.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     staging.replace(output_file)
 
-    # Compact stdout summary: strictly counts, rates, usage, and proposed floors — zero text.
+    # Compact stdout summary: strictly counts, rates, usage, and proposed floors - zero text.
     return {
         "model": model,
         "out": str(output_file),

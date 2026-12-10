@@ -22,7 +22,9 @@ from hiveingest.ladder import (
     CONTENT_CHOICE,
     DECIDED,
     DECORATION_CHOICE,
+    DUPLICATE,
     EDGE,
+    EXCLUDE,
     HANDLER,
     HEADER_ROW,
     HOLDS,
@@ -31,6 +33,7 @@ from hiveingest.ladder import (
     KEEP,
     MODEL,
     MODEL_ENV,
+    NEW_CONCEPT,
     PERSON,
     PICTURE,
     PLACEMENT,
@@ -51,6 +54,7 @@ from hiveingest.ladder import (
     resolve_floors,
 )
 from hiveingest.placement.place import place_record
+from hiveingest.placement.state import check_duplicate
 from hiveingest.replay import ReplayError, replay_calibrate
 from hiveingest.routing import decide
 from hiveingest.scan import scan_folder
@@ -514,6 +518,38 @@ def test_replay_calibrate_measures_caches_proposes_and_hides_passage_text(tmp_pa
     assert summary2["usage"]["cache_hits"] == summary["usage"]["selected_items"]
     assert summary2["usage"]["requests_sent"] == 0
     assert summary2["proposed_calibration"] == summary["proposed_calibration"]
+
+
+def test_replay_measures_against_the_answer_of_claude_or_a_person(tmp_path: Path):
+    ruled = Decision.new("d-0001", PICTURE, ["p.png"],
+                         {DECORATION_CHOICE: "d", CONTENT_CHOICE: "c"})
+    ask_jev_together(b.BatchJev(lambda q, s: (DECORATION_CHOICE, 0.85)),
+                     {"picture": "p.png"}, [(ruled, "Pic?")], None, SILENT)
+    ruled.claude_answers(CONTENT_CHOICE, "it shows a screen")
+
+    unhandled = Decision.new("d-0002", HANDLER, ["a.xlsx"], {"table": "t", "none": "n"})
+    unhandled.ask_jev(b.FakeJev(lambda s: ("none", 0.99)), {"path": "a.xlsx"}, "Pick.")
+    unhandled.person_answers(EXCLUDE, "not part of the product")
+
+    excluded = Decision.new("d-0003", PLACEMENT, ["a.txt"],
+                            {"acme/widget": "w", NEW_CONCEPT: "n", DUPLICATE: "s"})
+    excluded.ask_jev(b.FakeJev(lambda s: (DUPLICATE, 0.99)), {"element": "x"}, "Place.")
+    excluded.placement = {"missing": ["GADGET_ID"]}
+    check_duplicate(excluded)
+    excluded.person_answers(EXCLUDE, "not part of the product")
+
+    path = tmp_path / "decisions.jsonl"
+    path.write_text("".join(json.dumps(d.record()) + "\n"
+                            for d in (ruled, unhandled, excluded)), encoding="utf-8")
+    candidate = b.BatchJev(lambda q, s: (
+        DECORATION_CHOICE if DECORATION_CHOICE in q["criteria"] else "none", 0.96))
+    replay_calibrate(path, "jev-1.14.0", tmp_path / "report.json", candidate, min_items=1)
+    kinds = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))["kinds"]
+
+    assert (kinds[PICTURE]["claude_total"], kinds[PICTURE]["top1"]["claude_agree"]) == (1, 0)
+    assert kinds[PICTURE]["floors"]["0.95"]["alone_allowed"]["disagree"] == 1
+    assert (kinds[HANDLER]["person_total"], kinds[HANDLER]["top1"]["person_agree"]) == (1, 1)
+    assert PLACEMENT not in kinds
 
 
 def test_replay_calibrate_respects_spend_cap_and_item_cap(tmp_path: Path):
