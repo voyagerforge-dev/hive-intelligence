@@ -1819,7 +1819,10 @@ matched codes, citation flag and bounded masked body excerpt.
 Code builds each body excerpt from headings and lines that hold the element's technical names first.
 It then adds leading body prose up to the per-card character budget.
 A placement question uses a dedicated 48,000-byte state budget.
-When the payload exceeds that budget, code trims the longest card bodies before it drops any item.
+When the payload exceeds that budget, code lowers the per-card character budget.
+Leading body prose drops out first, then other headings.
+Lines that hold technical names, and their headings, drop out last.
+Code drops a list item only when no body excerpt is left.
 If no card is a candidate, code decides `new concept`.
 
 The [floors](#the-two-floors-of-a-jev-answer) apply to each Jev answer.
