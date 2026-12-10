@@ -21,7 +21,9 @@ from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
     WAIT_TRANSCRIPTION,
     Picture,
+    _classed,
     _gathered,
+    _is_table,
     edge_counts,
     picture_counts,
 )
@@ -42,9 +44,7 @@ _DIAGRAM_CLASSES = frozenset({
     "flow_chart", "engineering_drawing", "bar_chart", "line_chart",
     "pie_chart", "scatter_plot", "box_plot",
 })
-_CAPTURED_CLASSES = frozenset({
-    "screenshot_from_computer", "screenshot_from_manual", "photograph",
-})
+_PHOTOGRAPHS = frozenset({"photograph"})
 _PAGE_LIMIT = 100
 _FAILURES: tuple[type[Exception], ...] = (Failed, *UNREADABLE)
 
@@ -317,11 +317,9 @@ def _machine_read_pictures(store: JobStore, job_id: str, pictures: Sequence[Pict
         if (picture.secret or picture.view is None or picture.state != WAIT_TRANSCRIPTION
                 or picture.transcription is not None or picture.sha256 in existing):
             continue
-        cls_name = (picture.classes or {}).get("name")
-        is_table = picture.kind_hint == "table" or cls_name == "table"
-        is_diagram = cls_name in _DIAGRAM_CLASSES or (
-            picture.kind_hint == "diagram" and cls_name not in _CAPTURED_CLASSES)
-        if is_table:
+        is_diagram = _classed(picture, _DIAGRAM_CLASSES) or (
+            picture.kind_hint == "diagram" and not _classed(picture, _PHOTOGRAPHS))
+        if _is_table(picture):
             read = _read_table_picture if has_paddle else None
         else:
             wanted = flat_diagrams is True or (flat_mode and is_diagram)

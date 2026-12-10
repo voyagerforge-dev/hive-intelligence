@@ -772,16 +772,7 @@ def test_clip_never_drops_a_picture_that_docling_surely_classes_as_informative(t
     assert pending_pictures(store, job)["count"] == 1
 
 
-@pytest.mark.parametrize(("docling_class", "hint"), [
-    (("screenshot_from_computer", 0.95), None),
-    (("screenshot_from_computer", 0.5), "diagram"),
-    (("photograph", 0.5), "diagram"),
-    (None, None),
-    (None, "logo"),
-], ids=["sure-screenshot", "unsure-screenshot", "unsure-photo", "unclassified", "logo"])
-def test_default_flat_diagram_read_takes_only_pictures_identified_as_diagrams(
-    tmp_path, docling_class, hint,
-):
+def _classed_job(tmp_path, docling_class, hint):
     store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
     docs = {}
     if docling_class:
@@ -790,29 +781,62 @@ def test_default_flat_diagram_read_takes_only_pictures_identified_as_diagrams(
         docs[data] = doc
     else:
         b.write(root / "flow.png", FLOW)
+    calls: list[str] = []
     reader = _mock_reader(
         docs=docs,
         clip=hint is not None,
         classify={"label": "content", "probabilities": {"content": 0.97, "decoration": 0.03},
                   "kind_hint": hint, "model": "openclip-vit-b-32-v1"},
+        table=_table_reply(),
         positions=_positions_reply("Order Planner"),
+        calls=calls,
     )
     job = scan_folder(root, store)["job"]
     extract_documents(store, job, reader, namespace="acme")
+    return store, job, reader, calls
+
+
+@pytest.mark.parametrize(("docling_class", "hint"), [
+    (("screenshot_from_computer", 0.95), None),
+    (("photograph", 0.95), "diagram"),
+    (("bar_chart", 0.3), ""),
+    (("table", 0.3), ""),
+    (None, None),
+    (None, "logo"),
+], ids=["sure-screenshot", "sure-photo", "unsure-chart", "unsure-table", "unclassified", "logo"])
+def test_default_machine_read_leaves_pictures_not_positively_identified(
+    tmp_path, docling_class, hint,
+):
+    store, job, reader, _ = _classed_job(tmp_path, docling_class, hint)
     summary = extract_diagrams(store, job, namespace="acme", reader=reader)
     assert "machine_read" not in summary
     assert pending_pictures(store, job)["count"] == 1
 
 
-def test_default_flat_diagram_read_takes_a_docling_flow_chart(tmp_path):
-    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
-    data, doc = _word(root / "Design v1.0.docx", {"rId1": FLOW},
-                      classes={"rId1": ("flow_chart", 0.95)})
-    reader = _mock_reader(docs={data: doc}, clip=False,
-                          positions=_positions_reply("Order Planner"))
-    job = scan_folder(root, store)["job"]
-    extract_documents(store, job, reader, namespace="acme")
-    assert extract_diagrams(store, job, reader=reader)["machine_read"] == 1
+@pytest.mark.parametrize(("docling_class", "hint", "kind"), [
+    (("flow_chart", 0.95), None, "labels"),
+    (("table", 0.95), None, "table"),
+    (("screenshot_from_computer", 0.5), "diagram", "labels"),
+    (("photograph", 0.5), "diagram", "labels"),
+], ids=["sure-flow-chart", "sure-table", "unsure-screenshot", "unsure-photo"])
+def test_default_machine_read_takes_pictures_positively_identified(
+    tmp_path, docling_class, hint, kind,
+):
+    store, job, reader, _ = _classed_job(tmp_path, docling_class, hint)
+    assert extract_diagrams(store, job, namespace="acme", reader=reader)["machine_read"] == 1
+    (rec,) = _records(store, job).values()
+    assert rec["kind"] == kind
+
+
+def test_transcribe_does_not_treat_an_unsure_docling_table_class_as_a_table(tmp_path):
+    store, job, reader, calls = _classed_job(tmp_path, ("table", 0.3), "")
+    extract_diagrams(store, job, namespace="acme", reader=reader)
+    (pic,) = pending_pictures(store, job)["pictures"]
+    transcribe_pictures(store, job, reader, [{
+        "id": pic["id"], "kind": "diagram", "reason": "one planner box",
+        "nodes": [{"id": "a", "label": "Fallback Label"}],
+    }])
+    assert "/v1/picture/table" not in calls
 
 
 def test_flat_diagrams_flag_never_reads_a_table_as_labels(tmp_path):

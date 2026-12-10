@@ -1148,6 +1148,7 @@ Code can save flat raster diagrams locally as `labels-only` records without any 
 By default a unified reader reads only pictures that are identified as diagrams.
 A picture is identified by a Docling chart or diagram class, or by the CLIP hint `diagram`.
 The CLIP hint does not count for a picture that Docling classes as a screenshot or a photograph.
+A Docling class counts only with a confidence of 0.9 or more, also the class `table`.
 `hiveingest diagrams --flat-diagrams` reads every waiting picture that is not a table.
 A table picture is never saved as a flat diagram.
 Code reads text spans via `POST /v1/picture/positions` when `paddleocr_vl` is enabled.

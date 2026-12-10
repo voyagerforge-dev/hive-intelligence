@@ -101,6 +101,7 @@ _ORNAMENTS = frozenset({"logo", "icon", "signature", "stamp", "bar_code", "qr_co
 _INFORMATIVE = frozenset({
     "flow_chart", "table", "engineering_drawing", "bar_chart", "line_chart", "pie_chart",
     "scatter_plot", "box_plot", "screenshot_from_computer", "screenshot_from_manual"})
+_TABLES = frozenset({"table"})
 _ARROWS = {FORWARD: "->", BOTH: "<->", UNDIRECTED: "--"}
 SECRET_WHY = "its text reads like it holds credentials: not sent to Jev"
 _EVIDENCE_PLACES, _EVIDENCE_TEXTS = 4, 40
@@ -233,6 +234,10 @@ def _classed(picture: Picture, names: frozenset[str]) -> str | None:
     if classes and classes["name"] in names and classes["confidence"] >= _SURE:
         return f"{classes['name']} ({classes['confidence']:.2f})"
     return None
+
+
+def _is_table(picture: Picture) -> bool:
+    return picture.kind_hint == "table" or _classed(picture, _TABLES) is not None
 
 
 def _by_code(picture: Picture) -> bool:

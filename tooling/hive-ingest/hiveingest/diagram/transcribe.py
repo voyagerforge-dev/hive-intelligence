@@ -21,6 +21,7 @@ from hiveingest.diagram.resolve import (
     SECRET_WHY,
     WAIT_TRANSCRIPTION,
     Picture,
+    _is_table,
     reads_secret,
 )
 from hiveingest.diagram.state import DiagramState
@@ -430,11 +431,7 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
         has_paddle = reader.has_feature("paddleocr_vl")
 
         def wants_table(picture: Picture, given: Mapping[str, Any]) -> bool:
-            return (
-                given["kind"] == "table"
-                or picture.kind_hint == "table"
-                or (picture.classes or {}).get("name") == "table"
-            )
+            return given["kind"] == "table" or _is_table(picture)
 
         if content and (not has_paddle or any(not wants_table(p, t) for p, t in content)):
             reader.require()
