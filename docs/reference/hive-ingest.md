@@ -71,7 +71,7 @@ hiveingest coverage <job>
 | `restore <job> <element> --reason TEXT` | a person [restores a left-out element](#restore-an-element) with a correction |
 | `apispec <job> --out DIR --product NAME [--id-prefix ID] [--plugin FILE]` | builds [API records](#api-specifications) from a job |
 | `gaps <corpus> [--scope NAME] [--eval-reports DIR]` | prints the [gap map](#the-gap-map) of a corpus |
-| `build-links <corpus> [--product NAME] [--apply]` | proposes [deterministic typed links](#typed-links) across corpus cards without a model; writes them only with `--apply` |
+| `build-links <corpus> [--apply]` | proposes [deterministic typed links](#typed-links) across corpus cards without a model; writes them only with `--apply` |
 | `place <job> <element> ... --corpus DIR --scope NAME [--model ID] [--reference PATH]` | [places](#placement) elements of records in a corpus |
 | `build-reference <source> ... --out FILE` | compiles published `decisions.jsonl` files or corpus `ingest-runs/` into a compact per-kind [reference index](#reusing-published-decision-records) |
 | `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
@@ -1920,10 +1920,12 @@ pin takes it.
 It runs in code and calls no model.
 By default it writes nothing, and it prints each proposed link with its card.
 With `--apply`, it writes the proposed links into the cards.
+`<corpus>` is the root folder of the corpus.
+The command reads only its `concepts/` folder, and it refuses a path that has none.
 
 ```bash
-hiveingest build-links /path/to/corpus --product widget
-hiveingest build-links /path/to/corpus --product widget --apply
+hiveingest build-links /path/to/corpus
+hiveingest build-links /path/to/corpus --apply
 ```
 
 It applies three rules across the corpus:
@@ -1941,7 +1943,7 @@ An existing `links` entry of a kind that the builder writes does not count as ev
 Running the command with `--apply` twice therefore makes no second change.
 
 Where code cannot match names deterministically, `hiveingest.links.verify_proposed_link` checks a proposed link against a verbatim quote from the source text.
-It validates the [closed 7-kind vocabulary](../concepts/cards.md#links-and-citations) and checks that the quote appears in the source text (exact or whitespace-normalized).
+It validates the [closed 7-kind vocabulary](../concepts/cards.md#links-and-citations) and checks that the quote appears in the source text exactly as written.
 It calls no model, so it does not judge whether the quote supports the link.
 
 ## Version families

@@ -165,9 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     links = commands.add_parser(
         "build-links",
         help="propose deterministic cross-tier typed links across a corpus, with no model")
-    links.add_argument("corpus", help="root folder of the corpus or its concepts/ folder")
-    links.add_argument("--product", default=None,
-                       help="optional product folder or frontmatter product to limit updates")
+    links.add_argument("corpus", help="root folder of the corpus")
     links.add_argument("--apply", action="store_true",
                        help="write the proposed links into the links: front-matter block of each "
                             "card; without it nothing is written")
@@ -288,7 +286,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "gaps":
         return find_gaps(args.corpus, args.scope, args.eval_reports)
     if args.command == "build-links":
-        return build_links(args.corpus, apply=args.apply, product=args.product)
+        return build_links(args.corpus, apply=args.apply)
     if args.command == "place":
         return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
                             model=args.model, reference=args.reference)

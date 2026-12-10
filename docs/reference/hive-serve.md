@@ -868,8 +868,8 @@ Any remaining `related` targets follow as untyped `"related"` links.
 When a caller passes `query` (including `agent.answer_question`, `tools.resolve_cards`, MCP `resolve`, and REST `POST /resolve`),
 `resolve` ranks outgoing links at each hop.
 It scores camelCase-aware token overlap against each target's id, title, description, and link `source` quote.
-Ties break by link-kind priority (`contradicts`, `stored_in`, `diagnosed_by`, `configured_by`, `needs`, `exposed_by`, `part_of`, `related`).
-Remaining ties break by generic path-segment tier, preferring compact `/db/howto/` and `/db/schemas/` cards over `/db/modules/` cards.
+Links with equal overlap keep their authored order: typed `links` first, then the remaining `related` targets.
+Without a `query`, `resolve` follows links in that authored order.
 
 Typed hops emit a `<!-- linked from <from_id> via <kind> -->` marker above the linked card in `bundle`.
 Legacy untyped `related` hops emit no marker, which keeps legacy bundle output unchanged.

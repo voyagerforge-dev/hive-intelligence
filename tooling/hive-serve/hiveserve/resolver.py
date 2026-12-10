@@ -15,18 +15,6 @@ from hiveserve.ranking import STOPWORDS, tokenize
 
 _CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
-_LINK_PRIORITY: dict[str, int] = {
-    "contradicts": 0,
-    "stored_in": 1,
-    "diagnosed_by": 2,
-    "configured_by": 3,
-    "needs": 4,
-    "exposed_by": 5,
-    "part_of": 6,
-    "related": 7,
-}
-
-
 def _rich_tokens(text: str) -> set[str]:
     """Tokenize text with camelCase and PascalCase identifier splitting."""
     toks = set(tokenize(text or ""))
@@ -37,28 +25,6 @@ def _rich_tokens(text: str) -> set[str]:
                 if len(low) > 1 and low not in STOPWORDS:
                     toks.add(low)
     return toks
-
-
-def _target_tier_rank(cid: str) -> int:
-    """Corpus-agnostic tie-break preferring compact how-to and schema cards over large modules."""
-    parts = cid.split("/")
-    if "db" in parts[:-1]:
-        sub = parts[parts.index("db") + 1]
-        if sub == "howto":
-            return 0 if "--" not in parts[-1] else 1
-        if sub == "schemas":
-            return 1
-        if sub == "modules":
-            return 3
-    return 2
-
-
-def _extract_links(fm: dict) -> list[tuple[str, str, str]]:
-    """Return ordered ``(target_id, link_kind, source_cite)`` triples from ``links:``/``related:``."""
-    triples = extract_typed_links(fm)
-    if any(kind != "related" for _, kind, _ in triples):
-        triples.sort(key=lambda item: (_LINK_PRIORITY.get(item[1], 7), _target_tier_rank(item[0])))
-    return triples
 
 
 _FRONTMATTER = re.compile(
@@ -335,9 +301,8 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
     level = 0
     while frontier:
         next_frontier: list[str] = []
-        ranked_next: list[tuple[int, int, int, int, int, str, str, str]] = []
-        seq = 0
-        for p_idx, cid in enumerate(frontier):
+        found: list[tuple[int, str, str, str]] = []
+        for cid in frontier:
             if len(selected) >= max_cards:
                 dropped.append(cid)
                 continue
@@ -345,7 +310,7 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
             if level < depth:
                 fm = cfm(cid)
                 parent_regime = fm.get("regime")
-                for rid, lkind, lsrc in _extract_links(fm):
+                for rid, lkind, lsrc in extract_typed_links(fm):
                     if rid in seen:
                         continue
                     rp = cpath(rid)
@@ -357,36 +322,19 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                     rcl = client_of_id(rid)
                     if rcl is not None and rcl != client:
                         continue  # cross-client / out-of-scope memory guard (do NOT mark seen)
+                    overlap = 0
                     if q_toks:
                         rtext = f"{rid} {rfm.get('title', '')} {rfm.get('description', '')} {lsrc}"
                         overlap = len(q_toks & _rich_tokens(rtext))
-                        ranked_next.append((
-                            -overlap,
-                            _LINK_PRIORITY.get(lkind, 7),
-                            _target_tier_rank(rid),
-                            p_idx,
-                            seq,
-                            rid,
-                            cid,
-                            lkind,
-                        ))
-                        seq += 1
-                    else:
-                        seen.add(rid)
-                        edge_info[rid] = (cid, lkind)
-                        if link_reasons is not None:
-                            link_reasons[rid] = {"from_id": cid, "kind": lkind}
-                        next_frontier.append(rid)
-        if ranked_next:
-            ranked_next.sort()
-            for _, _, _, _, _, rid, from_cid, lkind in ranked_next:
-                if rid in seen:
-                    continue
-                seen.add(rid)
-                edge_info[rid] = (from_cid, lkind)
-                if link_reasons is not None:
-                    link_reasons[rid] = {"from_id": from_cid, "kind": lkind}
-                next_frontier.append(rid)
+                    found.append((overlap, rid, cid, lkind))
+        for _, rid, from_cid, lkind in sorted(found, key=lambda item: -item[0]):
+            if rid in seen:
+                continue
+            seen.add(rid)
+            edge_info[rid] = (from_cid, lkind)
+            if link_reasons is not None:
+                link_reasons[rid] = {"from_id": from_cid, "kind": lkind}
+            next_frontier.append(rid)
         frontier = next_frontier
         level += 1
     if max_chars is not None:

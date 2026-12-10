@@ -10,7 +10,7 @@ from hiveserve.app import build_rest_router
 from hiveserve.candidates import build_union
 from hiveserve.config import Settings
 from hiveserve.index import render_crosslinks
-from hiveserve.resolver import _target_tier_rank, load_index, resolve
+from hiveserve.resolver import load_index, resolve
 
 
 def _write_card(base, card_id: str, fm: dict, body: str = "Card body.\n"):
@@ -119,7 +119,7 @@ def test_resolve_emits_typed_markers_and_reasons_without_altering_legacy_related
     assert "<!-- linked from widgets/hub via related -->" not in out["bundle"]
 
 
-def test_resolve_query_ranking_camelcase_priority_and_corpus_agnostic_tiers(tmp_path):
+def test_resolve_ranks_links_by_query_overlap_and_otherwise_keeps_authored_order(tmp_path):
     _write_card(
         tmp_path,
         "acme/hub",
@@ -159,25 +159,17 @@ def test_resolve_query_ranking_camelcase_priority_and_corpus_agnostic_tiers(tmp_
     by_camel = resolve(tmp_path, ["acme/hub"], depth=1, max_cards=2, query="line item")
     assert by_camel["card_ids"] == ["acme/hub", "acme/db/schemas/orders/OrderLineItem"]
 
-    # When overlap ties (no overlap), link-kind priority orders contradicts -> stored_in -> exposed_by,
-    # and within exposed_by, generic path-segment tier prefers parent howto -> child howto -> module.
-    by_tie = resolve(tmp_path, ["acme/hub"], depth=1, max_cards=6, query="zzzzunrelated")
-    assert by_tie["card_ids"] == [
+    # Without a query, or when no link overlaps it, the order is the one the author wrote.
+    authored = [
         "acme/hub",
-        "acme/contra-note",
-        "acme/db/schemas/orders/OrderLineItem",
-        "acme/db/howto/orders/ship-order",
-        "acme/db/howto/orders/ship-order--validate-carrier",
         "acme/db/modules/orders/OrderService",
+        "acme/db/schemas/orders/OrderLineItem",
+        "acme/db/howto/orders/ship-order--validate-carrier",
+        "acme/db/howto/orders/ship-order",
+        "acme/contra-note",
     ]
-
-
-def test_target_tier_rank_is_corpus_agnostic():
-    assert _target_tier_rank("any-product/db/howto/area/slug") == 0
-    assert _target_tier_rank("nested/api/db/howto/area/slug--step") == 1
-    assert _target_tier_rank("other-product/db/schemas/core/Entity") == 1
-    assert _target_tier_rank("other-product/regular-concept") == 2
-    assert _target_tier_rank("other-product/db/modules/core/HugeApi") == 3
+    for query in (None, "zzzzunrelated"):
+        assert resolve(tmp_path, ["acme/hub"], depth=1, max_cards=6, query=query)["card_ids"] == authored
 
 
 def test_max_chars_excludes_link_source_provenance_quotes(tmp_path):

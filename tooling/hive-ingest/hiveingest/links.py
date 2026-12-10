@@ -82,19 +82,17 @@ class LinkVerification:
     kind: str
     source: str
     verified: bool
-    match_mode: str
     reason: str
 
 
 def _resolve_concepts_dir(corpus: str | Path) -> Path:
     given = str(corpus).strip()
     if not given:
-        raise LinkBuildError("corpus path is empty: provide a corpus or concepts directory")
-    root = Path(given).expanduser()
-    if not root.is_dir():
-        raise LinkBuildError(f"corpus path {given!r} is not an existing directory")
-    concepts = root / "concepts"
-    return concepts.resolve() if concepts.is_dir() else root.resolve()
+        raise LinkBuildError("corpus path is empty: provide the corpus root")
+    concepts = Path(given).expanduser() / "concepts"
+    if not concepts.is_dir():
+        raise LinkBuildError(f"corpus path {given!r} has no concepts/ directory")
+    return concepts.resolve()
 
 
 def _db_subtier(card_id: str) -> tuple[str, str, str] | None:
@@ -291,7 +289,6 @@ def build_links(
     corpus: str | Path,
     *,
     apply: bool = False,
-    product: str | None = None,
 ) -> dict[str, Any]:
     """Deterministically propose cross-tier typed links across a corpus.
 
@@ -347,8 +344,6 @@ def build_links(
 
     # Pass 1: outgoing `stored_in` (schemas) and `exposed_by` (child how-to sub-pages).
     for cid, card in sorted(concept_cards.items()):
-        if product is not None and card.product != product and card.top_folder != product:
-            continue
         refs = _referenced_ids(card.front, card.body)
         evidence = set(_referenced_ids(_without_built_links(card.front), card.body))
         referenced_prefixes: set[str] = set()
@@ -407,8 +402,6 @@ def build_links(
             target = concept_cards.get(target_id)
             if target is None or target.id == cid:
                 continue
-            if product is not None and target.product != product and target.top_folder != product:
-                continue
             if not _same_product_or_folder(card, target):
                 continue
             if card.regime and target.regime and card.regime != target.regime:
@@ -424,8 +417,6 @@ def build_links(
 
     for cid in sorted(proposals):
         card = concept_cards[cid]
-        if product is not None and card.product != product and card.top_folder != product:
-            continue
         proposed = proposals[cid]
         if not proposed:
             continue
@@ -458,24 +449,15 @@ def build_links(
     if apply:
         _replace_cards(writes)
 
-    scanned_count = sum(
-        1
-        for c in concept_cards.values()
-        if product is None or c.product == product or c.top_folder == product
-    )
     return {
         "corpus": str(concepts_dir),
         "applied": apply,
-        "cards_scanned": scanned_count,
+        "cards_scanned": len(concept_cards),
         "cards_proposed": len(report),
         "links_proposed": links_proposed,
         "by_kind": by_kind,
         "proposals": report,
     }
-
-
-def _normalize_ws(text: str) -> str:
-    return " ".join(text.split())
 
 
 def verify_proposed_link(
@@ -487,11 +469,11 @@ def verify_proposed_link(
     """Verify a proposed typed link against a verbatim quote in ``source_text``.
 
     Validates the closed 7-kind link vocabulary and checks that ``quote`` appears verbatim
-    (exact or whitespace-normalized) in ``source_text``. Never calls a model.
+    in ``source_text``. Never calls a model.
     """
     to_clean = to_card_id.strip() if isinstance(to_card_id, str) else ""
     quote_clean = quote.strip() if isinstance(quote, str) else ""
-    match_mode = "none"
+    verified = False
 
     if not to_clean:
         reason = "target card id must be a non-empty string"
@@ -501,11 +483,8 @@ def verify_proposed_link(
     elif not quote_clean:
         reason = "source quote must be non-empty"
     elif quote_clean in source_text:
-        match_mode = "exact"
-        reason = "verbatim quote matched (exact)"
-    elif _normalize_ws(quote_clean) in _normalize_ws(source_text):
-        match_mode = "normalized_whitespace"
-        reason = "verbatim quote matched (normalized_whitespace)"
+        verified = True
+        reason = "verbatim quote matched"
     else:
         reason = "quote not found verbatim in source text"
 
@@ -513,7 +492,6 @@ def verify_proposed_link(
         to=to_clean,
         kind=str(kind),
         source=quote_clean,
-        verified=match_mode != "none",
-        match_mode=match_mode,
+        verified=verified,
         reason=reason,
     )

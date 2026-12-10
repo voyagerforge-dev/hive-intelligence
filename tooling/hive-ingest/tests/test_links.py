@@ -340,12 +340,22 @@ def test_build_links_refuses_unwritable_card_before_writing_any(tmp_path, front,
 def test_build_links_refuses_empty_or_missing_corpus(tmp_path):
     with pytest.raises(LinkBuildError, match="empty"):
         build_links("")
-    with pytest.raises(LinkBuildError, match="not an existing directory"):
+    with pytest.raises(LinkBuildError, match="no concepts/ directory"):
         build_links(tmp_path / "does-not-exist")
-    empty_dir = tmp_path / "empty"
-    empty_dir.mkdir()
+    (tmp_path / "empty" / "concepts").mkdir(parents=True)
     with pytest.raises(LinkBuildError, match="no cards found"):
-        build_links(empty_dir)
+        build_links(tmp_path / "empty")
+
+
+@pytest.mark.parametrize("given", [".", "concepts"], ids=["parent-folder", "concepts-folder"])
+def test_build_links_refuses_a_directory_without_concepts(tmp_path, given):
+    corpus = _build_synthetic_corpus(tmp_path / "corpus")
+    path = tmp_path if given == "." else corpus / given
+    originals = {card: card.read_bytes() for card in corpus.rglob("*.md")}
+
+    with pytest.raises(LinkBuildError, match="no concepts/ directory"):
+        build_links(path, apply=True)
+    assert {card: card.read_bytes() for card in corpus.rglob("*.md")} == originals
 
 
 def test_cli_build_links_writes_only_with_apply(tmp_path, capsys):
@@ -356,7 +366,7 @@ def test_cli_build_links_writes_only_with_apply(tmp_path, capsys):
         return {path: path.read_bytes() for path in corpus.rglob("*.md")}
 
     def run(*flags: str) -> dict:
-        assert main(["build-links", str(corpus), "--product", "acme", *flags]) == 0
+        assert main(["build-links", str(corpus), *flags]) == 0
         return json.loads(capsys.readouterr().out)
 
     original = snapshot()
@@ -388,15 +398,12 @@ def test_verify_proposed_link_deterministic_quote_checks():
         target, "needs", "tolerance threshold from the calibration profile", source_text
     )
     assert exact.verified is True
-    assert exact.match_mode == "exact"
 
-    normalized = verify_proposed_link(target, "needs", "reads the   tolerance threshold", source_text)
-    assert normalized.verified is True
-    assert normalized.match_mode == "normalized_whitespace"
+    rewrapped = verify_proposed_link(target, "needs", "reads the tolerance threshold", source_text)
+    assert rewrapped.verified is False
 
     missing = verify_proposed_link(target, "needs", "invented quote not in source", source_text)
     assert missing.verified is False
-    assert missing.match_mode == "none"
 
     for bad_kind in ("creates", "precedes", "triggers", "unknown"):
         bad = verify_proposed_link(target, bad_kind, "tolerance threshold", source_text)
