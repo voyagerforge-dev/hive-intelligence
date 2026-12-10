@@ -33,9 +33,7 @@ from hiveingest.ladder import (
     FAILED_CHECK,
     JEV,
     MODEL,
-    NEEDS_TARGET,
     NEW_CONCEPT,
-    WAITING_CLAUDE,
     Decision,
     LadderStopped,
     Thresholds,
@@ -264,10 +262,6 @@ def _climb(decision: Decision, question: dict, credential: bool, jev: Callable[[
             return
     decision.step(CODE, "escalated", why=f"{len(cards)} candidate card(s)")
     decision.ask_jev(jev(), question, INSTRUCTIONS, floors, model=model)
-    if decision.status == WAITING_CLAUDE:
-        # Defer unsettled placements straight to pending_changes so the card writer picks target
-        # and writes the change in one pass, with no separate pre-writing decision turn.
-        decision.status = NEEDS_TARGET
     state.check_duplicate(decision)
 
 
@@ -303,10 +297,7 @@ def _summary(store: JobStore, job: Job, ids: list[str], before: int,
         "elements": len(here),
         "placed_before": before,
         **state.counts(here),
-        "waiting_for_claude": sum(
-            1 for d in here if d.status == WAITING_CLAUDE and not state.needs_target(d)
-        ),
-        "needs_target": sum(1 for d in here if state.needs_target(d)),
+        "waiting_for_card_writer": sum(1 for d in here if state.needs_target(d)),
         "changes_waiting": sum(1 for d in here if state.waits_for_change(d)),
         "person_queue": queue_counts(job.decisions),
         "run": run,

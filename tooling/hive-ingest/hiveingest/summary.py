@@ -163,7 +163,7 @@ def _placements(job: Job) -> dict[str, object]:
         "elements": len(found),
         **placement.counts(found),
         "changes_waiting": sum(1 for d in found if placement.waits_for_change(d)),
-        "needs_target": sum(1 for d in found if placement.needs_target(d)),
+        "waiting_for_card_writer": sum(1 for d in found if placement.needs_target(d)),
     }
 
 

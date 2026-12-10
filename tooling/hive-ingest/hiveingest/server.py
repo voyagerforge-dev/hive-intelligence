@@ -308,7 +308,8 @@ def build_server(store: JobStore, reader: DoclingReader,
         it allows ('fill a gap', 'extend' or 'correct'), the text of the change and your reason.
         For a placement with needs_target=true, also give 'target' (a candidate card id, 'new
         concept', or 'duplicate, skip'); for 'duplicate, skip', give only id, target and reason
-        with no change or text (if names are missing from the corpus, a person settles it). For
+        with no change or text (if names are missing from the corpus, a person settles it). If
+        Jev leaned to another target, a person settles it and your change is not recorded. For
         'correct', the text is the correction and the reason is why the card is wrong: a person
         settles it. If Jev chose the place ('chosen_by' is 'jev') and it is wrong, give 'dispute'
         with another option and your reason in place of a change: a person settles it. You cannot

@@ -2,9 +2,11 @@
 
 Claude reads the chosen card and writes the change. When Jev did not settle the placement alone,
 the placement waits here with its ranked candidate cards so Claude picks the target (`<card-id>`,
-`new concept` or `duplicate, skip`) and writes the change in one pass. A correction contradicts a
-card, so it goes to a person as a draft correction of it. Claude can also dispute a place that Jev
-chose, and a person then settles it. A change stays in the job: nothing writes it into the corpus.
+`new concept` or `duplicate, skip`) and writes the change in one pass. Claude is not shown the
+answer of Jev. If Jev leaned to another target, a person settles the disagreement and the change
+is not recorded. A correction contradicts a card, so it goes to a person as a draft correction of
+it. Claude can also dispute a place that Jev chose, and a person then settles it. A change stays
+in the job: nothing writes it into the corpus.
 """
 from __future__ import annotations
 
@@ -14,7 +16,15 @@ from typing import Any
 from hiveingest import queues
 from hiveingest.excerpt import bounded
 from hiveingest.jobs import Job, JobStore
-from hiveingest.ladder import CLAUDE, DUPLICATE, JEV, NEW_CONCEPT, Decision, LadderError
+from hiveingest.ladder import (
+    CLAUDE,
+    DUPLICATE,
+    JEV,
+    NEW_CONCEPT,
+    WAITING_PERSON,
+    Decision,
+    LadderError,
+)
 from hiveingest.masking import message
 from hiveingest.names import shown
 from hiveingest.placement import state
@@ -26,25 +36,12 @@ _TEXT_CHARS = 4000
 _WITHHELD_NOTE = "it reads like it holds a credential: do not open it"
 
 
-def _ranked_cards(decision: Decision) -> list[str]:
-    """Candidate card ids ranked by Jev's probability distribution, else candidate order."""
-    cards = list(decision.placement["cards"])
-    said = state.jev(decision)
-    probs = said.get("probabilities") if said else None
-    if isinstance(probs, dict):
-        order = {card_id: idx for idx, card_id in enumerate(cards)}
-        return sorted(cards, key=lambda cid: (-float(probs.get(cid, -1.0)), order[cid]))
-    return cards
-
-
 def _waiting(decision: Decision) -> dict[str, object]:
     excerpt = bounded(decision.placement["element"], _EXCERPT_BYTES)
     if state.needs_target(decision):
-        ranked = _ranked_cards(decision)
-        allowed_targets = [t for t in (*ranked, NEW_CONCEPT, DUPLICATE) if t in decision.options]
+        allowed_targets = list(decision.options)
         candidates: list[dict[str, object]] = []
-        for card_id in ranked:
-            card = decision.placement["cards"][card_id]
+        for card_id, card in decision.placement["cards"].items():
             item: dict[str, object] = {
                 "target": card_id,
                 "card": None if card["withheld"] else shown(card["path"]),
@@ -185,7 +182,8 @@ def write_changes(store: JobStore, job_id: str,
     Jev chose, an `id`, a `dispute` with another place and a `reason`. For a placement with
     `needs_target: true`: an `id`, the chosen `target` (`<card-id>`, `new concept` or
     `duplicate, skip`), its `reason`, and (except for `duplicate, skip`) a `change` and `text`.
-    One bad change applies none.
+    If Jev leaned to another target, a person settles it, the change is not recorded and the item
+    counts as `disputed`. One bad change applies none.
     """
     with store.locked(job_id):
         checked = _checked(store.load(job_id), changes)
@@ -194,28 +192,26 @@ def write_changes(store: JobStore, job_id: str,
             if "dispute" in given:
                 decision.claude_disputes(str(given["dispute"]), given["reason"])
                 disputed += 1
-            elif given.get("target") == DUPLICATE:
-                decision.step(CLAUDE, "decided", answer=DUPLICATE, why=given["reason"])
-                decision.decide(CLAUDE, DUPLICATE, given["reason"])
-                state.check_duplicate(decision)
-                if state.target(decision) == DUPLICATE:
-                    skipped += 1
             else:
                 if "target" in given:
-                    chosen = str(given["target"])
-                    decision.step(CLAUDE, "decided", answer=chosen, why=given["reason"])
-                    decision.decide(CLAUDE, chosen, given["reason"])
-                record = {"kind": given["kind"], "text": given["text"], "reason": given["reason"]}
-                decision.step(CLAUDE, "wrote", answer=given["kind"], why=given["reason"])
-                decision.placement["change"] = record
-                if given["kind"] == state.CORRECT:
-                    card = str(decision.choice)
-                    decision.placement["override"] = queues.queue_card_override(
-                        store, job_id, card=card,
-                        product=str(decision.placement["cards"][card]["product"]),
-                        correction=given["text"], rationale=given["reason"],
-                        evidence=[decision.ref, f"source file: {decision.subjects[0]}"])
-                written += 1
+                    decision.claude_answers(str(given["target"]), given["reason"])
+                    disputed += decision.status == WAITING_PERSON
+                    state.check_duplicate(decision)
+                if state.target(decision) == DUPLICATE:
+                    skipped += 1
+                elif state.target(decision) is not None:
+                    record = {"kind": given["kind"], "text": given["text"],
+                              "reason": given["reason"]}
+                    decision.step(CLAUDE, "wrote", answer=given["kind"], why=given["reason"])
+                    decision.placement["change"] = record
+                    if given["kind"] == state.CORRECT:
+                        card = str(decision.choice)
+                        decision.placement["override"] = queues.queue_card_override(
+                            store, job_id, card=card,
+                            product=str(decision.placement["cards"][card]["product"]),
+                            correction=given["text"], rationale=given["reason"],
+                            evidence=[decision.ref, f"source file: {decision.subjects[0]}"])
+                    written += 1
             store.save_decision(job_id, decision)
         job = state.publish(store, job_id)
         store.publish(job_id)

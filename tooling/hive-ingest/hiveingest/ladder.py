@@ -53,8 +53,6 @@ PIN = "pin"
 ACTORS = (CODE, PIN, JEV, CLAUDE, PERSON)
 
 OPEN, WAITING_CLAUDE, WAITING_PERSON, DECIDED = "open", "waiting-claude", "waiting-person", "decided"
-# A placement that Jev did not settle waits for the card writer to pick its target and write it.
-NEEDS_TARGET = "needs-target"
 
 DISAGREEMENT, FAILED_CHECK = "disagreement", "failed-check"
 CARD_OVERRIDE, UNHANDLED_FILE = "card-override", "unhandled-file"
@@ -752,9 +750,7 @@ def verify(decisions: Sequence[Decision]) -> None:
     problems: list[str] = []
     for decision in decisions:
         open_question = decision.status == OPEN and decision.kind in (HEADER_ROW, TITLE_ROW)
-        deferred_placement = decision.status == NEEDS_TARGET and decision.kind == PLACEMENT
-        if (not open_question and not deferred_placement
-                and decision.status not in (WAITING_CLAUDE, WAITING_PERSON, DECIDED)):
+        if not open_question and decision.status not in (WAITING_CLAUDE, WAITING_PERSON, DECIDED):
             problems.append(f"{decision.id}: no known status ({decision.status!r})")
         if decision.status == WAITING_PERSON and decision.person_kind not in PERSON_KINDS:
             problems.append(

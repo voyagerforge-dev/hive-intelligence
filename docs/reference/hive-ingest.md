@@ -1421,7 +1421,7 @@ Two safety invariants apply under every model id:
 | Probability | What happens |
 |---|---|
 | `act` or more (and in `alone`) | Jev decides |
-| `lean` to under `act` (or outside `alone`) | Jev leans; the next step decides (for `bloat`, `bloat-safe-keep` settles `keep`; for `placement`, the item moves directly to `pending_changes`; for other kinds, Claude decides and a different answer is a disagreement settled by a [standing rule](#standing-disagreement-rules) or a person) |
+| `lean` to under `act` (or outside `alone`) | Jev leans; the next step decides (for `bloat`, `bloat-safe-keep` settles `keep`; for other kinds, Claude decides and a different answer is a disagreement settled by a [standing rule](#standing-disagreement-rules) or a person; Claude answers a `placement` through [`pending_changes`](#changes)) |
 | under `lean` | Jev takes no side; the next step decides alone (for `placement`, the item moves directly to `pending_changes`) |
 
 The default model is `jev-1.13.0`, the validated model of the
@@ -1827,7 +1827,7 @@ If no card is a candidate, code decides `new concept`.
 
 The [floors](#the-two-floors-of-a-jev-answer) apply to each Jev answer.
 When Jev settles a placement at or above `act` with an allowed answer, the target stands.
-When Jev does not settle alone, code sets status `needs-target` and outcome
+When Jev does not settle alone, the placement has status `waiting-claude` and outcome
 `waiting for card writer`.
 This covers answers below `act`, abstentions, transient errors and an empty `alone` list.
 Such placements skip `pending_decisions` and go straight to [`pending_changes`](#changes).
@@ -1852,7 +1852,8 @@ Each item sets `needs_target` to `false` or `true`.
   `allowed`.
 - When `needs_target` is `true`, the card writer chooses the target and writes the change together.
   The item lists `allowed_targets`, `allowed` and `candidates`.
-  Code orders `candidates` by Jev's probability distribution when available, or by candidate rank.
+  Code lists `candidates` in the order of its own candidate search, best first.
+  Claude is not shown the answer of Jev.
   Each candidate entry holds `target`, `card` (or `card_withheld`), `holds`, `missing` and
   `allowed`.
 
@@ -1879,6 +1880,10 @@ For a placement with `needs_target: true`, give `target` in the same item:
 ]
 ```
 
+- If Jev leaned to a target and the card writer gives another one, a person settles the
+  disagreement.
+  `write_changes` counts the item as `disputed` and does not record the change.
+  If the person chooses a card or `new concept`, the placement waits for a change again.
 - A `correct` change contradicts the card.
   It goes to the person queue as a card override draft, and a person answers `accept` or `reject`.
 - Choosing `target: "duplicate, skip"` runs the duplicate check.
@@ -1893,7 +1898,7 @@ For a placement with `needs_target: true`, give `target` in the same item:
 ### The placement ledger
 
 `placements.jsonl` in the job directory has one line for each placement.
-Each line records the element, scope, holding, status (including `needs-target`), actor, Jev answer
+Each line records the element, scope, holding, status (including `waiting-claude`), actor, Jev answer
 and probability.
 It also records the target, outcome (including `waiting for card writer`), change text, reason and
 any person verdict on a correction.

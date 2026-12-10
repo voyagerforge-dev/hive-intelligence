@@ -18,7 +18,6 @@ from hiveingest.ladder import (
     EXCLUDE,
     FAILED_CHECK,
     JEV,
-    NEEDS_TARGET,
     NEW_CONCEPT,
     PERSON,
     PLACEMENT,
@@ -41,7 +40,7 @@ def placements(decisions: Sequence[Decision]) -> list[Decision]:
 
 def needs_target(decision: Decision) -> bool:
     """Whether a placement waits for the card writer to pick its target and write its change."""
-    return decision.kind == PLACEMENT and decision.status in (NEEDS_TARGET, WAITING_CLAUDE)
+    return decision.kind == PLACEMENT and decision.status == WAITING_CLAUDE
 
 
 def target(decision: Decision) -> str | None:
