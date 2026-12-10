@@ -348,7 +348,8 @@ Every asset read and every `get_card` notice applies the same checks:
 - **Path containment:** Asset ids must be relative POSIX paths. The server rejects absolute paths,
   `..`, `.`, hidden dot-segments, backslashes, colons and control bytes. It also rejects symlinks
   that escape `ASSETS_DIR`, symlinks that cross between shared and client scope, and symlinked
-  client folders.
+  client folders. An asset id must spell every folder and file name exactly as it is on disk,
+  including letter case, even on a case-insensitive filesystem.
 - **Held-back deny lists:** Put one entry per line in `held-back.txt`. The parser ignores blank
   lines and `#` comments. Entries match by asset id, relative path, file name, stem, SHA-256 hex
   digest, or `pic-<12 hex>` content id. `get_asset` refuses matching assets, and `get_card` omits

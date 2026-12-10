@@ -268,6 +268,32 @@ def test_symlink_escapes_and_cross_scope_symlinks_are_rejected(tmp_path):
         load_asset(assets_dir, "shared/folder")
 
 
+@pytest.mark.parametrize(
+    "asset_id, client",
+    [
+        ("Clients/alpha/secret.png", None),
+        ("Shared/diagrams/secret.png", None),
+        ("diagrams/SECRET.png", None),
+        ("clients/ALPHA/open.png", "ALPHA"),
+        ("linked.png", None),
+    ],
+)
+def test_alternate_spellings_never_bypass_scope_or_held_back(tmp_path, asset_id, client):
+    root = tmp_path / "assets"
+    _write(root / "clients" / "alpha" / "secret.png", PNG_A)
+    _write(root / "clients" / "alpha" / "open.png", PNG_B)
+    _write(root / "clients" / "alpha" / "held-back.txt", b"secret.png\n")
+    _write(root / "shared" / "diagrams" / "secret.png", PNG_A)
+    _write(root / "shared" / "held-back.txt", b"diagrams/secret.png\n")
+    _write(root / "diagrams" / "secret.png", PNG_A)
+    _write(root / "held-back.txt", b"diagrams/secret.png\n")
+    (root / "linked.png").symlink_to(Path("Clients") / "alpha" / "open.png")
+
+    assert load_asset(root, "clients/alpha/open.png", client="alpha").data == PNG_B
+    with pytest.raises(AssetError):
+        load_asset(root, asset_id, client=client)
+
+
 # --------------------------------------------------------------------------
 # Held-back / credential exclusion (hard safety gate, fail-closed)
 # --------------------------------------------------------------------------

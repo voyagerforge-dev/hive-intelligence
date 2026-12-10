@@ -16,6 +16,8 @@ Directory layout under `<ASSETS_DIR>`:
 Security invariants enforced on every read and advertisement:
 - Relative POSIX asset ids only; reject absolute paths, `..`, `.`, hidden dot-segments,
   backslashes, colons, control characters and null bytes.
+- Every path segment must be spelled exactly as its directory lists it, so a case-insensitive
+  filesystem cannot reach a file under a spelling the scope and deny-list checks do not match.
 - Realpath containment: shared assets stay inside `<ASSETS_DIR>` and outside `clients/`;
   client-scoped assets stay inside `<ASSETS_DIR>/clients/<client>/` with no symlinked client
   directory.
@@ -284,6 +286,18 @@ def _candidate_tokens(asset_id: str, parts: tuple[str, ...], *,
     return tokens
 
 
+def _spelled_as_listed(assets_root: Path, path: Path) -> bool:
+    parent = assets_root
+    for name in path.relative_to(assets_root).parts:
+        try:
+            if name not in os.listdir(parent):
+                return False
+        except OSError:
+            return False
+        parent /= name
+    return True
+
+
 def _resolve_asset_file(assets_root: Path, asset_id: str, parts: tuple[str, ...],
                         asset_client: str | None) -> Path:
     """Resolve `asset_id` to an existing file strictly inside its scope boundary."""
@@ -307,6 +321,9 @@ def _resolve_asset_file(assets_root: Path, asset_id: str, parts: tuple[str, ...]
             raise AssetError(
                 f"Invalid asset path {asset_id!r}: path escapes client asset boundary."
             )
+        if not (_spelled_as_listed(assets_root, candidate)
+                and _spelled_as_listed(assets_root, resolved)):
+            raise AssetError(f"Asset {asset_id!r} was not found.")
         return resolved
 
     # Shared asset: either `shared/<rel>` under `<ASSETS_DIR>/shared/`,
@@ -334,7 +351,7 @@ def _resolve_asset_file(assets_root: Path, asset_id: str, parts: tuple[str, ...]
                 candidates.append((shared_dir.joinpath(*parts), resolved_shared))
 
     for candidate, boundary in candidates:
-        if not os.path.lexists(candidate):
+        if not os.path.lexists(candidate) or not _spelled_as_listed(assets_root, candidate):
             continue
         try:
             resolved = candidate.resolve(strict=True)
@@ -353,6 +370,8 @@ def _resolve_asset_file(assets_root: Path, asset_id: str, parts: tuple[str, ...]
             raise AssetError(
                 f"Invalid asset path {asset_id!r}: shared asset path escapes into client scope."
             )
+        if not _spelled_as_listed(assets_root, resolved):
+            raise AssetError(f"Asset {asset_id!r} was not found.")
         return resolved
 
     raise AssetError(f"Asset {asset_id!r} was not found.")
