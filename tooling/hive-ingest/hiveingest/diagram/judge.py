@@ -14,6 +14,7 @@ from hivegen.systemone import SystemOne, SystemOnePermanent
 from hiveingest import fingerprints
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
+    _INFORMATIVE,
     CONTENT_CHOICE,
     DECORATION,
     DECORATION_CHOICE,
@@ -27,6 +28,7 @@ from hiveingest.diagram.resolve import (
     Picture,
     Question,
     _by_code,
+    _classed,
 )
 from hiveingest.diagram.state import DiagramState
 from hiveingest.docling import ConversionError, DoclingReader
@@ -180,8 +182,8 @@ class _Run:
 
 def classify_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
                       reader: DoclingReader | None) -> dict[str, int]:
-    """Classify non-code-settled, non-reference-settled, non-credential pictures via local CLIP
-    when the reader advertises `features.clip`. Probabilities >= 0.90 settle directly; unsure
+    """Classify non-code-settled, non-reference-settled, non-credential pictures that Docling does
+    not surely class as informative via local CLIP when the reader advertises `features.clip`. Probabilities >= 0.90 settle directly; unsure
     pictures settle safely as `content`. Returns counts. The caller holds the lock of the job."""
     if reader is None or not reader.has_feature("clip"):
         return {"classified": 0, "errors": 0}
@@ -199,7 +201,7 @@ def classify_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
         if (picture.secret or picture.sha256 in answered or picture.sha256 in held
                 or picture.view is None):
             continue
-        if _by_code(replace(picture)):
+        if _by_code(replace(picture)) or _classed(picture, _INFORMATIVE):
             continue
         path = store.directory / job_id / picture.view
         try:
@@ -293,7 +295,7 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
           *, model: str = MODEL,
           reference: ReferenceIndex | None = None,
           reader: DoclingReader | None = None,
-          no_prewriting_llm: bool | None = None) -> dict[str, int]:
+          no_prewriting_llm: bool = False) -> dict[str, int]:
     """Ask every open diagram question of a job. The caller holds the lock of the job.
 
     Each decision is saved as it is made, so a run that stops resumes where it was.
@@ -301,9 +303,6 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     resolved = publish(store, job_id)
     if resolved is None:
         return {"jev_asked": 0, "jev_transient_errors": 0, "reused": 0, "clip_classified": 0}
-    llm_free = (reader is not None and reader.is_unified()) if no_prewriting_llm is None else (
-        no_prewriting_llm
-    )
     reused = 0
     if reference is not None:
         reused = reuse_pictures(store, job_id, resolved.pictures.values(), reference)
@@ -313,7 +312,8 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     if clip_counts["classified"]:
         resolved = publish(store, job_id)
         assert resolved is not None
-    run = _Run(store, job_id, jev, floors, model, reference=reference, no_prewriting_llm=llm_free)
+    run = _Run(store, job_id, jev, floors, model, reference=reference,
+               no_prewriting_llm=no_prewriting_llm)
     run.reused = reused
     try:
         for picture in resolved.pictures.values():

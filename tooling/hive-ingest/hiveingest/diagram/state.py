@@ -119,16 +119,6 @@ class DiagramState:
         raw = json.loads(file.read_text(encoding="utf-8"))
         return raw if isinstance(raw, list) else list(raw.get("texts") or [])
 
-    def ocr_reading(self, sha256: str) -> dict[str, Any] | None:
-        """Full OCR reading dict (`texts`, `tables`, optional `converter`), or None."""
-        file = self.directory / _OCR / f"{sha256}.json"
-        if not file.is_file():
-            return None
-        raw = json.loads(file.read_text(encoding="utf-8"))
-        if isinstance(raw, list):
-            return {"texts": list(raw), "tables": []}
-        return dict(raw)
-
     def save_ocr(self, sha256: str, texts: Sequence[str],
                  tables: Sequence[Mapping[str, Any]],
                  converter: Mapping[str, str] | None = None) -> None:

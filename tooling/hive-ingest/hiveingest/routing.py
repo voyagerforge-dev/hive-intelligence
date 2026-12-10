@@ -329,9 +329,8 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     """
     require_calibrated_model(model)
     ref_index = load_reference(reference)
-    llm_free = (reader is not None and reader.is_unified()) if no_prewriting_llm is None else (
-        no_prewriting_llm
-    )
+    reader_url = reader is not None and reader.uses_reader_url()
+    llm_free = reader_url if no_prewriting_llm is None else no_prewriting_llm
     client: SystemOne | None = None
     asked = transient = reused = clip_classified = 0
 

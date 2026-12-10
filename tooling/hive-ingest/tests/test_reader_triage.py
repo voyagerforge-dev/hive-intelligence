@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -18,9 +19,8 @@ from hiveingest import queues
 from hiveingest.cli import main
 from hiveingest.diagram.extract import extract_diagrams, list_diagram_elements
 from hiveingest.diagram.labels import unfound
-from hiveingest.diagram.state import DiagramState
 from hiveingest.diagram.transcribe import pending_pictures, transcribe_pictures
-from hiveingest.docling import DoclingReader, LocalDocling
+from hiveingest.docling import ConverterUnavailable, DoclingReader, LocalDocling
 from hiveingest.document.extract import extract_documents
 from hiveingest.extraction import list_elements
 from hiveingest.jobs import JobStore
@@ -135,6 +135,11 @@ def _records(store: JobStore, job: str) -> dict[str, dict]:
     found = (store.directory / job / "diagrams" / "records").glob("*.yaml")
     loaded = [yaml.safe_load(f.read_text(encoding="utf-8")) for f in found]
     return {r["id"] + "@" + r["version"]: r for r in loaded}
+
+
+def _saved_ocr(store: JobStore, job: str, content: bytes) -> dict:
+    name = f"{hashlib.sha256(content).hexdigest()}.json"
+    return json.loads((store.directory / job / "diagrams" / "ocr" / name).read_text("utf-8"))
 
 
 # -- 1. diagram/labels.py blind spot fixes --------------------------------------------------------
@@ -279,12 +284,12 @@ def test_clip_off_or_error_falls_back_to_jev_triage(tmp_path):
     assert (decision.actor, decision.choice) == ("jev", "decoration")
 
 
-# -- 3. PaddleOCR-VL table grids, header inference, finish_reason & masking -----------------------
+# -- 3. PaddleOCR-VL table grids, header flags, finish_reason & masking -----------------------
 
-def test_paddleocr_vl_table_grid_compact_sorted_header_inferred_and_masked(tmp_path):
+def test_paddleocr_vl_table_grid_compact_sorted_reader_headers_and_masked(tmp_path):
     store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
     data, doc = _word(root / "Matrix v1.0.docx", {"rId1": TABLE_PIC})
-    # Unsorted cells with a banner row 0 (single cell), no explicit header flags, and a secret!
+    # Unsorted cells with a banner row 0, one header flag from the reader, and a secret!
     raw_table_reply = {
         "tables": [{
             "num_rows": 3,
@@ -292,7 +297,7 @@ def test_paddleocr_vl_table_grid_compact_sorted_header_inferred_and_masked(tmp_p
             "cells": [
                 {"row": 2, "col": 2, "text": SECRET_TOKEN, "row_span": 1, "col_span": 1,
                  "column_header": False},
-                {"row": 1, "col": 0, "text": "Service"},
+                {"row": 1, "col": 0, "text": "Service", "column_header": True},
                 {"row": 0, "col": 0, "col_span": 3, "text": "Service Matrix"},
                 {"row": 1, "col": 2, "text": "Token"},
                 {"row": 1, "col": 1, "text": "Login"},
@@ -316,23 +321,20 @@ def test_paddleocr_vl_table_grid_compact_sorted_header_inferred_and_masked(tmp_p
     assert summary["machine_read"] == 1
     assert pending_pictures(store, job)["count"] == 0
 
-    sha = hashlib.sha256(TABLE_PIC).hexdigest()
-    state = DiagramState(store.directory / job)
-    saved_ocr = state.ocr_reading(sha)
-    assert saved_ocr is not None
+    saved_ocr = _saved_ocr(store, job, TABLE_PIC)
     assert saved_ocr["converter"]["endpoint"] == "/v1/picture/table"
     assert saved_ocr["converter"]["model"] == "paddleocr-vl-0.9b"
     assert saved_ocr["converter"]["paddleocr_vl"] == "paddleocr-vl-0.9b"
 
     (table,) = saved_ocr["tables"]
     assert (table["num_rows"], table["num_cols"]) == (3, 3)
-    # Cells sorted in (row, col) order, defaults omitted, banner row 0 skipped for header inference,
-    # row 1 inferred as column_header=True, and secrets masked before saving!
+    # Cells sorted in (row, col) order, defaults omitted, only the reader's header flag kept,
+    # and secrets masked before saving!
     assert table["cells"] == [
         {"row": 0, "col": 0, "col_span": 3, "text": "Service Matrix"},
         {"row": 1, "col": 0, "column_header": True, "text": "Service"},
-        {"row": 1, "col": 1, "column_header": True, "text": "Login"},
-        {"row": 1, "col": 2, "column_header": True, "text": "Token"},
+        {"row": 1, "col": 1, "text": "Login"},
+        {"row": 1, "col": 2, "text": "Token"},
         {"row": 2, "col": 0, "text": "Planner"},
         {"row": 2, "col": 1, "text": "Admin password: [masked]"},
         {"row": 2, "col": 2, "text": "[masked]"},
@@ -375,9 +377,7 @@ def test_paddleocr_vl_non_stop_finish_reason_falls_back_to_docling(tmp_path, bad
     extract_documents(store, job, reader, namespace="acme")
     extract_diagrams(store, job, reader=reader)
 
-    sha = hashlib.sha256(TABLE_PIC).hexdigest()
-    saved_ocr = DiagramState(store.directory / job).ocr_reading(sha)
-    assert saved_ocr is not None
+    saved_ocr = _saved_ocr(store, job, TABLE_PIC)
     # Rejected loop output was discarded; Docling fallback supplied the clean table!
     assert "BAD LOOP" not in json.dumps(saved_ocr)
     assert f"finish_reason={bad_reason!r}" in saved_ocr["converter"]["fallback_reason"]
@@ -411,9 +411,10 @@ def _positions_reply(*texts):
     ("table", _table_reply("repetition")),
     ("table", _table_reply(cells=[], regions=[{"label": "text", "text": "Loose line"}])),
     ("table", _table_reply(cells=[{"row": 0, "col": 0, "text": ""}])),
+    ("table", {**_table_reply(), "tables": [{"data": {"table_cells": _GRID_CELLS}}]}),
     ("diagram", httpx.Response(503, text="model busy")),
     ("diagram", _positions_reply()),
-], ids=["table-outage", "table-loop", "table-no-grid", "table-blank-grid",
+], ids=["table-outage", "table-loop", "table-no-grid", "table-blank-grid", "table-other-shape",
         "flat-outage", "flat-no-text"])
 def test_failed_machine_read_leaves_the_picture_waiting_and_a_later_run_reads_it(
     tmp_path, hint, failed,
@@ -477,11 +478,9 @@ def test_transcribe_pictures_uses_paddleocr_vl_table_when_advertised(tmp_path):
     }])
     assert "/v1/picture/table" in calls
     assert queues.pending(store, job)["count"] == 0
-    sha = hashlib.sha256(TABLE_PIC).hexdigest()
-    saved_ocr = DiagramState(store.directory / job).ocr_reading(sha)
-    assert saved_ocr is not None
+    saved_ocr = _saved_ocr(store, job, TABLE_PIC)
     assert saved_ocr["converter"]["model"] == "paddleocr-vl-0.9b"
-    assert saved_ocr["tables"][0]["cells"][0]["column_header"] is True
+    assert not any("column_header" in cell for cell in saved_ocr["tables"][0]["cells"])
 
 
 # -- 4. Flat raster diagrams as labels-only with #edges gap ---------------------------------------
@@ -713,7 +712,7 @@ def test_flat_diagram_docling_fallback_keeps_no_raw_table_secret_on_disk(tmp_pat
         positions=httpx.Response(503, text="model busy"),
     )
     job = scan_folder(root, store)["job"]
-    summary = extract_diagrams(store, job, namespace="acme", reader=reader)
+    summary = extract_diagrams(store, job, namespace="acme", reader=reader, flat_diagrams=True)
     assert summary["machine_read"] == 1
     (rec,) = _records(store, job).values()
     assert "Admin password: [masked]" in [label["text"] for label in rec["labels"]]
@@ -732,10 +731,161 @@ def test_flat_diagram_labels_keep_unique_ids_that_match_their_ledger_elements(tm
     reply["layout_regions"] = [{"label": "title", "text": "Landscape"}]
     reader = _mock_reader(clip=False, positions=reply)
     job = scan_folder(root, store)["job"]
-    extract_diagrams(store, job, namespace="acme", reader=reader)
+    extract_diagrams(store, job, namespace="acme", reader=reader, flat_diagrams=True)
     (rec,) = _records(store, job).values()
     elements = list_diagram_elements(store, job, state="recorded")["elements"]
     texts = [e for e in elements if e["kind"] == "text"]
     assert len({label["id"] for label in rec["labels"]}) == 2
     assert {e["id"]: e["text"] for e in texts} == {
         f"{rec['cite']}#{label['id']}": label["text"] for label in rec["labels"]}
+
+
+@pytest.mark.parametrize(("label", "found", "missing"), [
+    ("1920×1080", "1920x1080", False),
+    ("1920 × 1080", "1920 x 1080", False),
+    ("Scale 2×", "Scale 2x", False),
+    ("×", "Active", True),
+    ("Active ×", "Active", True),
+    ("Step 2 ×", "Step 2", True),
+])
+def test_multiplication_sign_is_a_cross_only_when_it_is_not_part_of_a_number(label, found, missing):
+    assert unfound([label], [], [found]) == ([label] if missing else [])
+
+
+_DECORATION_REPLY = {"label": "decoration", "probabilities": {"content": 0.01, "decoration": 0.99},
+                     "kind_hint": "logo", "model": "openclip-vit-b-32-v1"}
+
+
+@pytest.mark.parametrize("kind", ["flow_chart", "table", "screenshot_from_computer"])
+def test_clip_never_drops_a_picture_that_docling_surely_classes_as_informative(tmp_path, kind):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    data, doc = _word(root / "Design v1.0.docx", {"rId1": FLOW}, classes={"rId1": (kind, 0.95)})
+    calls: list[str] = []
+    reader = _mock_reader(docs={data: doc}, paddleocr_vl=False, classify=_DECORATION_REPLY,
+                          calls=calls)
+    job = scan_folder(root, store)["job"]
+    extract_documents(store, job, reader, namespace="acme")
+    extract_diagrams(store, job, reader=reader, flat_diagrams=False)
+    decide(store, job, _never_jev, reader=reader)
+    assert "/v1/picture/classify" not in calls
+    assert list_diagram_elements(store, job, state="left out")["elements"] == []
+    assert pending_pictures(store, job)["count"] == 1
+
+
+@pytest.mark.parametrize(("docling_class", "hint"), [
+    (("screenshot_from_computer", 0.95), None),
+    (("screenshot_from_computer", 0.5), "diagram"),
+    (("photograph", 0.5), "diagram"),
+    (None, None),
+    (None, "logo"),
+], ids=["sure-screenshot", "unsure-screenshot", "unsure-photo", "unclassified", "logo"])
+def test_default_flat_diagram_read_takes_only_pictures_identified_as_diagrams(
+    tmp_path, docling_class, hint,
+):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    docs = {}
+    if docling_class:
+        data, doc = _word(root / "Design v1.0.docx", {"rId1": FLOW},
+                          classes={"rId1": docling_class})
+        docs[data] = doc
+    else:
+        b.write(root / "flow.png", FLOW)
+    reader = _mock_reader(
+        docs=docs,
+        clip=hint is not None,
+        classify={"label": "content", "probabilities": {"content": 0.97, "decoration": 0.03},
+                  "kind_hint": hint, "model": "openclip-vit-b-32-v1"},
+        positions=_positions_reply("Order Planner"),
+    )
+    job = scan_folder(root, store)["job"]
+    extract_documents(store, job, reader, namespace="acme")
+    summary = extract_diagrams(store, job, namespace="acme", reader=reader)
+    assert "machine_read" not in summary
+    assert pending_pictures(store, job)["count"] == 1
+
+
+def test_default_flat_diagram_read_takes_a_docling_flow_chart(tmp_path):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    data, doc = _word(root / "Design v1.0.docx", {"rId1": FLOW},
+                      classes={"rId1": ("flow_chart", 0.95)})
+    reader = _mock_reader(docs={data: doc}, clip=False,
+                          positions=_positions_reply("Order Planner"))
+    job = scan_folder(root, store)["job"]
+    extract_documents(store, job, reader, namespace="acme")
+    assert extract_diagrams(store, job, reader=reader)["machine_read"] == 1
+
+
+def test_flat_diagrams_flag_never_reads_a_table_as_labels(tmp_path):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    b.write(root / "grid.png", TABLE_PIC)
+    reader = _mock_reader(
+        paddleocr_vl=False,
+        classify={"label": "content", "probabilities": {"content": 0.96, "decoration": 0.04},
+                  "kind_hint": "table", "model": "openclip-vit-b-32-v1"},
+    )
+    job = scan_folder(root, store)["job"]
+    summary = extract_diagrams(store, job, namespace="acme", reader=reader, flat_diagrams=True)
+    assert "machine_read" not in summary
+    assert pending_pictures(store, job)["count"] == 1
+
+
+def _probed_reader(probe, setting="--reader-url") -> DoclingReader:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return probe(request)
+        return httpx.Response(200, json={"docling": "2.156.0"})
+
+    client = ReaderClient("http://reader.invalid", setting=setting,
+                          transport=httpx.MockTransport(handler))
+    return DoclingReader(client, LocalDocling(version=lambda: None))
+
+
+def _unreachable(request):
+    raise httpx.ConnectError("connection refused", request=request)
+
+
+@pytest.mark.parametrize("outage", [
+    _unreachable, lambda _: httpx.Response(503, text="restarting"),
+], ids=["connect-error", "503"])
+@pytest.mark.parametrize("flag", [None, True], ids=["default", "no-prewriting-llm"])
+def test_decide_refuses_when_the_reader_url_does_not_answer(tmp_path, outage, flag):
+    store = JobStore(tmp_path / "jobs")
+    b.excel(tmp_path / "in" / "old.xls", None)
+    job = scan_folder(tmp_path / "in", store)["job"]
+    up = {"api_version": "1", "versions": {},
+          "features": {"docling": False, "clip": False, "paddleocr_vl": False}}
+    answers = [lambda _: httpx.Response(200, json=up)]
+    reader = _probed_reader(lambda request: answers[-1](request))
+    assert reader.is_unified()
+    answers.append(outage)
+    with pytest.raises(ConverterUnavailable, match="reader at http://reader.invalid"):
+        decide(store, job, _never_jev, reader=reader, no_prewriting_llm=flag)
+    assert store.load(job).decisions == []
+
+
+@pytest.mark.parametrize(("setting", "claude", "person"), [
+    ("--reader-url", 0, 1), ("--docling-url", 1, 0),
+])
+def test_prewriting_llm_default_follows_the_option_that_names_the_server(
+    tmp_path, setting, claude, person,
+):
+    store = JobStore(tmp_path / "jobs")
+    b.excel(tmp_path / "in" / "old.xls", None)
+    job = scan_folder(tmp_path / "in", store)["job"]
+    reader = _probed_reader(lambda _: httpx.Response(404), setting)
+    ladder = decide(store, job, _never_jev, reader=reader)["ladder"]
+    assert ladder["waiting_for_claude"] == claude
+    assert ladder["person_queue"]["count"] == person
+
+
+def test_cli_decide_refuses_an_unreachable_reader_url(tmp_path, capsys):
+    b.excel(tmp_path / "in" / "old.xls", None)
+    jobs = ["--jobs-dir", str(tmp_path / "jobs")]
+    assert main([*jobs, "scan", str(tmp_path / "in")]) == 0
+    job = json.loads(capsys.readouterr().out)["job"]
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}"
+        assert main([*jobs, "--reader-url", url, "decide", job]) == 1
+    assert url in capsys.readouterr().err
+    assert JobStore(tmp_path / "jobs").load(job).decisions == []

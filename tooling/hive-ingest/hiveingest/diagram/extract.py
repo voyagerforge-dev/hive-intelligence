@@ -42,6 +42,9 @@ _DIAGRAM_CLASSES = frozenset({
     "flow_chart", "engineering_drawing", "bar_chart", "line_chart",
     "pie_chart", "scatter_plot", "box_plot",
 })
+_CAPTURED_CLASSES = frozenset({
+    "screenshot_from_computer", "screenshot_from_manual", "photograph",
+})
 _PAGE_LIMIT = 100
 _FAILURES: tuple[type[Exception], ...] = (Failed, *UNREADABLE)
 
@@ -316,18 +319,17 @@ def _machine_read_pictures(store: JobStore, job_id: str, pictures: Sequence[Pict
             continue
         cls_name = (picture.classes or {}).get("name")
         is_table = picture.kind_hint == "table" or cls_name == "table"
-        is_diagram = picture.kind_hint == "diagram" or cls_name in _DIAGRAM_CLASSES
-        raw_bytes = (store.directory / job_id / picture.view).read_bytes()
-        if is_table and has_paddle:
-            reading = _read_table_picture(picture, raw_bytes, reader)
-        elif flat_mode and (
-            is_diagram
-            or flat_diagrams is True
-            or (not is_table and picture.kind_hint not in ("screenshot", "photo"))
-        ):
-            reading = _read_flat_diagram(picture, raw_bytes, reader)
+        is_diagram = cls_name in _DIAGRAM_CLASSES or (
+            picture.kind_hint == "diagram" and cls_name not in _CAPTURED_CLASSES)
+        if is_table:
+            read = _read_table_picture if has_paddle else None
         else:
+            wanted = flat_diagrams is True or (flat_mode and is_diagram)
+            read = _read_flat_diagram if wanted else None
+        if read is None:
             continue
+        raw_bytes = (store.directory / job_id / picture.view).read_bytes()
+        reading = read(picture, raw_bytes, reader)
         if reading is None:
             continue
         state.save_ocr(picture.sha256, reading["texts"], reading["tables"],

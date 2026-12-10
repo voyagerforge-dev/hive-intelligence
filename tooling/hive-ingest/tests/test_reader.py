@@ -258,14 +258,6 @@ def test_picture_endpoints_normalize_transparent_png_and_gif_to_white_rgb():
                 "finish_reason": "stop",
                 "model": "paddleocr-vl-0.9b",
             })
-        if request.url.path == "/v1/picture/read":
-            return httpx.Response(200, json={
-                "tables": [],
-                "spans": [{"text": "Broker", "polygon": [[1, 2], [11, 2], [11, 12], [1, 12]]}],
-                "layout_regions": [],
-                "finish_reason": "stop",
-                "model": "paddleocr-vl-0.9b",
-            })
         return httpx.Response(404)
 
     client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(handler))
@@ -282,12 +274,8 @@ def test_picture_endpoints_normalize_transparent_png_and_gif_to_white_rgb():
     assert pos.finish_reason == "stop" and pos.spans[0]["text"] == "Planner"
     assert pos.converter["endpoint"] == "/v1/picture/positions"
 
-    composite = client.read_picture(_transparent_gif())
-    assert composite.finish_reason == "stop" and composite.spans[0]["text"] == "Broker"
-    assert composite.converter["endpoint"] == "/v1/picture/read"
-
     # Every uploaded picture was normalized to opaque RGB with white background.
-    assert len(received_images) == 4
+    assert len(received_images) == 3
     for _, mode, img in received_images:
         assert mode == "RGB"
         assert img.getpixel((0, 0)) == (255, 255, 255)

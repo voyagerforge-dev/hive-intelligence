@@ -158,7 +158,7 @@ def build_server(store: JobStore, reader: DoclingReader,
 
         reference: optional absolute path of a compiled reference index, a published
         decisions.jsonl file, or a corpus directory holding ingest-runs/.
-        no_prewriting_llm: optional boolean; when true (the default with a unified reader), unsure
+        no_prewriting_llm: optional boolean; when true (the default with --reader-url), unsure
         handler and sheet questions go to the person queue and unsure geometric edges stay in the
         record marked 'unverified' instead of escalating to Claude.
         Returns the run summary. A passage that Jev does not settle stays in its record. Unhandled
@@ -340,8 +340,9 @@ def build_server(store: JobStore, reader: DoclingReader,
         paths: optional ledger paths. Without it, every file that is not read yet.
         reference: optional absolute path of a compiled reference index, a published
         decisions.jsonl file, or a corpus directory holding ingest-runs/.
-        flat_diagrams: optional boolean; when true (the default with a unified reader), machine-read
-        flat raster diagrams save as labels-only records with #edges marked as a gap.
+        flat_diagrams: optional boolean; machine-read flat raster diagrams save as labels-only
+        records with #edges marked as a gap. By default a unified reader reads only pictures
+        identified as diagrams; true reads every picture that is not a table; false reads none.
         """
         absolute("reference path", reference, ReferenceError)
         return await anyio.to_thread.run_sync(

@@ -214,40 +214,17 @@ def _cell_order(cell: Mapping[str, Any]) -> tuple[int, int, int]:
     return (1, row if row is not None else 0, col if col is not None else 0)
 
 
-def _infer_column_headers(cells: list[dict[str, Any]]) -> None:
-    """When a reader omitted header flags, mark the first non-banner multi-column row as
-    `column_header=True`."""
-    if any(cell.get("column_header") is True for cell in cells):
-        return
-    by_row: dict[int, list[dict[str, Any]]] = {}
-    for cell in cells:
-        row = _int(cell.get("row"))
-        if row is not None:
-            by_row.setdefault(row, []).append(cell)
-    for row_idx in sorted(by_row):
-        row_cells = by_row[row_idx]
-        non_empty = [c for c in row_cells if c["text"].strip()]
-        if len(row_cells) >= 2 and len(non_empty) >= 2:
-            for cell in row_cells:
-                cell["column_header"] = True
-            return
-
-
 def normalize_reader_tables(raw_tables: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Normalize PaddleOCR-VL table grids to compact sorted `(row, col)` cells, omitting default
-    keys and inferring `column_header=True` on the first non-banner multi-column row if omitted."""
+    keys."""
     tables: list[dict[str, Any]] = []
     for table in raw_tables:
         if not isinstance(table, Mapping):
             continue
-        raw_cells = table.get("cells")
-        if raw_cells is None and isinstance(table.get("data"), Mapping):
-            raw_cells = table["data"].get("table_cells")
-        cells = [_table_cell(c) for c in (raw_cells or []) if isinstance(c, Mapping)]
+        cells = [_table_cell(c) for c in table.get("cells") or [] if isinstance(c, Mapping)]
         if not cells:
             continue
         cells.sort(key=_cell_order)
-        _infer_column_headers(cells)
         entry: dict[str, Any] = {}
         for key in ("num_rows", "num_cols"):
             number = _int(table.get(key))

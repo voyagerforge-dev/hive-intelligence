@@ -1,8 +1,7 @@
 """Unified remote reader HTTP client (v1 contract), with clean fallback to legacy docling-serve.
 
 Speaks the unified reader HTTP API (`GET /capabilities`, `POST /v1/read/file`,
-`POST /v1/picture/classify`, `POST /v1/picture/table`, `POST /v1/picture/positions`,
-`POST /v1/picture/read`). When `GET /capabilities` returns 404 (a legacy `docling-serve`
+`POST /v1/picture/classify`, `POST /v1/picture/table`, `POST /v1/picture/positions`). When `GET /capabilities` returns 404 (a legacy `docling-serve`
 endpoint), it falls back cleanly to `GET /version` and exposes Docling-only capabilities.
 
 Security boundaries match `DoclingServe`: no environment proxy (`trust_env=False`), no HTTP
@@ -38,7 +37,6 @@ READER_URL_SETTING = "--reader-url"
 API_VERSION = "1"
 FINISH_REASONS = frozenset({"stop", "length", "repetition"})
 CLASSIFY_LABELS = frozenset({"content", "decoration"})
-KIND_HINTS = frozenset({"table", "screenshot", "diagram", "photo", "logo"})
 
 
 @dataclass(frozen=True)
@@ -82,18 +80,6 @@ class PositionsRead:
 
     layout_regions: list[dict[str, Any]]
     spans: list[dict[str, Any]]
-    finish_reason: str
-    model: str
-    converter: dict[str, str]
-
-
-@dataclass(frozen=True)
-class PictureRead:
-    """Composite result of `POST /v1/picture/read`."""
-
-    tables: list[dict[str, Any]]
-    spans: list[dict[str, Any]]
-    layout_regions: list[dict[str, Any]]
     finish_reason: str
     model: str
     converter: dict[str, str]
@@ -425,31 +411,6 @@ class ReaderClient(DoclingServe):
                 finish_reason=finish,
                 model=model,
                 converter=self._converter_meta(caps, "/v1/picture/positions", model),
-            )
-
-        return self._guarded(work)
-
-    def read_picture(self, data: bytes) -> PictureRead:
-        caps = self._require_feature("paddleocr_vl")
-        png_bytes, _ = _normalize_picture(data)
-
-        def work(client: httpx.Client) -> PictureRead:
-            body = self._json(client.post(
-                "/v1/picture/read",
-                files={"file": ("source.png", png_bytes, "image/png")},
-            ))
-            finish = _finish_reason(body, "/v1/picture/read")
-            tables = _dict_list(body, "tables", "/v1/picture/read")
-            spans = _validate_spans(body.get("spans"), "/v1/picture/read")
-            regions = _dict_list(body, "layout_regions", "/v1/picture/read")
-            model = _model_name(body, "/v1/picture/read", caps.versions.get("paddleocr_vl", ""))
-            return PictureRead(
-                tables=tables,
-                spans=spans,
-                layout_regions=regions,
-                finish_reason=finish,
-                model=model,
-                converter=self._converter_meta(caps, "/v1/picture/read", model),
             )
 
         return self._guarded(work)

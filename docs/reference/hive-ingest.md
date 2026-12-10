@@ -85,9 +85,9 @@ These options go before the command.
 |---|---|
 | `--version` | prints the installed `vf-hive-ingest` version and exits |
 | `--jobs-dir DIR` | the directory that holds the jobs. The default is `$XDG_STATE_HOME/hive-ingest/jobs`, or `~/.local/state/hive-ingest/jobs` |
-| `--reader-url URL` | the unified reader service (or legacy docling-serve) that reads files and pictures. See [Docling and the unified reader](#docling) |
+| `--reader-url URL` | the unified reader service (or legacy docling-serve) that reads files and pictures. With it, `decide` uses no pre-writing LLM by default. See [Docling and the unified reader](#docling) |
 | `--reader-api-key-file FILE` | a file that holds the API key of the unified reader service |
-| `--docling-url URL` | legacy alias for `--reader-url`. Pass one or the other, not both |
+| `--docling-url URL` | the older option for the same server. With it, `decide` keeps the pre-writing LLM by default. Pass one or the other, not both |
 | `--docling-api-key-file FILE` | legacy alias for `--reader-api-key-file`. Pass one or the other, not both |
 
 A command that refuses prints the reason and exits with a nonzero status.
@@ -999,6 +999,7 @@ Both URL options are CLI-only, and no MCP tool can change the endpoint or key.
 The client probes `GET /capabilities` first to read advertised features (`docling`, `clip`, `paddleocr_vl`) and pinned model versions.
 When `GET /capabilities` returns HTTP 404, the client calls `GET /version` instead.
 It then runs in legacy Docling-only mode (`clip=false`, `paddleocr_vl=false`).
+If you give `--reader-url` and `GET /capabilities` fails with any other answer or no answer, `decide` refuses and saves nothing.
 
 The run requires Docling 2.155.0 or later on the server and on this machine.
 It refuses any older release before it uploads bytes.
@@ -1013,7 +1014,7 @@ It refuses any older release before it uploads bytes.
 8. Each saved record stores exact `converter` metadata and pinned model versions.
 9. After a fallback, the record also stores `fallback_reason`.
 
-Before picture uploads (`/v1/picture/classify`, `/v1/picture/table`, `/v1/picture/positions`, `/v1/picture/read`), the client validates raster bytes and converts them to RGB PNG.
+Before picture uploads (`/v1/picture/classify`, `/v1/picture/table`, `/v1/picture/positions`), the client validates raster bytes and converts them to RGB PNG.
 Transparent PNG and GIF images composite onto a solid white background.
 
 The Docling on this machine is an optional extra, because it brings a large machine learning
@@ -1108,9 +1109,12 @@ that writes the diagram records closes it.
 1. **Code** settles what it can. A picture in a page header, a page footer, a slide template or a
    background is decoration. So is a picture of at most 16 pixels on one side or at most 2,304
    pixels in all, and a picture that Docling classes as a logo, icon, signature, stamp, bar code or
-   QR code with a confidence of 0.9 or more. A metafile with text becomes a labels-only record.
+   QR code with a confidence of 0.9 or more. A metafile with text becomes a labels-only record. A
+   picture that Docling classes as a chart, diagram, table or screenshot with that confidence goes
+   to transcription.
 2. **Local CLIP** runs when the configured reader advertises `features.clip`.
    It classifies each non-code-settled, non-reference-settled, non-credential picture via `POST /v1/picture/classify`.
+   It never classifies a picture that goes to transcription because of its Docling class.
    A top probability of 0.90 or more settles `content` or `decoration` directly (`actor: code`).
    The decision step records the CLIP model, probabilities, and `kind_hint`.
    Below 0.90, code settles `content` as the safe default.
@@ -1136,12 +1140,16 @@ It rejects `"length"` or `"repetition"` outputs and falls back to Docling.
 If no table text can be read, code saves no reading and the picture waits for transcription.
 A later diagram run tries the read again.
 Code saves tables as compact sorted `(row, col)` grids and omits default cell keys.
-If the reader omits header flags, code sets `column_header: true` on the first non-banner multi-column row.
+It keeps only the header flags that the reader returns.
 Code masks secrets in every cell and text span before saving.
 It also records exact `converter` metadata and pinned model versions.
 
 Code can save flat raster diagrams locally as `labels-only` records without any external image API.
-This runs by default with a unified reader, or with `hiveingest diagrams --flat-diagrams`.
+By default a unified reader reads only pictures that are identified as diagrams.
+A picture is identified by a Docling chart or diagram class, or by the CLIP hint `diagram`.
+The CLIP hint does not count for a picture that Docling classes as a screenshot or a photograph.
+`hiveingest diagrams --flat-diagrams` reads every waiting picture that is not a table.
+A table picture is never saved as a flat diagram.
 Code reads text spans via `POST /v1/picture/positions` when `paddleocr_vl` is enabled.
 When `paddleocr_vl` is off or fails, code falls back to Docling OCR.
 Code masks secrets, writes a `labels-only` record, and marks `<cite>#edges` as a `gap`.
@@ -1166,6 +1174,7 @@ When `paddleocr_vl` is advertised, table pictures use `POST /v1/picture/table` a
 Code [masks the secrets](#secrets-inside-text) in the transcription and OCR texts before it compares or saves them.
 Case, punctuation, and line breaks do not count.
 Checkmark symbols (`✓`, `✔`) and cross symbols (`✗`, `✘`, `×`) map to canonical tokens first.
+A `×` that touches a digit, or stands between two numbers, is a multiplication sign and matches `x`.
 Missing status symbols therefore fail the label check instead of passing silently.
 Matching runs exact-first.
 Fuzzy matching (`SequenceMatcher >= 0.85`) requires identical digit sequences and status symbols.
@@ -1215,7 +1224,7 @@ in `pending_pictures`, it waits for no transcription, and the diagram ledger lis
 with the reason `not verified`.
 
 Claude answers a waiting `geometric` edge with `answer_decisions`.
-When `decide` runs with `--no-prewriting-llm` (default with a unified reader), unsure geometric edges stay in the record.
+When `decide` runs with `--no-prewriting-llm` (default with `--reader-url`), unsure geometric edges stay in the record.
 Code marks each unsure geometric edge with `review.state` set to `"unverified"` (`actor: code`).
 These edges stay in the Mermaid output and never escalate to Claude or the person queue.
 A credential-withheld `geometric` edge still settles `wrong` under `withheld-edge`.
@@ -1415,7 +1424,7 @@ needs no Anthropic key.
    text file. A question holds at most 12,000 bytes of state.
 3. **Claude** gets each decision that Jev does not settle when a pre-writing LLM is used.
    Claude does not see the answer of Jev.
-   When `--no-prewriting-llm` is active (default with a unified reader), unsure routing and [sheet questions](#sheet-questions) go to the [person queue](#the-person-queue).
+   When `--no-prewriting-llm` is active (default with `--reader-url`), unsure routing and [sheet questions](#sheet-questions) go to the [person queue](#the-person-queue).
    They enter as `unhandled-file` items offering the candidate options.
    Pass `--prewriting-llm` to keep legacy Claude escalation.
    A file that the [credential check](#what-the-credential-check-keeps-from-a-model) holds back skips both models.

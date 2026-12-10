@@ -7,7 +7,7 @@ from it by a few misread characters.
 Semantic status symbols (checkmarks and crosses) are normalized to canonical tokens before
 punctuation stripping so missing symbols are never silently ignored. Fuzzy matching requires
 exact matching of numeric/code digit sequences and status symbols so sibling identifiers never
-blur together.
+blur together. A `×` that is part of a number is a multiplication sign and reads as `x`.
 """
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ _SYMBOLS = str.maketrans({
     "\u274c": " symcross ",  # ❌
 })
 _STATUS_TOKENS = frozenset({"symcheck", "symcross"})
+_TIMES = re.compile(r"(?<=\d)\u00d7|\u00d7(?=\d)|(?<=\d )\u00d7(?= \d)")
 _APART = re.compile(r"[\W_]+")
 _DIGITS = re.compile(r"\d+")
 # Shorter labels leave too little to compare loosely.
@@ -36,7 +37,7 @@ _ALIKE = 0.85
 
 
 def _plain(text: str) -> str:
-    return _APART.sub(" ", text.translate(_SYMBOLS).casefold()).strip()
+    return _APART.sub(" ", _TIMES.sub("x", text).translate(_SYMBOLS).casefold()).strip()
 
 
 def _numeric_tokens(plain: str) -> list[str]:

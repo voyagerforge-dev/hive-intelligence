@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from hiveingest.reader import (
         Capabilities,
         Classification,
-        PictureRead,
         PositionsRead,
         TableRead,
     )
@@ -264,6 +263,18 @@ class DoclingReader:
         caps = self.capabilities()
         return bool(caps and caps.unified)
 
+    def uses_reader_url(self) -> bool:
+        """Whether the server was given as `--reader-url`. Refuses when it does not answer."""
+        if (self.serve is None or not hasattr(self.serve, "capabilities")
+                or getattr(self.serve, "setting", URL_SETTING) == URL_SETTING):
+            return False
+        try:
+            self.serve.capabilities(refresh=True)
+        except ConversionError as error:
+            raise ConverterUnavailable(
+                f"{error}. Nothing was decided: run again when the reader answers.") from error
+        return True
+
     def has_feature(self, name: str) -> bool:
         """Whether the configured remote reader advertises optional feature `name`."""
         caps = self.capabilities()
@@ -283,11 +294,6 @@ class DoclingReader:
         if self.serve is None or not hasattr(self.serve, "read_picture_positions"):
             raise ConversionError("no unified reader with PaddleOCR-VL is configured")
         return self.serve.read_picture_positions(data)  # type: ignore[no-any-return]
-
-    def read_picture(self, data: bytes) -> PictureRead:
-        if self.serve is None or not hasattr(self.serve, "read_picture"):
-            raise ConversionError("no unified reader with PaddleOCR-VL is configured")
-        return self.serve.read_picture(data)  # type: ignore[no-any-return]
 
     def convert(self, data: bytes, fmt: str) -> Conversion:
         self.require()

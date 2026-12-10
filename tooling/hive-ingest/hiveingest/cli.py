@@ -110,7 +110,8 @@ def _parser() -> argparse.ArgumentParser:
     diagrams.add_argument(
         "--flat-diagrams", action=argparse.BooleanOptionalAction, default=None,
         help="save machine-read flat raster diagrams as labels-only records with #edges as a gap "
-             "(default: enabled when using a unified reader)")
+             "(default: with a unified reader, only pictures identified as diagrams; the flag "
+             "reads every picture that is not a table)")
     shapes = commands.add_parser("diagram-elements", help="a page of the shapes and pictures")
     shapes.add_argument("job")
     shapes.add_argument("--state", help="'recorded', 'left out' or 'gap'")
@@ -135,7 +136,7 @@ def _parser() -> argparse.ArgumentParser:
         "--prewriting-llm", action=argparse.BooleanOptionalAction, default=None,
         help="with --no-prewriting-llm, route unsure handler and sheet questions to the person "
              "queue and mark unsure geometric edges unverified instead of escalating to Claude "
-             "(default: --no-prewriting-llm when using a unified reader)")
+             "(default: --no-prewriting-llm when --reader-url is given)")
     waiting = commands.add_parser("pending", help="the decisions that wait for Claude")
     waiting.add_argument("job")
     waiting.add_argument("--limit", type=int, default=queues.PENDING_LIMIT)
