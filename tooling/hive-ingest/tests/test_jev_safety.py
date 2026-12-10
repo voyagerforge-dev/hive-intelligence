@@ -32,7 +32,6 @@ from hiveingest.ladder import (
     JEV_KINDS,
     KEEP,
     MODEL,
-    MODEL_ENV,
     NEW_CONCEPT,
     PERSON,
     PICTURE,
@@ -49,7 +48,6 @@ from hiveingest.ladder import (
     Thresholds,
     ask_jev_nouls,
     ask_jev_together,
-    calibration_for,
     require_calibrated_model,
     resolve_floors,
 )
@@ -118,7 +116,7 @@ def test_ask_jev_nouls_alone_allowlist_blocks_remove_at_99_and_100(keep_prob: fl
     about = {"question": bloat_judge.QUESTION, "passage": LEGAL, "section": "Overview"}
     floors = Thresholds(act=0.93, lean=0.80, alone=(KEEP,))
     ask_jev_nouls(Nouls(lambda _: keep_prob), bloat_judge.CONTEXT, [(decision, about)],
-                  bloat_judge.CRITERIA, (KEEP, REMOVE), floors, alone=(KEEP,))
+                  bloat_judge.CRITERIA, (KEEP, REMOVE), floors)
     assert decision.status == WAITING_CLAUDE
     assert decision.actor is None and decision.choice is None
     step = decision.steps[-1]
@@ -202,16 +200,14 @@ def test_unknown_or_floating_model_is_refused(store: JobStore, tmp_path: Path, b
         decide(store, job, b.no_jev, model=bad_model)
 
 
-def test_unknown_model_via_env_and_cli_is_refused(
-        store: JobStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
+def test_unknown_model_via_cli_is_refused(store: JobStore, tmp_path: Path, capsys):
     root = tmp_path / "folder"
     b.workbook(root / "plan.xlsx", {"Gadgets": b.UNCLEAR_ROWS})
     job = scan_folder(root, store)["job"]
-    monkeypatch.setenv(MODEL_ENV, "jev-9.99.0")
-    assert main(["--jobs-dir", str(store.directory), "decide", job]) == 1
+    assert main(["--jobs-dir", str(store.directory), "decide", job,
+                 "--model", "jev-9.99.0"]) == 1
     assert "calibration" in capsys.readouterr().err.lower()
 
-    monkeypatch.delenv(MODEL_ENV, raising=False)
     assert main(["--jobs-dir", str(store.directory), "decide", job, "--model", "jev-latest"]) == 1
     assert "floating alias" in capsys.readouterr().err.lower()
 
@@ -225,35 +221,21 @@ def test_place_record_refuses_unknown_model(store: JobStore, tmp_path: Path):
                      b.no_jev, model="jev-9.99.0")
 
 
-def test_jev_114_calibration_entry_and_omitted_kinds():
-    entry = CALIBRATION["jev-1.14.0"]
-    assert entry[BLOAT] == Thresholds(act=0.90, lean=0.80, alone=(KEEP,))
-    assert entry[TEXT] == Thresholds(act=0.85, lean=0.80, alone=(HOLDS,))
-    assert entry[EDGE] == Thresholds(act=0.85, lean=0.80, alone=(HOLDS,))
-    assert entry[PLACEMENT] == Thresholds(act=0.93, lean=0.85, alone=None)
-    # Unmeasured / unsafe kinds are intentionally omitted so they refuse on jev-1.14.0.
-    for omitted in (TITLE_ROW, PICTURE):
-        assert omitted not in entry
-        with pytest.raises(LadderError, match=omitted):
-            calibration_for("jev-1.14.0", omitted)
-    # Boilerplate remove at 0.99 still never removes on jev-1.14.0.
-    decision = Decision.new("d-0001", BLOAT, ["doc.pdf"], bloat_judge.OPTIONS)
-    about = {"question": bloat_judge.QUESTION, "passage": LEGAL, "section": "Overview"}
-    ask_jev_nouls(Nouls(lambda _: 0.01), bloat_judge.CONTEXT, [(decision, about)],
-                  bloat_judge.CRITERIA, (KEEP, REMOVE), model="jev-1.14.0")
-    assert decision.status == WAITING_CLAUDE and decision.actor is None
-
-
-def test_partial_model_calibration_refuses_missing_kind():
-    partial = {
-        "jev-test-1": {
-            HANDLER: Thresholds(act=0.90, lean=0.80, alone=("table", "mapping", "none")),
-            BLOAT: Thresholds(act=0.90, lean=0.80, alone=(KEEP,)),
-        },
-    }
-    assert calibration_for("jev-test-1", HANDLER, partial).act == 0.90
-    with pytest.raises(LadderError, match="title-row"):
-        calibration_for("jev-test-1", TITLE_ROW, partial)
+@pytest.mark.parametrize("missing", JEV_KINDS)
+def test_model_missing_one_kind_is_refused_before_jev_and_any_decision(
+        store: JobStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str):
+    partial = {k: v for k, v in CALIBRATION[MODEL].items() if k != missing}
+    monkeypatch.setitem(CALIBRATION, "jev-test-1", partial)
+    root = tmp_path / "folder"
+    b.workbook(root / "plan.xlsx", {"Gadgets": b.UNCLEAR_ROWS})
+    b.write(root / "tool.exe", "MZ")
+    job = scan_folder(root, store)["job"]
+    with pytest.raises(LadderError, match=missing):
+        decide(store, job, b.no_jev, model="jev-test-1")
+    with pytest.raises(LadderError, match=missing):
+        place_record(store, job, str(tmp_path / "corpus"), "acme", ["acme/doc/x@v1#p1"],
+                     b.no_jev, model="jev-test-1")
+    assert store.load(job).decisions == []
 
 
 # -- Default model and jev-1.13.0 parity ----------------------------------------------------------
@@ -548,6 +530,7 @@ def test_replay_measures_against_the_answer_of_claude_or_a_person(tmp_path: Path
 
     assert (kinds[PICTURE]["claude_total"], kinds[PICTURE]["top1"]["claude_agree"]) == (1, 0)
     assert kinds[PICTURE]["floors"]["0.95"]["alone_allowed"]["disagree"] == 1
+    assert kinds[PICTURE]["proposal"]["entry"]["alone"] == []
     assert (kinds[HANDLER]["person_total"], kinds[HANDLER]["top1"]["person_agree"]) == (1, 1)
     assert PLACEMENT not in kinds
 

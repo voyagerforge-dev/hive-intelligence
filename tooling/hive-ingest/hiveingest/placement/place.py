@@ -11,7 +11,7 @@ A job places against one corpus and one scope. Each element is placed once in a 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from functools import cache
 
 from hivegen.systemone import SystemOne, SystemOnePermanent
@@ -26,11 +26,11 @@ from hiveingest.ladder import (
     EXCLUDE,
     FAILED_CHECK,
     JEV,
+    MODEL,
     NEW_CONCEPT,
     Decision,
     LadderStopped,
     Thresholds,
-    configured_model,
     last_number,
     resolve_floors,
 )
@@ -177,16 +177,15 @@ def _summary(store: JobStore, job: Job, ids: list[str], before: int,
 
 def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: list[str],
                  jev: Callable[[], SystemOne],
-                 floors: Thresholds | Mapping[str, Thresholds] | None = None,
-                 *, model: str | None = None) -> dict[str, object]:
+                 floors: Thresholds | None = None,
+                 *, model: str = MODEL) -> dict[str, object]:
     """Place elements of records in a corpus: see the module.
 
     `scope` is a client or a product of the corpus. `ids` are the ids of rows, sections, figures,
     tables or sheets, of a record of the job or of the corpus. Every id is read before a question
     is asked. `jev` is called only when a question first needs Jev. The corpus is only read.
     """
-    chosen_model = configured_model(model)
-    placement_floors = resolve_floors(state.PLACEMENT, chosen_model, floors)
+    placement_floors = resolve_floors(state.PLACEMENT, model, floors)
     connected = cache(jev)
     held = Corpus(corpus)
     chosen = held.scope(scope)
@@ -213,7 +212,7 @@ def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: lis
                 decision, question = _decision(number, item, chosen, index)
                 try:
                     _climb(decision, question, item.credential, connected,
-                           placement_floors, chosen_model)
+                           placement_floors, model)
                 except SystemOnePermanent as error:
                     raise LadderStopped(
                         f"Jev refused the question about {item.id}: {error}. This is a permanent "

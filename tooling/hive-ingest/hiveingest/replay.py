@@ -34,19 +34,13 @@ from hivegen.systemone import (
 from hiveingest.bloat import judge as bloat_judge
 from hiveingest.credentials import holds_credentials, named_like_keys
 from hiveingest.ladder import (
-    BLOAT,
+    ALONE,
     CLAUDE,
     CODE,
-    CONTENT_CHOICE,
     DECIDED,
-    DECORATION_CHOICE,
     DISAGREEMENT_RULES,
     DUPLICATE,
-    EDGE,
     EXCLUDE,
-    HANDLER,
-    HEADER_ROW,
-    HOLDS,
     JEV,
     JEV_KINDS,
     KEEP,
@@ -54,11 +48,8 @@ from hiveingest.ladder import (
     NEW_CONCEPT,
     NONE,
     PERSON,
-    PICTURE,
     PLACEMENT,
     REMOVE,
-    TEXT,
-    TITLE_ROW,
     UNHANDLED_FILE,
     LadderError,
     LadderStopped,
@@ -73,18 +64,6 @@ ABSTAIN_OPTION = "silent"
 _BLOAT_BATCH_BYTES = 24_000
 _CHOICE_BATCH_SIZE = 20
 _ESTIMATED_BYTES_PER_TOKEN = 3.5
-
-_PROPOSED_ALONE: dict[str, tuple[str, ...] | None] = {
-    HANDLER: ("document", "mapping", "table", "diagram", "api", "xml-schema", "dbobject", NONE),
-    HEADER_ROW: ("mapping", "columns", "none"),
-    TITLE_ROW: ("title", "field"),
-    BLOAT: (KEEP,),
-    PICTURE: (DECORATION_CHOICE, CONTENT_CHOICE),
-    EDGE: (HOLDS,),
-    TEXT: (HOLDS,),
-    PLACEMENT: None,
-}
-
 
 class ReplayError(LadderError):
     """A replay calibration request that cannot run."""
@@ -511,7 +490,7 @@ def _propose_entry(
     floors_report: dict[str, dict[str, Any]],
     min_items: int,
 ) -> tuple[str, dict[str, Any] | None, str]:
-    proposed_alone = _PROPOSED_ALONE[kind]
+    proposed_alone = ALONE[kind]
     if measured < min_items:
         return (
             "insufficient_data",
@@ -530,12 +509,10 @@ def _propose_entry(
             continue
         chosen_act = floor
         break
+    status = "calibrated"
+    alone = list(proposed_alone) if proposed_alone is not None else None
     if chosen_act is None:
-        return (
-            "no_safe_floor",
-            None,
-            "no candidate floor achieved safe precision with zero person disagreements",
-        )
+        status, chosen_act, alone = "no_safe_floor", CANDIDATE_FLOORS[-1], []
     chosen_lean = chosen_act
     for floor in (0.80, 0.85, 0.90, 0.93, 0.95):
         if floor > chosen_act:
@@ -545,15 +522,11 @@ def _propose_entry(
         if stats["decided"] >= min_decided and precision is not None and precision >= 0.90:
             chosen_lean = floor
             break
-    return (
-        "calibrated",
-        {
-            "act": chosen_act,
-            "lean": chosen_lean,
-            "alone": list(proposed_alone) if proposed_alone is not None else None,
-        },
-        f"act={chosen_act:.2f}, lean={chosen_lean:.2f} with zero person disagreements",
-    )
+    reason = (f"act={chosen_act:.2f}, lean={chosen_lean:.2f} with zero person disagreements"
+              if status == "calibrated" else
+              "no candidate floor achieved safe precision with zero person disagreements; "
+              "Jev answers nothing alone")
+    return status, {"act": chosen_act, "lean": chosen_lean, "alone": alone}, reason
 
 
 def evaluate_kind(
@@ -564,7 +537,7 @@ def evaluate_kind(
     min_items: int = DEFAULT_MIN_ITEMS,
 ) -> dict[str, Any]:
     """Compute agreement, per-answer breakdown, floor precision, and proposed calibration."""
-    proposed_alone = _PROPOSED_ALONE[kind]
+    proposed_alone = ALONE[kind]
     measured_rows: list[tuple[ReplayItem, dict[str, Any]]] = []
     errors = 0
     abstained_silent = 0

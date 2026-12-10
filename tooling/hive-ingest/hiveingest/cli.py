@@ -28,7 +28,7 @@ from hiveingest.document.extract import extract_documents
 from hiveingest.extraction import ExtractError, list_elements
 from hiveingest.jev import connect
 from hiveingest.jobs import JobError, JobStore
-from hiveingest.ladder import LadderBug, LadderError, LadderStopped
+from hiveingest.ladder import MODEL, LadderBug, LadderError, LadderStopped
 from hiveingest.ledger import LedgerGateError
 from hiveingest.pins import RoutingError
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
@@ -110,9 +110,8 @@ def _parser() -> argparse.ArgumentParser:
     ladder = commands.add_parser(
         "decide", help="settle the open questions of a job with code, then Jev")
     ladder.add_argument("job")
-    ladder.add_argument("--model", default=None,
-                        help="exact calibrated Jev model id (default: HIVE_INGEST_JEV_MODEL or "
-                             "jev-1.13.0)")
+    ladder.add_argument("--model", default=MODEL,
+                        help=f"exact calibrated Jev model id (default {MODEL})")
     waiting = commands.add_parser("pending", help="the decisions that wait for Claude")
     waiting.add_argument("job")
     waiting.add_argument("--limit", type=int, default=queues.PENDING_LIMIT)
@@ -160,9 +159,8 @@ def _parser() -> argparse.ArgumentParser:
                                                    "sheets")
     place.add_argument("--corpus", required=True, help="root folder of the corpus")
     place.add_argument("--scope", required=True, help="the client or product to place in")
-    place.add_argument("--model", default=None,
-                       help="exact calibrated Jev model id (default: HIVE_INGEST_JEV_MODEL or "
-                            "jev-1.13.0)")
+    place.add_argument("--model", default=MODEL,
+                       help=f"exact calibrated Jev model id (default {MODEL})")
     replay = commands.add_parser(
         "replay-calibrate",
         help="replay person/Claude decisions from decisions.jsonl against a candidate Jev model")

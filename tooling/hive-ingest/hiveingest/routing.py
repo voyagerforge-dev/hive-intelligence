@@ -15,7 +15,7 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -36,7 +36,9 @@ from hiveingest.ladder import (
     EXCLUDE,
     FAILED_CHECK,
     HANDLER,
+    HANDLER_OPTIONS,
     JEV,
+    MODEL,
     NEEDS_HANDLER,
     NONE,
     OPEN,
@@ -46,10 +48,8 @@ from hiveingest.ladder import (
     LadderBug,
     LadderStopped,
     Thresholds,
-    configured_model,
     last_number,
     require_calibrated_model,
-    resolve_floors,
 )
 from hiveingest.names import shown
 from hiveingest.registry import AMBIGUOUS, UNHANDLED
@@ -57,19 +57,6 @@ from hiveingest.selection import sheet_extractable
 from hiveingest.sheets import questions
 from hiveingest.summary import summarise
 
-OPTIONS = {
-    "document": "Prose that a person reads: a design, a specification, notes or an article.",
-    "mapping": "A field mapping: at least one sheet maps fields or values of one system or message "
-               "to fields, values or rules of another, for example source and target fields, "
-               "value translations or JSON mapping columns.",
-    "table": "Any other spreadsheet: test scripts, tracking matrices, logs, plans, estimates, "
-             "reference lists, data extracts or load templates. No sheet is a field mapping.",
-    "diagram": "A drawing or picture: shapes, boxes and connectors.",
-    "api": "An API description: operations, requests, schemas or the variables they use.",
-    "xml-schema": "An XML schema, or a sample of an XML message of an interface.",
-    "dbobject": "SQL that defines or documents database objects.",
-    NONE: "None of the other options fits this file.",
-}
 INSTRUCTIONS = (
     "Which ingest handler should take the file described by `path` and `format`? Judge by what "
     "its content is, as its sheet names, first rows or first lines show it."
@@ -194,14 +181,14 @@ def _questions(root: Path, group: list[dict[str, Any]],
 
 def _decision(number: int, entries: Sequence[dict[str, Any]]) -> Decision:
     candidates = [str(c) for c in entries[0]["candidates"]]
-    undescribed = [c for c in candidates if c not in OPTIONS]
+    undescribed = [c for c in candidates if c not in HANDLER_OPTIONS]
     if undescribed:
         raise LadderBug(
             f"the ladder has no description of the handler {', '.join(undescribed)}: add it to "
-            "OPTIONS in hiveingest.routing")
+            "HANDLER_OPTIONS in hiveingest.ladder")
     names = [*candidates, NONE]
     return Decision.new(f"d-{number:04d}", HANDLER, [str(e["path"]) for e in entries],
-                        {name: OPTIONS[name] for name in names},
+                        {name: HANDLER_OPTIONS[name] for name in names},
                         [*candidates, EXCLUDE, NEEDS_HANDLER])
 
 
@@ -214,7 +201,7 @@ def _unhandled(number: int, entry: dict[str, Any]) -> Decision:
 
 
 def _climb(decision: Decision, reading: Reading, jev: Callable[[], SystemOne],
-           floors: Thresholds | Mapping[str, Thresholds] | None, model: str) -> None:
+           floors: Thresholds | None, model: str) -> None:
     """Take a new decision as far up the ladder as this run can."""
     if reading.changed:
         decision.step(CODE, "escalated", why=reading.changed, check="unchanged since the scan")
@@ -230,20 +217,18 @@ def _climb(decision: Decision, reading: Reading, jev: Callable[[], SystemOne],
         decision.to_claude(reading.no_excerpt)
     else:
         assert reading.state is not None
-        handler_floors = resolve_floors(decision.kind, model, floors)
         if reading.masked:
             decision.step(CODE, "masked", masked=list(reading.masked),
                           why=f"{len(reading.masked)} secret value(s) masked in the excerpt")
         decision.step(CODE, "escalated", why="no code rule settles it")
-        decision.ask_jev(jev(), reading.state, INSTRUCTIONS, handler_floors, model=model)
+        decision.ask_jev(jev(), reading.state, INSTRUCTIONS, floors, model=model)
 
 
 def _ask_about_sheet(decision: Decision, jev: Callable[[], SystemOne],
-                     floors: Thresholds | Mapping[str, Thresholds] | None, model: str) -> None:
+                     floors: Thresholds | None, model: str) -> None:
     assert decision.excerpt is not None
-    sheet_floors = resolve_floors(decision.kind, model, floors)
-    decision.ask_jev(jev(), decision.excerpt, questions.INSTRUCTIONS[decision.kind],
-                     sheet_floors, model=model)
+    decision.ask_jev(jev(), decision.excerpt, questions.INSTRUCTIONS[decision.kind], floors,
+                     model=model)
 
 
 def _sheet_questions(job: Job) -> list[Decision]:
@@ -275,8 +260,8 @@ def _open_questions(job: Job) -> tuple[list[dict[str, Any]], list[list[dict[str,
 
 
 def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
-           thresholds: Thresholds | Mapping[str, Thresholds] | None = None,
-           *, model: str | None = None) -> dict[str, object]:
+           thresholds: Thresholds | None = None,
+           *, model: str = MODEL) -> dict[str, object]:
     """Run code and Jev over every open question of a job, and return its summary: which
     handler takes a file, the open questions of the diagram run, which passages of the grey
     zone of the records are bloat, and the sheet questions.
@@ -284,8 +269,7 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
     Each decision is saved as it is made, so a run that stops resumes where it was. `jev` is
     called only when a question first needs Jev.
     """
-    chosen_model = configured_model(model)
-    require_calibrated_model(chosen_model)
+    require_calibrated_model(model)
     client: SystemOne | None = None
     asked = transient = 0
 
@@ -323,17 +307,17 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                 for files, reading in _questions(root, group):
                     decision = _decision(number + 1, files)
                     climb(decision, partial(_climb, decision, reading, connected,
-                                            thresholds, chosen_model))
+                                            thresholds, model))
                     number += 1
-            diagrams = judge_diagrams(store, job_id, connected, thresholds, model=chosen_model)
+            diagrams = judge_diagrams(store, job_id, connected, thresholds, model=model)
             asked += diagrams["jev_asked"]
             transient += diagrams["jev_transient_errors"]
-            sent, failed = judge.run(store, job_id, connected, thresholds, model=chosen_model)
+            sent, failed = judge.run(store, job_id, connected, thresholds, model=model)
             asked += sent
             transient += failed
             for decision in _sheet_questions(job):
                 climb(decision, partial(_ask_about_sheet, decision, connected,
-                                        thresholds, chosen_model))
+                                        thresholds, model))
         finally:
             store.publish(job_id)
         summary = summarise(store.load(job_id))

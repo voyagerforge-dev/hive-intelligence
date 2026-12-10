@@ -1417,13 +1417,15 @@ Two safety invariants apply under every model id:
 The default model is `jev-1.13.0`, the validated model of the
 [System One contract](hive-serve.md#semantic-layer-optional-off-by-default), which keeps `act=0.93`
 and `lean=0.80` for every decision kind (with the `bloat` and `text` allowlists enforced).
-`jev-1.14.0` also carries measured per-kind floors for `handler`, `header-row`, `bloat`, `edge`,
-`text` and `placement` (`title-row` and text-only `picture` are intentionally omitted and refuse on
-`jev-1.14.0`). Another exact model version can be selected with `--model` or `HIVE_INGEST_JEV_MODEL`
-only when that exact id has a calibration entry for the decision kind being asked. Uncalibrated
-models, uncalibrated kinds on a partially calibrated model, and floating aliases such as
-`jev-latest` are refused before calling Jev. Measure a candidate Jev version first with
-`hiveingest replay-calibrate`.
+Another exact model version can be selected with `--model` only when `CALIBRATION` holds an entry
+for it that covers every kind of decision that goes to Jev, also a kind that the job does not
+ask. A kind on which Jev may never answer alone
+has an empty `alone` allowlist. `decide` and `place` refuse any other model, and a floating alias
+such as `jev-latest`, before they call Jev or save a decision.
+
+Measure a candidate Jev version first with `hiveingest replay-calibrate`. For a measured kind with no
+safe floor, it proposes an empty `alone` allowlist. It proposes nothing for a kind with fewer items
+than `--min-items`, so that version cannot be added until the kind is measured.
 
 The first calibration runs asked one set of spreadsheet questions. They started at the
 points that the [Jev confidence documentation](https://docs.typesafe.ai/confidence) gives for a
