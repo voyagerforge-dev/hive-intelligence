@@ -1623,10 +1623,19 @@ Each entry stores only structured fields: decision kind, content fingerprints, s
 It also stores Jev model id and confidence, source job id, source decision id, timestamp and cancellation state.
 It never stores raw passage text, OCR prose, file paths or secrets.
 
+The index holds first-hand answers only.
+A decision that was itself settled from a reference is not indexed again.
+So a correction of the original decision is never undone by a later reuse of the old answer.
+When a person or a standing rule later replaces a reused answer, the new answer is first-hand.
+
 #### Content fingerprints
 
 The engine matches items across runs with durable content fingerprints.
 Exact fingerprints always take priority over perceptual or near matches.
+
+A near or perceptual match can only settle an answer that leaves nothing out.
+That answer is `keep` for `bloat` and `content` for `picture`.
+A `remove` or `decoration` answer is reused only on an exact match.
 
 | Decision kind | Exact fingerprint | Near or perceptual fingerprint |
 |---|---|---|
@@ -1647,7 +1656,7 @@ Corrections and cancellations stop errors from replaying:
 
 - A higher-authority decision supersedes earlier lower-authority answers for the same fingerprint.
 - A person `restore` decision supersedes an earlier `bloat` removal on that passage with `keep`.
-- An explicit cancellation cancels earlier lower-or-equal-authority answers and blocks lower-or-equal-authority entries in the machine-local picture cache.
+- A handler answer of `exclude`, `needs-handler` or `rescan`, and a placement answer of `exclude`, cancel earlier lower-or-equal-authority answers.
 
 Every reused decision writes full provenance into `decisions.jsonl` and its ledger (`ledger.jsonl`, `diagrams/ledger.jsonl`, element ledgers or `placements.jsonl`).
 Provenance names `source_job_id`, `source_decision_id`, `original_actor`, `match_kind` (`exact`, `perceptual` or `near`), and `model` plus `confidence` for Jev decisions.

@@ -318,14 +318,14 @@ def test_exact_picture_priority_over_perceptual_match():
         # Higher-authority decision on img_a (perceptual match for img_b)
         ReferenceEntry(
             kind=PICTURE, fingerprints={"exact": sha_a, "perceptual": dhash_a},
-            choice=DECORATION_CHOICE, actor=PERSON, authority_rank=4,
+            choice=CONTENT_CHOICE, actor=PERSON, authority_rank=4,
             source_job_id="job-a", source_decision_id="d-0001",
             recorded_at="2026-08-01T00:00:00+00:00",
         ),
         # Exact SHA-256 decision on img_b
         ReferenceEntry(
             kind=PICTURE, fingerprints={"exact": sha_b, "perceptual": dhash_b},
-            choice=CONTENT_CHOICE, actor=CLAUDE, authority_rank=3,
+            choice=DECORATION_CHOICE, actor=CLAUDE, authority_rank=3,
             source_job_id="job-b", source_decision_id="d-0002",
             recorded_at="2026-08-02T00:00:00+00:00",
         ),
@@ -333,7 +333,38 @@ def test_exact_picture_priority_over_perceptual_match():
     match = index.lookup(PICTURE, {"exact": sha_b, "perceptual": dhash_b})
     assert match is not None
     assert match.match_kind == MATCH_EXACT
-    assert match.entry.choice == CONTENT_CHOICE and match.entry.source_job_id == "job-b"
+    assert match.entry.choice == DECORATION_CHOICE and match.entry.source_job_id == "job-b"
+
+
+def test_published_view_path_is_never_read_when_compiling(tmp_path):
+    img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
+    sha = hashlib.sha256(img).hexdigest()
+    outside = tmp_path / "elsewhere.png"
+    outside.write_bytes(img)
+    published = tmp_path / "pub" / "20260715T120000Z-12345678"
+    (published / "diagrams" / "pictures").mkdir(parents=True)
+
+    records = []
+    for number, exact in enumerate((sha, "../../../../elsewhere"), start=1):
+        decision = Decision.new(f"d-{number:04d}", PICTURE, ["old.docx"], {
+            DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
+        })
+        decision.fingerprints = {"exact": exact}
+        decision.view = str(outside)
+        decision.claude_answers(CONTENT_CHOICE, "a diagram")
+        records.append(json.dumps(decision.record()))
+    (published / "decisions.jsonl").write_text("\n".join(records) + "\n", encoding="utf-8")
+
+    unread = load_reference(published)
+    assert unread is not None and len(unread.entries) == 2
+    assert all("perceptual" not in e.fingerprints for e in unread.entries)
+
+    # A picture published beside the decisions file is still read.
+    (published / "diagrams" / "pictures" / f"{sha}.png").write_bytes(img)
+    beside = load_reference(published)
+    assert beside is not None
+    found = {e.fingerprints["exact"]: e.fingerprints.get("perceptual") for e in beside.entries}
+    assert found[sha] == fp.picture_dhash(img)
 
 
 def test_compiled_index_is_deterministic_and_stores_no_raw_text_or_secrets(tmp_path):
@@ -543,7 +574,7 @@ def test_handler_credential_file_is_never_reused(tmp_path):
 
 # -- 4. End-to-end reuse: pictures (exact, perceptual, local Register backwards compat) -----------
 
-def test_picture_exact_and_perceptual_reuse_in_extract_diagrams(tmp_path):
+def test_picture_decoration_is_reused_on_exact_bytes_only(tmp_path):
     store1 = JobStore(tmp_path / "jobs-1")
     in1 = tmp_path / "in1"
     orig_png = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
@@ -561,36 +592,68 @@ def test_picture_exact_and_perceptual_reuse_in_extract_diagrams(tmp_path):
     ref_index = tmp_path / "pic-ref.json"
     build_reference([store1.directory / job1 / "decisions.jsonl"], ref_index)
 
-    # Fresh job store (so NO machine-local Register cache exists!).
+    # Fresh job stores below, so no machine-local Register cache exists.
+    resized_jpg = _patterned_image((180, 120), fmt="JPEG", variant="diagram_a", quality=82)
     store2 = JobStore(tmp_path / "jobs-2")
     in2 = tmp_path / "in2"
-    # Resized & JPEG-reencoded version of the same picture -> perceptual match!
-    resized_jpg = _patterned_image((180, 120), fmt="JPEG", variant="diagram_a", quality=82)
-    # Distinct picture -> must NOT match!
-    distinct_png = _patterned_image((240, 160), fmt="PNG", variant="diagram_b")
     b.write(in2 / "banner_small.jpg", resized_jpg)
-    b.write(in2 / "architecture.png", distinct_png)
-
     job2 = str(scan_folder(in2, store2)["job"])
-    summary = extract_diagrams(store2, job2, namespace="acme", reference=ref_index)
+    resized = extract_diagrams(store2, job2, namespace="acme", reference=ref_index)
+    assert resized["reused_from_reference"] == 0
+    assert resized["pictures"]["waiting"]["transcription"] == 1
+
+    store3 = JobStore(tmp_path / "jobs-3")
+    in3 = tmp_path / "in3"
+    b.write(in3 / "banner.png", orig_png)
+    b.write(in3 / "architecture.png",
+            _patterned_image((240, 160), fmt="PNG", variant="diagram_b"))
+    job3 = str(scan_folder(in3, store3)["job"])
+    summary = extract_diagrams(store3, job3, namespace="acme", reference=ref_index)
 
     assert summary["reused_from_reference"] == 1
     assert summary["pictures"]["outcomes"]["decoration"] == 1
     assert summary["pictures"]["waiting"]["transcription"] == 1
 
     # Verify full provenance in decisions.jsonl and diagrams/ledger.jsonl.
-    (dec,) = [d for d in store2.load(job2).decisions if d.kind == PICTURE]
+    (dec,) = [d for d in store3.load(job3).decisions if d.kind == PICTURE]
     assert dec.choice == DECORATION_CHOICE
     assert dec.actor == CLAUDE
-    assert dec.reused["match_kind"] == MATCH_PERCEPTUAL
+    assert dec.reused["match_kind"] == MATCH_EXACT
     assert dec.reused["source_job_id"] == job1
     assert dec.reused["original_actor"] == CLAUDE
-    assert dec.reused["distance"] <= fp.PICTURE_DHASH_MAX_DISTANCE
 
-    diag_ledger = DiagramState(store2.directory / job2).ledger()
+    diag_ledger = DiagramState(store3.directory / job3).ledger()
     reused_pic_entry = next(e for e in diag_ledger if e.get("reused"))
-    assert reused_pic_entry["reused"]["match_kind"] == MATCH_PERCEPTUAL
+    assert reused_pic_entry["reused"]["match_kind"] == MATCH_EXACT
     assert reused_pic_entry["state"] == "left out"
+
+
+def test_picture_content_is_reused_on_a_perceptual_match(tmp_path):
+    orig_png = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
+    published = Decision.new("d-0001", PICTURE, ["old.docx"], {
+        DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
+    })
+    published.fingerprints = fp.picture_fingerprints(
+        hashlib.sha256(orig_png).hexdigest(), fp.picture_dhash(orig_png))
+    published.claude_answers(CONTENT_CHOICE, "an architecture diagram")
+    pub_dir = tmp_path / "pub" / "20260715T120000Z-12345678"
+    pub_dir.mkdir(parents=True)
+    (pub_dir / "decisions.jsonl").write_text(
+        json.dumps(published.record()) + "\n", encoding="utf-8")
+
+    store = JobStore(tmp_path / "jobs")
+    in2 = tmp_path / "in2"
+    b.write(in2 / "small.jpg",
+            _patterned_image((180, 120), fmt="JPEG", variant="diagram_a", quality=82))
+    job = str(scan_folder(in2, store)["job"])
+    summary = extract_diagrams(store, job, namespace="acme", reference=pub_dir)
+
+    assert summary["reused_from_reference"] == 1
+    (dec,) = [d for d in store.load(job).decisions if d.kind == PICTURE]
+    assert dec.choice == CONTENT_CHOICE
+    assert dec.reused["match_kind"] == MATCH_PERCEPTUAL
+    assert dec.reused["source_job_id"] == "20260715T120000Z-12345678"
+    assert dec.reused["distance"] <= fp.PICTURE_DHASH_MAX_DISTANCE
 
 
 def test_local_picture_register_remains_backwards_compatible_without_reference(tmp_path):
@@ -614,38 +677,6 @@ def test_local_picture_register_remains_backwards_compatible_without_reference(t
     out = extract_diagrams(store, job2, namespace="acme")
     assert "reused_from_reference" not in out
     assert out["pictures"]["outcomes"]["decoration"] == 1
-
-
-def test_published_cancellation_suppresses_stale_local_picture_register(tmp_path):
-    store = JobStore(tmp_path / "jobs")
-    img = _patterned_image((240, 160), fmt="PNG", variant="diagram_a")
-    sha = hashlib.sha256(img).hexdigest()
-    in1 = tmp_path / "in1"
-    b.write(in1 / "logo.png", img)
-    job1 = str(scan_folder(in1, store)["job"])
-    extract_diagrams(store, job1, namespace="acme")
-    pic_id = pending_pictures(store, job1)["pictures"][0]["id"]
-    reader = DoclingReader(None, LocalDocling(version=lambda: None))
-    transcribe_pictures(store, job1, reader, [
-        {"id": pic_id, "kind": DECORATION_CHOICE, "reason": "mistaken decoration"},
-    ])
-
-    # Published corpus carries a person-authority cancellation for this picture.
-    cancel_ref = ReferenceIndex([
-        ReferenceEntry(
-            kind=PICTURE, fingerprints={"exact": sha}, choice=None, actor=PERSON,
-            authority_rank=4, source_job_id="job-fix", source_decision_id="d-0099",
-            recorded_at="2026-08-10T00:00:00+00:00", cancelled=True,
-            cancellation_reason="cancelled",
-        ),
-    ])
-    in2 = tmp_path / "in2"
-    b.write(in2 / "logo-copy.png", img)
-    job2 = str(scan_folder(in2, store)["job"])
-    out = extract_diagrams(store, job2, namespace="acme", reference=cancel_ref)
-    assert out["reused_from_reference"] == 0
-    assert out["pictures"]["outcomes"].get("decoration", 0) == 0
-    assert out["pictures"]["waiting"]["transcription"] == 1
 
 
 def test_exact_local_picture_register_beats_higher_authority_perceptual_match(tmp_path):
@@ -680,54 +711,99 @@ def test_exact_local_picture_register_beats_higher_authority_perceptual_match(tm
 
 # -- 5. End-to-end reuse: boilerplate passages, near-match, and restore cancellation --------------
 
-def test_bloat_near_match_reuse_and_person_restore_cancellation(tmp_path):
+def test_bloat_remove_needs_exact_match_and_no_replay_survives_a_restore(tmp_path):
+    from hiveingest.bloat.clean import clean
+
     store = JobStore(tmp_path / "jobs")
     job1 = _extract_doc_with_passage(store, tmp_path / "in1", "doc1.pdf", LEGAL_V1)
 
     # Simulate an authoritative person-settled bloat=remove decision in job1.
-    jev1 = FakeJev(lambda _s, _q, _id: {"type": "noul", "noul": 0.96})
-    decide(store, job1, lambda: jev1)
-    loaded1 = store.load(job1)
-    bloat_dec = next(d for d in loaded1.decisions if d.kind == BLOAT)
+    keeps = lambda: FakeJev(lambda _s, _q, _id: {"type": "noul", "noul": 0.96})
+    decide(store, job1, keeps)
+    bloat_dec = next(d for d in store.load(job1).decisions if d.kind == BLOAT)
     bloat_dec.person_answers(REMOVE, "verified confidentiality footer")
     store.save_decision(job1, bloat_dec)
 
     ref_remove = tmp_path / "ref-remove.json"
     build_reference([store.directory / job1 / "decisions.jsonl"], ref_remove)
 
-    # Job 2 has lightly reformatted boilerplate (year 2025 instead of 2024) -> near-match!
-    job2 = _extract_doc_with_passage(store, tmp_path / "in2", "doc2.pdf", LEGAL_V2_NEAR)
-    summary2 = decide(store, job2, _never_jev, reference=ref_remove)
-    assert summary2["run"] == {"jev_asked": 0, "jev_transient_errors": 0, "reused": 1}
-    assert summary2["ladder"]["reused"]["match_kinds"]["near"] == 1
+    # A near match (year 2025 instead of 2024) must not remove what nobody judged.
+    near_job = _extract_doc_with_passage(store, tmp_path / "near", "near.pdf", LEGAL_V2_NEAR)
+    near_summary = decide(store, near_job, keeps, reference=ref_remove)
+    assert near_summary["run"]["reused"] == 0
+    near_dec = next(d for d in store.load(near_job).decisions if d.kind == BLOAT)
+    assert near_dec.choice == KEEP and not near_dec.reused
 
-    reused_dec = next(d for d in store.load(job2).decisions if d.kind == BLOAT)
-    assert reused_dec.choice == REMOVE and reused_dec.actor == PERSON
-    assert reused_dec.reused["match_kind"] == MATCH_NEAR
-    assert reused_dec.reused["source_job_id"] == job1
-
-    # Element ledger carries the reused provenance and passes coverage.
-    records2 = Records(store.directory / job2)
-    elems2 = [e for v in records2.all() for e in records2.elements(v)]
-    removed_elem = next(e for e in elems2 if e["state"] == "left out" and e.get("reused"))
-    assert removed_elem["reused"]["match_kind"] == MATCH_NEAR
-    assert coverage(store, job2)["bloat"]["removed"] >= 1
-
-    # Now a person restores that element in job1 -> compiled reference supersedes remove -> keep!
-    # Re-run clean on job1 so the element is left out before restore.
-    from hiveingest.bloat.clean import clean
+    # The person restores the element in job1.
     clean(store.load(job1))
     restore(store, job1, bloat_dec.elements[0], "actually carries real SLA terms")
 
-    ref_restored = tmp_path / "ref-restored.json"
-    build_reference([store.directory / job1 / "decisions.jsonl"], ref_restored)
+    # A later job, still on the stale index, replays the removal on the exact passage.
+    job2 = _extract_doc_with_passage(store, tmp_path / "in2", "doc2.pdf", LEGAL_V1)
+    summary2 = decide(store, job2, _never_jev, reference=ref_remove)
+    assert summary2["run"] == {"jev_asked": 0, "jev_transient_errors": 0, "reused": 1}
+    assert summary2["ladder"]["reused"]["match_kinds"]["exact"] == 1
+    reused_dec = next(d for d in store.load(job2).decisions if d.kind == BLOAT)
+    assert reused_dec.choice == REMOVE and reused_dec.actor == PERSON
+    assert reused_dec.reused["source_job_id"] == job1
+    records2 = Records(store.directory / job2)
+    elems2 = [e for v in records2.all() for e in records2.elements(v)]
+    removed_elem = next(e for e in elems2 if e["state"] == "left out" and e.get("reused"))
+    assert removed_elem["reused"]["match_kind"] == MATCH_EXACT
+    assert coverage(store, job2)["bloat"]["removed"] >= 1
 
+    # Publishing that replay does not bring the corrected removal back.
+    published = [store.directory / j / "decisions.jsonl" for j in (job1, job2)]
+    ref_restored = tmp_path / "ref-restored.json"
+    build_reference(published, ref_restored)
     job3 = _extract_doc_with_passage(store, tmp_path / "in3", "doc3.pdf", LEGAL_V2_NEAR)
     summary3 = decide(store, job3, _never_jev, reference=ref_restored)
     assert summary3["run"]["reused"] == 1
     dec3 = next(d for d in store.load(job3).decisions if d.kind == BLOAT)
     assert dec3.choice == KEEP and dec3.actor == PERSON
     assert dec3.reused["match_kind"] == MATCH_NEAR
+    assert dec3.reused["source_job_id"] == job1
+
+    # A near-matched answer is not published as an answer of its own, so it cannot drift on.
+    onward = load_reference(store.directory / job3 / "decisions.jsonl")
+    assert onward is not None and not onward.entries
+
+    # A person's restore of a reused removal is first-hand and is published.
+    restore(store, job2, removed_elem["id"], "keep the confidentiality terms")
+    corrected = load_reference(store.directory / job2 / "decisions.jsonl")
+    assert corrected is not None
+    (kept,) = corrected.entries
+    assert (kept.choice, kept.actor, kept.source_job_id) == (KEEP, PERSON, job2)
+
+
+def test_person_answer_given_after_a_reuse_is_published_as_first_hand(tmp_path):
+    exact = "d" * 64
+    origin = ReferenceIndex([
+        ReferenceEntry(
+            kind=PICTURE, fingerprints={"exact": exact}, choice=CONTENT_CHOICE, actor=CLAUDE,
+            authority_rank=3, source_job_id="job-origin", source_decision_id="d-0001",
+        ),
+    ])
+    match = origin.lookup(PICTURE, {"exact": exact})
+    assert match is not None
+    decision = Decision.new("d-0001", PICTURE, ["a.png"], {
+        DECORATION_CHOICE: "d", CONTENT_CHOICE: "c",
+    })
+    decision.fingerprints = {"exact": exact}
+    decision.settle_from_reference(match)
+    decision.claude_disputes(DECORATION_CHOICE, "only an ornament")
+    decision.person_answers(DECORATION_CHOICE, "an ornament")
+
+    published = tmp_path / "20260801T000000Z-0badcafe"
+    published.mkdir()
+    (published / "decisions.jsonl").write_text(
+        json.dumps(decision.record()) + "\n", encoding="utf-8")
+    later = load_reference(published)
+    assert later is not None
+    hit = later.lookup(PICTURE, {"exact": exact})
+    assert hit is not None
+    assert hit.entry.actor == PERSON and hit.entry.choice == DECORATION_CHOICE
+    assert hit.entry.source_job_id == "20260801T000000Z-0badcafe"
 
 
 # -- 6. End-to-end reuse: sheet questions (header-row / title-row) --------------------------------
@@ -862,7 +938,7 @@ def test_mcp_decide_and_extract_diagrams_accept_reference_and_refuse_relative(tm
 
     in2 = tmp_path / "in2"
     b.excel(in2 / "copy.xls", None)
-    b.write(in2 / "banner_small.jpg", _patterned_image((180, 120), fmt="JPEG", variant="diagram_a"))
+    b.write(in2 / "banner-copy.png", img)
 
     async def run_mcp() -> list[Any]:
         server = StdioServerParameters(

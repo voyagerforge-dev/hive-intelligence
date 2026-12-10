@@ -5,10 +5,11 @@ Compiles one or more published `decisions.jsonl` files (or a corpus directory ho
 OCR prose, file paths or secrets. Also loads `decisions.jsonl` files directly when no compiled
 index exists yet.
 
-Authority order is strict: `person > claude > jev > code`. Within equal authority, the newer
-decision wins. Corrections (such as a person `restore`), higher-authority superseding decisions
-and explicit cancellations cancel earlier lower-authority answers for the same fingerprint so
-errors are never replayed.
+Only first-hand answers are indexed: a decision that was itself settled from a reference is
+skipped. Authority order is strict: `person > claude > jev > code`. Within equal authority, the
+newer decision wins. Corrections (such as a person `restore`) and higher-authority superseding
+decisions cancel earlier lower-authority answers for the same fingerprint so errors are never
+replayed. A near or perceptual match settles only a non-destructive answer.
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from hiveingest.ladder import (
     BLOAT,
     CLAUDE,
     CODE,
+    CONTENT_CHOICE,
     DECIDED,
     DISAGREEMENT_RULES,
     EDGE,
@@ -62,7 +64,6 @@ AUTHORITY_ORDER: tuple[str, ...] = (PERSON, CLAUDE, JEV, CODE)
 MATCH_EXACT = "exact"
 MATCH_PERCEPTUAL = "perceptual"
 MATCH_NEAR = "near"
-MATCH_KINDS: tuple[str, ...] = (MATCH_EXACT, MATCH_PERCEPTUAL, MATCH_NEAR)
 
 REFERENCE_KINDS: tuple[str, ...] = (
     HANDLER,
@@ -94,6 +95,7 @@ _CREDENTIAL_MARKERS = (
     "withheld: they may hold credentials",
 )
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_FUZZY_CHOICE: dict[str, str] = {BLOAT: KEEP, PICTURE: CONTENT_CHOICE}
 _CANCEL_CHOICES: dict[str, frozenset[str]] = {
     HANDLER: frozenset({EXCLUDE, NEEDS_HANDLER, RESCAN}),
     PLACEMENT: frozenset({EXCLUDE}),
@@ -292,14 +294,6 @@ def _effective_actor(record: Mapping[str, Any]) -> str | None:
 
 
 def _jev_details(record: Mapping[str, Any], choice: str | None) -> tuple[str | None, float | None]:
-    reused = record.get("reused")
-    if isinstance(reused, Mapping) and reused.get("original_actor") == JEV:
-        model = reused.get("model")
-        conf = reused.get("confidence")
-        return (
-            str(model) if isinstance(model, str) and model else None,
-            round(float(conf), 4) if isinstance(conf, int | float) else None,
-        )
     steps = record.get("steps")
     if not isinstance(steps, list):
         return None, None
@@ -357,18 +351,10 @@ def _read_sibling_ledger(decisions_path: Path) -> dict[str, tuple[str, str]]:
     return by_path
 
 
-def _picture_dhash_from_disk(decisions_path: Path, record: Mapping[str, Any], sha256: str) -> str | None:
-    """Compute perceptual dHash for a legacy picture decision if its local image file exists."""
-    candidates: list[Path] = []
+def _picture_dhash_from_disk(decisions_path: Path, sha256: str) -> str | None:
+    """Compute perceptual dHash for a legacy picture published beside its decisions file."""
     pictures_dir = decisions_path.parent / "diagrams" / "pictures"
-    if pictures_dir.is_dir():
-        candidates.extend(sorted(pictures_dir.glob(f"{sha256}.*")))
-    view = record.get("view")
-    if isinstance(view, str) and view:
-        view_path = Path(view)
-        if view_path.is_file():
-            candidates.append(view_path)
-    for path in candidates:
+    for path in sorted(pictures_dir.glob(f"{sha256}.*")):
         try:
             dhash = fp.picture_dhash(path.read_bytes())
         except OSError:
@@ -401,8 +387,8 @@ def _extract_fingerprints(
         ref = str(record.get("ref") or "")
         if "exact" not in result and _HEX64.fullmatch(ref):
             result["exact"] = ref
-        if "exact" in result and "perceptual" not in result:
-            dhash = _picture_dhash_from_disk(decisions_path, record, str(result["exact"]))
+        if _HEX64.fullmatch(str(result.get("exact", ""))) and "perceptual" not in result:
+            dhash = _picture_dhash_from_disk(decisions_path, str(result["exact"]))
             if dhash:
                 result["perceptual"] = dhash
         return _clean_fingerprints(result)
@@ -564,13 +550,8 @@ def _read_decisions_file(
                 ))
             continue
 
-        if kind not in REFERENCE_KINDS:
-            continue
-        explicit_cancel = (
-            record.get("cancelled") is True
-            or str(record.get("status") or "") == "cancelled"
-        )
-        if not explicit_cancel and record.get("status") != DECIDED:
+        if (kind not in REFERENCE_KINDS or record.get("status") != DECIDED
+                or record.get("reused")):
             continue
         if _is_credential_record(record):
             skipped_credentials += 1
@@ -590,7 +571,7 @@ def _read_decisions_file(
         recorded_at = _recorded_at(record)
         model, confidence = _jev_details(record, choice) if actor == JEV else (None, None)
 
-        if explicit_cancel or (choice is not None and choice in _CANCEL_CHOICES.get(kind, frozenset())):
+        if choice in _CANCEL_CHOICES.get(kind, frozenset()):
             entries.append(ReferenceEntry(
                 kind=kind,
                 fingerprints=dict(fps),
@@ -873,22 +854,12 @@ class ReferenceIndex:
                 seen[ident] = entry
         return list(seen.values())
 
-    def exact_winner(
-        self, kind: str, query_fingerprints: Mapping[str, Any]
-    ) -> ReferenceEntry | None:
-        """Highest-authority, newest entry matching an exact fingerprint (including cancelled)."""
-        candidates = self._exact_candidates(kind, query_fingerprints)
-        if not candidates:
-            return None
-        return max(candidates, key=lambda e: e.sort_key())
-
     def _fuzzy_lookup(
         self,
         kind: str,
         scored: list[tuple[int, ReferenceEntry]],
         match_kind: str,
         allowed_choices: Collection[str] | None,
-        min_authority_rank: int,
     ) -> ReferenceMatch | None:
         if not scored:
             return None
@@ -896,19 +867,13 @@ class ReferenceIndex:
         closest = [entry for dist, entry in scored if dist == min_dist]
         max_rank = max(entry.authority_rank for entry in closest)
         top = [entry for entry in closest if entry.authority_rank == max_rank]
-        if any(entry.cancelled for entry in top):
+        choice = _FUZZY_CHOICE[kind]
+        # Conflicting or destructive near/perceptual answers: abstain.
+        if {entry.choice for entry in top} != {choice}:
             return None
-        choices = {entry.choice for entry in top if entry.choice is not None}
-        if len(choices) != 1:
-            # Ambiguous near/perceptual conflict at the same distance and authority: abstain.
+        if allowed_choices is not None and choice not in allowed_choices:
             return None
         winner = max(top, key=lambda e: e.sort_key())
-        if winner.choice is None or winner.authority_rank < min_authority_rank:
-            return None
-        if not is_safe_to_reuse(kind, winner.actor, winner.choice):
-            return None
-        if allowed_choices is not None and winner.choice not in allowed_choices:
-            return None
         return ReferenceMatch(entry=winner, match_kind=match_kind, distance=min_dist)
 
     def lookup(
@@ -917,22 +882,21 @@ class ReferenceIndex:
         query_fingerprints: Mapping[str, Any],
         *,
         allowed_choices: Collection[str] | None = None,
-        min_authority_rank: int = 1,
     ) -> ReferenceMatch | None:
         """Look up the authoritative reusable decision for `(kind, query_fingerprints)`.
 
-        Exact matches always take priority over perceptual or near matches. Cancelled entries
-        suppress replay. Safety boundaries (`_FORBIDDEN_ALONE`) are enforced unconditionally.
+        Exact matches always take priority over perceptual or near matches, which settle only
+        `keep` for boilerplate and `content` for a picture. Cancelled entries suppress replay.
+        Safety boundaries (`_FORBIDDEN_ALONE`) are enforced unconditionally.
         """
         if kind not in REFERENCE_KINDS or not query_fingerprints:
             return None
 
         # 1. Exact match (always takes priority).
-        winner = self.exact_winner(kind, query_fingerprints)
-        if winner is not None:
+        candidates = self._exact_candidates(kind, query_fingerprints)
+        if candidates:
+            winner = max(candidates, key=lambda e: e.sort_key())
             if winner.cancelled or winner.choice is None:
-                return None
-            if winner.authority_rank < min_authority_rank:
                 return None
             if not is_safe_to_reuse(kind, winner.actor, winner.choice):
                 return None
@@ -955,20 +919,16 @@ class ReferenceIndex:
                         continue
                     if dist <= fp.PICTURE_DHASH_MAX_DISTANCE:
                         scored.append((dist, entry))
-                return self._fuzzy_lookup(
-                    PICTURE, scored, MATCH_PERCEPTUAL, allowed_choices, min_authority_rank
-                )
+                return self._fuzzy_lookup(PICTURE, scored, MATCH_PERCEPTUAL, allowed_choices)
 
-        # 3. Conservative near-match for boilerplate (64-band MinHash over 2-word shingles).
+        # 3. Conservative near-match for boilerplate (64-band 16-bit MinHash over 2-word shingles).
         if kind == BLOAT and isinstance(query_fingerprints.get("near"), str):
             scored = []
             for entry in self._by_kind.get(BLOAT, ()):
                 dist_opt = fp.bloat_near_distance(query_fingerprints, entry.fingerprints)
                 if dist_opt is not None:
                     scored.append((dist_opt, entry))
-            return self._fuzzy_lookup(
-                BLOAT, scored, MATCH_NEAR, allowed_choices, min_authority_rank
-            )
+            return self._fuzzy_lookup(BLOAT, scored, MATCH_NEAR, allowed_choices)
 
         return None
 

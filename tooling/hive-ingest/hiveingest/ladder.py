@@ -357,7 +357,7 @@ class Decision:
     def settle_by_rule(self, rule: str, choice: str, why: str) -> None:
         if rule not in STANDING_RULES:
             raise LadderBug(f"decision {self.id}: unknown standing rule {rule!r}")
-        self.rule = rule
+        self.rule, self.reused = rule, {}
         self.step(CODE, "settled", rule=rule, answer=choice, why=why)
         self.decide(CODE, choice, why)
 
@@ -423,7 +423,7 @@ class Decision:
                 f"{', '.join(PERSON_KINDS)}.")
         self.status, self.person_kind, self.escalation = WAITING_PERSON, person_kind, why
         self.person_options = list(options)
-        self.rule = ""
+        self.rule, self.reused = "", {}
 
     @property
     def excerpt(self) -> dict[str, Any] | None:

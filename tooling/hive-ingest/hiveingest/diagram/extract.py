@@ -206,13 +206,6 @@ class _Run:
                     held[sha256] = earlier
                 continue
             fps = fingerprints.picture_fingerprints(sha256, picture.dhash)
-            exact_entry = self.reference.exact_winner(PICTURE, fps)
-            if exact_entry is not None and exact_entry.cancelled:
-                # A published cancellation suppresses any lower-or-equal-authority local cache.
-                if earlier and authority_rank(str(earlier.get("actor", ""))) > exact_entry.authority_rank:
-                    self.state.add_reused(earlier)
-                    held[sha256] = earlier
-                continue
             match = self.reference.lookup(PICTURE, fps, allowed_choices=set(PICTURE_OPTIONS))
             if match is not None:
                 local_rank = authority_rank(str(earlier.get("actor", ""))) if earlier else 0
