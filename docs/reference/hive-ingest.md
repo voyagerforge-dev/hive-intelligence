@@ -1292,7 +1292,8 @@ An archive has one entry. The scan opens it only for the
 ## The escalation ladder
 
 Each decision starts with the cheapest actor that can make it well. It goes up only when that
-actor is unsure, or when two actors disagree. The ladder escalates eight kinds of decision: which
+actor is unsure, or when two actors disagree. A [grey-zone passage](#the-grey-zone) is the
+exception: it stops at code, which keeps what Jev does not settle. The ladder escalates eight kinds of decision: which
 handler takes an `ambiguous` file, [whether a picture is decoration](#how-a-picture-is-judged),
 [whether an edge of a drawing is right](#how-edges-and-transcriptions-are-reviewed), whether a
 transcribed text is right, whether a [grey-zone passage](#the-grey-zone) of a record is bloat,
@@ -1433,6 +1434,16 @@ precision. If no floor of 0.80 or more has 20 decided items, the kind is `insuff
 gets no entry. If a floor has 20 decided items but each such floor has a disagreement, the proposed
 `alone` allowlist is empty. A version cannot be added until every kind has an entry.
 
+```bash
+hiveingest replay-calibrate path/to/decisions.jsonl --model jev-1.14.0 --out /tmp/replay-1.14.json
+```
+
+The command skips records that may hold credentials. It stops before its new Jev spend passes
+`--max-spend` (default 15 USD), and `--max-items` or `--max-items-per-kind` cap the number of
+decisions. It caches the answers of Jev in `<out>.cache.jsonl` (or `--cache FILE`) without the text
+of a passage. It writes the agreement, the precision at each floor and the proposed entry to `--out`,
+and prints no text of a passage.
+
 Boilerplate is keep-only, so new runs produce no answer of a person or of Claude on a boilerplate
 passage. Calibrate boilerplate from decision records published before keep-only. The tool accepts
 any published record. A version with no boilerplate measurement gets `insufficient_data` for it and
@@ -1570,8 +1581,8 @@ placement disagreements, geometric edge disagreements where Jev leaned `holds` a
 not confirmed on every flagged label - still goes to the person queue under the existing four-kind
 gate and ten-per-kind listing limit.
 
-The rules act when the engine records a disagreement or a withheld question. They cannot be turned
-off. A failed picture check whose labels are withheld as credential-like is the one exception to
+The rules act when the engine records a disagreement or a withheld question, or when Jev does not
+settle a grey-zone passage. They cannot be turned off. A failed picture check whose labels are withheld as credential-like is the one exception to
 the second look: it stays in the person queue, because its labels are never shown to Claude.
 
 A job decided before these rules holds items that they cover. `hiveingest apply-rules JOB` settles
@@ -1585,8 +1596,8 @@ prints the same summary and writes nothing. A second run settles nothing more.
 
 ### The Jev key
 
-`decide` and `place`, and the MCP tools `decide` and `place_record`, read the key only when a
-question first needs Jev. They read `HIVE_INGEST_TYPESAFE_API_KEY`. If that variable is unset, they
+`decide`, `place` and `replay-calibrate`, and the MCP tools `decide` and `place_record`, read the
+key only when a question first needs Jev. They read `HIVE_INGEST_TYPESAFE_API_KEY`. If that variable is unset, they
 run `pass show` against `HIVE_INGEST_PASS_ENTRY` (default `hive/typesafe-jev`). They do not read
 `TYPESAFE_API_KEY`, which can belong to another product. The package does not print, log or store
 the key.

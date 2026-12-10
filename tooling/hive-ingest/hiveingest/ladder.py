@@ -7,12 +7,15 @@ else that reaches the top of the ladder is a bug, and the gate refuses it.
 
 Jev's answer to a Choice is read against two floors on the probability of its chosen option. A
 Noul, a yes or no question, is read the same way: the side with the higher probability is the
-choice.
+choice. The floors, and the answers that Jev may settle alone, are set per decision kind for an
+exact model id (`CALIBRATION`).
 
-  - at `act` or above, Jev decides;
+  - at `act` or above, Jev decides, if the answer is one that it may settle alone;
   - from `lean` up to `act`, Jev takes a side but Claude decides, and a different answer from
-    Claude is a disagreement that a person settles;
+    Claude is a disagreement that a standing rule or a person settles;
   - below `lean`, Jev takes no side, and Claude decides alone.
+
+A passage of the grey zone does not go to Claude: code keeps what Jev does not settle.
 
 A sheet question comes from an extraction, which calls no model. It stays open until `decide`
 puts it to Jev. One that no model may see goes straight to a person, as an unhandled file does.

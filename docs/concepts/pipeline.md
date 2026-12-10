@@ -136,7 +136,8 @@ folder.
    files, diagram pictures/edges/transcriptions, grey-zone bloat passages, spreadsheet header/title
    questions and placement choices in order: deterministic code -> Jev (key-gated System
    One) -> the assistant session -> a person queue (`disagreement`, `failed-check`, `card-override`,
-   `unhandled-file`). `decide` and `place` need the [Jev key](../reference/hive-ingest.md#the-jev-key)
+   `unhandled-file`). A bloat passage that Jev does not settle stays in its record, decided by code.
+   `decide` and `place` need the [Jev key](../reference/hive-ingest.md#the-jev-key)
    once a question reaches Jev. Without it the command stops with `no Jev key`, and that question
    does not reach the assistant.
 3. **Exact records (`extract`, `extract-sheets`, `diagrams`, `apispec`).**

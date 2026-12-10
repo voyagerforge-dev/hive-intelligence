@@ -44,31 +44,9 @@ map, placement and the routing file.
 
 ## Model calibration and replay
 
-Each Jev decision kind (`handler`, `header-row`, `title-row`, `bloat`, `picture`, `edge`, `text`,
-`placement`) uses its own `act` / `lean` floors and `alone` allowlist tied to an exact
-model version (default `jev-1.13.0`, overridable via `--model`). The `jev-1.13.0` floors were
-measured on spreadsheet routing only, and every kind uses them.
-Boilerplate (`bloat`) is keep-only under every model: Jev may settle `keep` alone, never `remove`,
-and unsure or `remove` answers settle `keep` under the `bloat-safe-keep` rule. Transcribed
-text checks (`text`) never settle `wrong` alone. A model needs a calibration entry for every
-decision kind. Other models and floating aliases such as `jev-latest` are refused.
-
-Before adding a new Jev version to the calibration table, replay saved person and Claude decisions
-from a published run's `decisions.jsonl`:
-
-```bash
-hiveingest replay-calibrate path/to/decisions.jsonl \
-  --model jev-1.14.0 \
-  --out /tmp/replay-1.14.json \
-  --max-spend 15 \
-  --max-items-per-kind 3000
-```
-
-The command skips credential-bearing records, caches answers in `<out>.cache.jsonl` (or `--cache`)
-without storing passage text, prints only counts and proposed floors to stdout, and writes per-kind
-agreement, floor precision, and a proposed calibration entry to `--out`. A proposed `act` floor
-needs at least 20 decided items with no disagreement, and the output gives the 95% Wilson lower
-bound on its precision.
+Each Jev decision kind has its own limits for an exact model version, and boilerplate is keep-only.
+Measure a new Jev version with `hiveingest replay-calibrate` before you use it. See
+[The two floors of a Jev answer](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md#the-two-floors-of-a-jev-answer).
 
 ## Install
 
