@@ -1,4 +1,4 @@
-"""The grey zone on the escalation ladder: Jev, then Claude, then a person.
+"""The grey zone on the escalation ladder: Jev, then code keeps what Jev does not settle.
 
 Code nominates the passages that read like template text, a legal notice or a sign-off block,
 the long passages that two document families share, and the sections with nothing but a

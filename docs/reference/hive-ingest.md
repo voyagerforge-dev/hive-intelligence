@@ -693,7 +693,7 @@ question, also if many records hold it.
 The ladder reads the answer against [the per-kind floors and allowlist](#the-two-floors-of-a-jev-answer).
 Boilerplate is keep-only under every model id (`alone=("keep",)`): Jev may settle `keep` alone,
 and Jev may never settle `remove` alone at any probability. When Jev is unsure, answers `remove`,
-or fails transiently, code settles `keep` under the `bloat-safe-keep` rule (`actor: code`),
+fails transiently or gives no usable answer, code settles `keep` under the `bloat-safe-keep` rule (`actor: code`),
 keeping Jev's answer and probability in the step log so nothing is lost. A passage stays in the
 record unless an existing or person-approved decision stands at `remove`. Such a removal takes the
 whole passage as one entry, with any line that a code rule matches.
@@ -1498,8 +1498,8 @@ scan marks `excluded` or `unhandled` is never sent.
 
 | Event | Result |
 |---|---|
-| transient Jev error (429, 529, time-out, no connection, a body that is not JSON) | the decision goes to Claude, and the decision records why |
-| Jev answer that is malformed or has no single leading option | the decision goes to Claude |
+| transient Jev error (429, 529, time-out, no connection, a body that is not JSON) | the decision goes to Claude, and the decision records why. A passage of [the grey zone](#the-grey-zone) is settled `keep` under `bloat-safe-keep` instead |
+| Jev answer that is malformed or has no single leading option | the decision goes to Claude. A passage of [the grey zone](#the-grey-zone) is settled `keep` under `bloat-safe-keep` instead |
 | permanent Jev error (401, 422) | the run stops with a message. Earlier decisions stay. A new `decide` asks only the rest |
 | a file that the ladder may open changed after the scan, or is gone | a failed check for a person. `rescan` means that the file needs a new job |
 | code cannot read a workbook or text file | the file is `unhandled`, decided by code |
@@ -1542,7 +1542,7 @@ name and reason on the edges, texts and pictures settled by these rules.
 |---|---|---|
 | `bloat-jev-remove-claude-keep` | bloat disagreement where Jev leaned `remove` and Claude answered `keep` | settles `keep` |
 | `bloat-jev-keep-claude-remove` | bloat disagreement where Jev leaned `keep` and Claude answered `remove` | settles `keep` |
-| `bloat-safe-keep` | grey-zone bloat passage where Jev was unsure, answered `remove`, or failed transiently | settles `keep`, keeping Jev's answer and probability in the step log |
+| `bloat-safe-keep` | grey-zone bloat passage where Jev was unsure, answered `remove`, failed transiently or gave no usable answer | settles `keep`, keeping Jev's answer and probability in the step log |
 | `edge-jev-wrong-claude-holds` | edge disagreement where Jev says `wrong` and Claude says `holds` | keeps the edge (`holds`), marked `doubted by Jev` (`doubted_by_jev: true` in the edge review) |
 | `withheld-edge` | geometric edge question withheld as credential-like | settles `wrong` without opening the file, reason `not verified` |
 | `picture-check-second-look` | non-secret failed picture label check after a second fresh Claude look | accepts (`accept`) only if `confirmed` names every flagged label; otherwise stays open in the person queue as a `failed-check` |
