@@ -105,7 +105,8 @@ def test_the_default_registry_holds_the_ten_handler_kinds():
         ("pptx", "diagram"), ("bpmn", "diagram"), ("drawio", "diagram"), ("emf", "diagram"),
         ("wmf", "diagram"), ("png", "diagram"), ("jpeg", "diagram"), ("openapi", "api"),
         ("json-schema", "api"), ("postman-collection", "api"), ("postman-environment", "api"), ("xsd", "api"),
-        ("wsdl", "api"), ("sql-ddl", "dbobject"), ("velocity", "template"),
+        ("wsdl", "api"), ("sql-ddl", "dbobject"), ("information-schema-xlsx", "dbobject"),
+        ("velocity", "template"),
         ("zpl", "template"), ("zip", "archive"), ("mp4", "media"), ("wav", "media"),
     ],
 )

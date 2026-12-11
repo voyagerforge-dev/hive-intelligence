@@ -26,12 +26,21 @@ from msoffcrypto.exceptions import DecryptionError, InvalidKeyError
 from msoffcrypto.method.xor_obfuscation import DocumentXOR
 from pypdf import PasswordType, PdfReader
 
+from hiveingest.opc import PackageError, open_xml_stream, resolve_part
+
 # How much of a file is enough to name a text format.
 SAMPLE_BYTES = 64 * 1024
 # A package's own table of contents is small. A larger one is a decompression bomb.
 PACKAGE_PART_BYTES = 4 * 1024 * 1024
 # Text that must be parsed whole (JSON) or searched to its end (ZPL) is read up to here.
 FULL_TEXT_BYTES = 64 * 1024 * 1024
+# Bounded header inspection for MySQL information_schema.COLUMNS workbooks.
+_INFO_SCHEMA_REQUIRED = frozenset({"table_schema", "table_name", "column_name", "data_type"})
+_INFO_SCHEMA_MAX_SHEETS = 64
+_INFO_SCHEMA_MAX_ROWS = 10
+_INFO_SCHEMA_SHEET_BYTES = 1 * 1024 * 1024
+_INFO_SCHEMA_SST_BYTES = 64 * 1024 * 1024
+_WORKSHEET_PATH_RE = re.compile(r"xl/worksheets/sheet(\d+)\.xml$")
 
 
 @dataclass(frozen=True)
@@ -49,7 +58,9 @@ _EXTENSIONS: dict[str, frozenset[str]] = {
     ext: frozenset(formats.split())
     for ext, formats in {
         ".docx": "docx", ".docm": "docx", ".dotx": "docx", ".dotm": "docx",
-        ".xlsx": "xlsx", ".xlsm": "xlsx", ".xltx": "xlsx", ".xltm": "xlsx", ".xlsb": "xlsb",
+        ".xlsx": "xlsx information-schema-xlsx", ".xlsm": "xlsx information-schema-xlsx",
+        ".xltx": "xlsx information-schema-xlsx", ".xltm": "xlsx information-schema-xlsx",
+        ".xlsb": "xlsb",
         ".pptx": "pptx", ".pptm": "pptx", ".ppsx": "pptx", ".potx": "pptx",
         ".vsdx": "vsdx", ".vsdm": "vsdx", ".vstx": "vsdx", ".vssx": "vsdx",
         ".odt": "odt", ".ods": "ods", ".odp": "odp",
@@ -256,6 +267,191 @@ def _zip(path: Path | IO[bytes]) -> Detection:
     return Detection("zip", (magic, f"{len(members)} members, no [Content_Types].xml"))
 
 
+def _xml_local(tag: str) -> str:
+    return tag.rpartition("}")[2]
+
+
+def _read_opc_xml(archive: zipfile.ZipFile, name: str, max_bytes: int) -> ElementTree.Element:
+    raw, stream = open_xml_stream(archive, name, max_bytes)
+    try:
+        chunks: list[bytes] = []
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    finally:
+        raw.close()
+    return ElementTree.fromstring(b"".join(chunks))
+
+
+def _xlsx_sheet_parts(archive: zipfile.ZipFile, names: set[str]) -> list[tuple[str, str]]:
+    """Return up to `_INFO_SCHEMA_MAX_SHEETS` `(sheet_name, member_path)` entries."""
+    workbook_part = "xl/workbook.xml"
+    if "_rels/.rels" in names:
+        rels_root = _read_opc_xml(archive, "_rels/.rels", PACKAGE_PART_BYTES)
+        for rel in rels_root:
+            if (_xml_local(rel.tag) == "Relationship"
+                    and rel.get("Type", "").endswith("/officeDocument")
+                    and rel.get("TargetMode") != "External"):
+                candidate = resolve_part("_rels/.rels", rel.get("Target", ""))
+                if candidate in names:
+                    workbook_part = candidate
+                    break
+
+    if workbook_part in names:
+        wb_root = _read_opc_xml(archive, workbook_part, PACKAGE_PART_BYTES)
+        directory, _, wb_name = workbook_part.rpartition("/")
+        rels_part = f"{directory}/_rels/{wb_name}.rels" if directory else f"_rels/{wb_name}.rels"
+        rels: dict[str, str] = {}
+        if rels_part in names:
+            rels_root = _read_opc_xml(archive, rels_part, PACKAGE_PART_BYTES)
+            for rel in rels_root:
+                if _xml_local(rel.tag) != "Relationship" or rel.get("TargetMode") == "External":
+                    continue
+                rid = rel.get("Id", "")
+                target = rel.get("Target", "")
+                if rid and target:
+                    rels[rid] = resolve_part(workbook_part, target)
+        sheets: list[tuple[str, str]] = []
+        for elem in wb_root.iter():
+            if _xml_local(elem.tag) != "sheet":
+                continue
+            sheet_name = elem.get("name", "").strip() or f"sheet{len(sheets) + 1}"
+            rid = ""
+            for attr_key, attr_val in elem.attrib.items():
+                if _xml_local(attr_key) == "id":
+                    rid = attr_val
+                    break
+            part = rels.get(rid, "")
+            if part and part in names:
+                sheets.append((sheet_name, part))
+                if len(sheets) >= _INFO_SCHEMA_MAX_SHEETS:
+                    break
+        if sheets:
+            return sheets
+
+    numbered: list[tuple[int, str]] = []
+    for name in names:
+        match = _WORKSHEET_PATH_RE.fullmatch(name)
+        if match:
+            numbered.append((int(match.group(1)), name))
+    return [(f"sheet{num}", part) for num, part in sorted(numbered)[:_INFO_SCHEMA_MAX_SHEETS]]
+
+
+def _peek_xlsx_rows(
+    archive: zipfile.ZipFile, part: str
+) -> list[list[tuple[str, int | str]]]:
+    """Stream up to `_INFO_SCHEMA_MAX_ROWS` non-empty rows from one worksheet."""
+    rows: list[list[tuple[str, int | str]]] = []
+    raw, stream = open_xml_stream(archive, part, _INFO_SCHEMA_SHEET_BYTES)
+    try:
+        for _event, elem in ElementTree.iterparse(stream, events=("end",)):
+            if _xml_local(elem.tag) != "row":
+                continue
+            row: list[tuple[str, int | str]] = []
+            for child in elem:
+                if _xml_local(child.tag) != "c":
+                    continue
+                kind = child.get("t", "")
+                if kind == "inlineStr":
+                    text = "".join(
+                        node.text
+                        for node in child.iter()
+                        if _xml_local(node.tag) == "t" and node.text is not None
+                    ).strip()
+                    if text:
+                        row.append(("text", text))
+                    continue
+                v_text = ""
+                for sub in child:
+                    if _xml_local(sub.tag) == "v" and sub.text is not None:
+                        v_text = sub.text.strip()
+                        break
+                if not v_text:
+                    continue
+                if kind == "s":
+                    try:
+                        row.append(("s", int(v_text)))
+                    except ValueError:
+                        continue
+                else:
+                    row.append(("text", v_text))
+            elem.clear()
+            if row:
+                rows.append(row)
+                if len(rows) >= _INFO_SCHEMA_MAX_ROWS:
+                    break
+    finally:
+        raw.close()
+    return rows
+
+
+def _resolve_shared_strings(
+    archive: zipfile.ZipFile, part: str, needed: set[int]
+) -> dict[int, str]:
+    """Stream `xl/sharedStrings.xml` only up to `max(needed)` and return `{index: text}`."""
+    if not needed:
+        return {}
+    limit = max(needed)
+    found: dict[int, str] = {}
+    idx = 0
+    raw, stream = open_xml_stream(archive, part, _INFO_SCHEMA_SST_BYTES)
+    try:
+        for _event, elem in ElementTree.iterparse(stream, events=("end",)):
+            if _xml_local(elem.tag) != "si":
+                continue
+            if idx in needed:
+                found[idx] = "".join(
+                    node.text
+                    for node in elem.iter()
+                    if _xml_local(node.tag) == "t" and node.text is not None
+                ).strip()
+            elem.clear()
+            idx += 1
+            if idx > limit:
+                break
+    finally:
+        raw.close()
+    return found
+
+
+def _detect_information_schema_xlsx(archive: zipfile.ZipFile, names: set[str]) -> str | None:
+    """Return the first worksheet name holding MySQL `information_schema.COLUMNS` headers."""
+    try:
+        sheets = _xlsx_sheet_parts(archive, names)
+        if not sheets:
+            return None
+        pending: list[tuple[str, list[list[tuple[str, int | str]]]]] = []
+        needed: set[int] = set()
+        for sheet_name, part in sheets:
+            rows = _peek_xlsx_rows(archive, part)
+            for row in rows:
+                inline = {str(val).lower() for kind, val in row if kind == "text"}
+                if _INFO_SCHEMA_REQUIRED <= inline:
+                    return sheet_name
+                for kind, val in row:
+                    if kind == "s" and isinstance(val, int) and val >= 0:
+                        needed.add(val)
+            if rows:
+                pending.append((sheet_name, rows))
+
+        if not needed or "xl/sharedStrings.xml" not in names:
+            return None
+        sst = _resolve_shared_strings(archive, "xl/sharedStrings.xml", needed)
+        for sheet_name, rows in pending:
+            for row in rows:
+                resolved = {
+                    (sst.get(val, "") if kind == "s" and isinstance(val, int) else str(val)).lower()
+                    for kind, val in row
+                }
+                if _INFO_SCHEMA_REQUIRED <= resolved:
+                    return sheet_name
+    except (PackageError, ElementTree.ParseError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
+    return None
+
+
 def _opc(archive: zipfile.ZipFile, names: set[str]) -> Detection:
     with archive.open("[Content_Types].xml") as member:
         types = member.read(PACKAGE_PART_BYTES + 1)
@@ -271,6 +467,20 @@ def _opc(archive: zipfile.ZipFile, names: set[str]) -> Detection:
     for fmt, markers in _OPC_MAIN:
         for content_type in declared:
             if any(marker in content_type.lower() for marker in markers):
+                if fmt == "xlsx":
+                    catalog_sheet = _detect_information_schema_xlsx(archive, names)
+                    if catalog_sheet is not None:
+                        return Detection(
+                            "information-schema-xlsx",
+                            (
+                                "ZIP signature",
+                                f"[Content_Types].xml: {content_type}",
+                                (
+                                    f"MySQL information_schema.COLUMNS headers in worksheet "
+                                    f"{catalog_sheet!r}"
+                                ),
+                            ),
+                        )
                 return Detection(fmt, ("ZIP signature", f"[Content_Types].xml: {content_type}"))
     return Detection("opc", ("ZIP signature", "[Content_Types].xml names no known main part"))
 

@@ -15,11 +15,46 @@ from hiveingest.document.text import collapse
 # The rules that code applies by itself.
 PAGE_NUMBER, COPYRIGHT, RIGHTS = "page-number", "copyright", "all-rights-reserved"
 DOT_LEADER, CONTENTS_ENTRY, REPEATED_PICTURE = "dot-leader", "contents-entry", "repeated-picture"
+ATTACHMENT_PREVIEW, VIDEO_CONTROLS, GLYPH_ARTIFACT = (
+    "attachment-preview", "video-controls", "glyph-artifact")
 # The grey zone: template text, legal notices, sign-off blocks and empty placeholder sections.
 TEMPLATE, LEGAL, SIGN_OFF, EMPTY_SECTION = (
     "template-text", "legal-notice", "sign-off", "empty-section")
 
-# Ported from hive-prep. Each one matches a whole line.
+_MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+_CARD_TS = rf"\d{{1,2}}\s+{_MONTH}\s+(?:19|20)\d{{2}},\s*\d{{1,2}}:\d{{2}}(?:\s*[ap]m)?"
+_CARD_TS_AMPM = rf"\d{{1,2}}\s+{_MONTH}\s+(?:19|20)\d{{2}},\s*\d{{1,2}}:\d{{2}}\s*[ap]m"
+_ATTACH_EXT = (
+    r"(?:pptx?|pdf|docx?|xlsx?|xlsb|csv|png|jpe?g|gif|webp|svg|mp4|mov|webm|mkv|avi|"
+    r"zip|vsdx?|txt|json|xml|ya?ml|msg|drawio)"
+)
+_ATTACHMENT_CARD_RE = re.compile(
+    rf"^\s*(?:"
+    rf"(?:\.{{3}}|…)\s*{_CARD_TS}(?:\s+[^\s/\\]{{0,80}}\.{_ATTACH_EXT})?"
+    rf"|(?:[^\n]{{1,120}}(?:\.{{3}}|…)\s*)?{_CARD_TS}\s+[^\s/\\]{{0,80}}\.{_ATTACH_EXT}"
+    rf"|[^\n]{{1,120}}\.{_ATTACH_EXT}\s+{_CARD_TS}"
+    rf"|{_CARD_TS_AMPM}"
+    rf")\s*$",
+    re.IGNORECASE,
+)
+
+_TIMECODE = r"(?:\d{1,2}:)?\d{1,2}:\d{2}"
+_PLAYBACK_SPEED = r"(?:0\.(?:25|5|50|75)|1(?:\.(?:0|00|25|5|50|75))?|2(?:\.(?:0|00))?)x"
+_PLAYER_CTRL = (
+    r"(?:Play|Pause|Mute|Unmute|Volume|Captions|Subtitles|CC|HD|SD|Settings|"
+    r"Fullscreen|Exit\s+fullscreen|Picture[- ]in[- ]Picture|PiP|Download|More\s+options|"
+    r"Playback\s+speed)"
+)
+_VIDEO_BAR_RE = re.compile(
+    rf"^\s*(?:"
+    rf"(?:{_PLAYER_CTRL}\s+)*{_TIMECODE}\s*/\s*{_TIMECODE}(?:\s+(?:{_PLAYBACK_SPEED}|{_PLAYER_CTRL}))*"
+    rf"|(?:Playback\s+speed\s*:?\s*)?{_PLAYBACK_SPEED}(?:[\s/|·,]+{_PLAYBACK_SPEED}){{2,}}"
+    rf"|Playback\s+speed\s*:?\s*{_PLAYBACK_SPEED}"
+    rf")\s*$",
+    re.IGNORECASE,
+)
+
+# Ported from hive-prep plus deterministic browser-PDF export chrome rules. Each matches a whole line.
 _LINES = (
     (PAGE_NUMBER, re.compile(r"^\s*Page \d+ of \d+\s*$"), "a line 'Page N of M'"),
     (COPYRIGHT, re.compile(r"^\s*((©|Copyright\b).*\d{4}|\(c\)\s*(19|20)\d{2}).*$", re.IGNORECASE),
@@ -27,6 +62,9 @@ _LINES = (
     (RIGHTS, re.compile(r"^.*All Rights Reserved.*$", re.IGNORECASE),
      "a standalone 'All Rights Reserved' notice"),
     (DOT_LEADER, re.compile(r"^\.{3,}\d+$"), "a dot leader of a table of contents"),
+    (ATTACHMENT_PREVIEW, _ATTACHMENT_CARD_RE, "an exported attachment preview card timestamp"),
+    (VIDEO_CONTROLS, _VIDEO_BAR_RE, "an HTML5 video player control bar"),
+    (GLYPH_ARTIFACT, re.compile(r"^\s*(?:/g0\s*)+$"), "a standalone browser-PDF glyph artifact"),
 )
 # A notice stands alone when its line holds, beside these marks, only an owner name, years and
 # punctuation.
