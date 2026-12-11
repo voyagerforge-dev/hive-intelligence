@@ -2,15 +2,17 @@
 
 Two targeted cleanups run on PDF document text:
 
-1. `strip_code_gutter` removes consecutive incrementing gutter line numbers (`k, k+1, k+2, ...`)
-   merged onto the front of code, SQL, JSON, XML or Java lines during HTML-to-PDF export, while
-   preserving ordinary numbered prose lists, Markdown tables, dates and inline numbers.
+1. `PdfGutter` removes consecutive incrementing gutter line numbers (`k, k+1, k+2, ...`)
+   merged into code, SQL, JSON, XML or Java blocks during HTML-to-PDF export, while preserving
+   ordinary numbered prose lists, Markdown tables, dates and inline numbers. Docling joins the
+   lines of a PDF block with a space, so the lines of the text layer say where each one starts.
 2. `clean_glyph_artifacts` cleans standalone `/g0` missing-glyph separator tokens rendered between
    wiki tag pills during browser PDF export without altering URLs or filesystem paths.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -196,13 +198,94 @@ def strip_code_gutter_lines(lines: Sequence[str], *, is_code_block: bool = False
     return out
 
 
-def strip_code_gutter(text: str, *, is_code_block: bool = False) -> str:
-    """Strip consecutive leading gutter line numbers from a multi-line text block."""
-    if "\n" not in text:
-        return text
-    lines = text.split("\n")
+def _head(body: str) -> str:
+    """The first word of a line, which Docling returns as the text layer has it."""
+    match = re.match(r"\W*[^\W_]*", body)
+    return match.group().strip() if match else ""
+
+
+def _gutter_lines(lines: Sequence[str], *, is_code_block: bool) -> list[tuple[int, str]]:
+    """(gutter number, first word) of each line that loses its number."""
     cleaned = strip_code_gutter_lines(lines, is_code_block=is_code_block)
-    return "\n".join(cleaned)
+    return [
+        (item.num, _head(item.body))
+        for line, new in zip(lines, cleaned, strict=True)
+        if line != new and (item := _parse_gutter_line(line)) is not None
+    ]
+
+
+def _gutter_columns(lines: Sequence[str]) -> list[list[str]]:
+    """Gutters that the text layer holds as a column: bare numbers, then as many code lines.
+    Each is returned with its numbers put back in front of its lines."""
+    columns: list[list[str]] = []
+    numbers: list[int] = []
+    for at, line in enumerate(lines):
+        item = _parse_gutter_line(line)
+        bare = item is not None and not item.body.strip()
+        if bare and (not numbers or item.num == numbers[-1] + 1):
+            numbers.append(item.num)
+            continue
+        if len(numbers) >= _MIN_GUTTER_RUN:
+            code = lines[at : at + len(numbers)]
+            columns.append([f"{number} {body}" for number, body in zip(numbers, code)])
+        numbers = [item.num] if bare else []
+    return columns
+
+
+def _marker(number: int, head: str) -> re.Pattern[str]:
+    # A blank line of code has no word, so the next number must follow its own.
+    after = f"(?={re.escape(head)})" if head else rf"(?={number + 1}(?!\S)|$)"
+    return re.compile(rf"(?<!\S){number}(?:[ \t]+|$){after}")
+
+
+class PdfGutter:
+    """The code-block gutter numbers of one PDF, found in the lines of its text layer."""
+
+    def __init__(self, lines: Sequence[str]) -> None:
+        lines = [unicodedata.normalize("NFKC", line) for line in lines]
+        self._lines = {code: _gutter_lines(lines, is_code_block=code) for code in (False, True)}
+        self._columns = _gutter_columns(lines)
+
+    def strip(self, text: str, *, is_code_block: bool = False) -> str:
+        """`text`, one block as Docling returned it, without its gutter numbers. A line starts
+        where a number was. A text that does not start with a gutter number stays as it is."""
+        leading = re.match(r"\s*([1-9]\d{0,4})(?!\S)", text)
+        if leading is None:
+            return text
+        for column in self._columns:
+            if strip_code_gutter_lines(column, is_code_block=is_code_block) == column:
+                continue
+            items = [item for line in column if (item := _parse_gutter_line(line)) is not None]
+            numbers = r"[ \t]+".join(item.num_str for item in items)
+            head = re.escape(_head(items[0].body))
+            match = re.match(rf"\s*{numbers}[ \t]+(?={head})", text)
+            if match:
+                return text[match.end() :]
+
+        lines = self._lines[is_code_block]
+        best: list[re.Match[str]] = []
+        for at, (number, head) in enumerate(lines):
+            if number != int(leading[1]) or not head:
+                continue
+            first = _marker(number, head).match(text, leading.start(1))
+            if first is None:
+                continue
+            found = [first]
+            for later, later_head in lines[at + 1 :]:
+                if later != number + len(found):
+                    break
+                match = _marker(later, later_head).search(text, found[-1].end())
+                if match is None:
+                    break
+                found.append(match)
+            if len(found) > len(best):
+                best = found
+        if not best:
+            return text
+        ends = [match.start() for match in best[1:]] + [len(text)]
+        return "\n".join(
+            text[match.end() : end].rstrip() for match, end in zip(best, ends, strict=True)
+        )
 
 
 def _clean_glyph_line(line: str) -> str:

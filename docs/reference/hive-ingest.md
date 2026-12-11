@@ -679,12 +679,16 @@ Browser-printed PDFs often merge line numbers into syntax-highlighted code block
 glyph tokens between tag pills. When building a PDF document record, code runs two deterministic
 cleaners before masking:
 
-- **Code-block gutter numbers:** Code detects three or more consecutive incrementing integers (`k`, `k+1`, `k+2`, ...) before code, SQL, JSON or brace-delimited lines.
+- **Code-block gutter numbers:** Docling joins the lines of a PDF block with a space, so code reads the lines of the PDF text layer.
+  It removes the numbers from the Docling text, and starts a new line where each number was.
+  If the text layer holds the numbers as a column of their own, code removes them from the front of the block and adds no line breaks.
+  Docling does not keep the indentation of the code.
+  Code detects three or more consecutive incrementing integers (`k`, `k+1`, `k+2`, ...) before code, SQL, JSON or brace-delimited lines.
   At least two lines of the run must read as code, also inside a code block.
   A line that starts like an English sentence, such as `Open Settings -> Users`, does not read as code.
   A typed declaration such as `String sql = "x";` does.
   It strips only the gutter number and separator space.
-  It keeps indentation, numbered prose lists (`1. Step one`), dates, quantities and Markdown tables unchanged.
+  It keeps numbered prose lists (`1. Step one`), dates, quantities and Markdown tables unchanged.
 - **Tag pill `/g0` separators:** Code replaces standalone `/g0` tokens between labels with `, ` and removes leading or trailing `/g0` tokens.
   URLs and file paths stay unchanged.
   The bloat pass removes standalone `/g0` lines and records them under `glyph-artifact`.

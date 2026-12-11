@@ -3,7 +3,8 @@
 The record is checked against this. For Word and PowerPoint it is the package XML, read as
 the document looks with every tracked change accepted. For HTML it is the visible text, for
 Markdown what a CommonMark parser shows, and for plain text every line. For PDF it is the number
-of pages. No model is involved and nothing leaves the machine.
+of pages, and the lines of the text layer for the cleanup of gutter numbers. No model is involved
+and nothing leaves the machine.
 """
 from __future__ import annotations
 
@@ -98,6 +99,8 @@ class Probe:
     # HTML pictures in navigation or a footer come back on the furniture layer.
     figures_include_furniture: bool = False
     pages: int | None = None
+    # The lines of the text layer of a PDF, in page order.
+    lines: tuple[str, ...] = ()
 
 
 def _figure(package: Package, target: str, **marks) -> SourceFigure:
@@ -541,7 +544,7 @@ def _plain_text(data: bytes) -> Probe:
 
 
 def _pdf(data: bytes) -> Probe:
-    # Only the page count is wanted, and pypdf logs a line for each small fault it reads past.
+    # pypdf logs a line for each small fault it reads past.
     log = logging.getLogger("pypdf")
     level = log.level
     log.setLevel(logging.ERROR)
@@ -549,7 +552,13 @@ def _pdf(data: bytes) -> Probe:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             reader.decrypt("")
-        return Probe(pages=len(reader.pages))
+        pages = len(reader.pages)
+        try:
+            lines = tuple(
+                line for page in reader.pages for line in page.extract_text().split("\n"))
+        except Exception:  # noqa: BLE001 - only the gutter cleanup needs the text layer
+            lines = ()
+        return Probe(pages=pages, lines=lines)
     finally:
         log.setLevel(level)
 

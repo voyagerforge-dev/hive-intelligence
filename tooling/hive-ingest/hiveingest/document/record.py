@@ -34,11 +34,7 @@ from hiveapispec import mask
 
 from hiveingest.document import render
 from hiveingest.document.check import check
-from hiveingest.document.pdf_clean import (
-    clean_glyph_artifacts,
-    strip_code_gutter,
-    strip_code_gutter_lines,
-)
+from hiveingest.document.pdf_clean import PdfGutter, clean_glyph_artifacts
 from hiveingest.document.probe import Probe
 from hiveingest.document.text import SYMBOL, collapse, found, slug, squash
 from hiveingest.document.tracked import KIND, Change, Tracked, written
@@ -140,6 +136,7 @@ class Builder:
     def __init__(self, document: dict, base: str, fmt: str, probe: Probe | None,
                  tracked: Tracked):
         self.document, self.fmt, self.probe = document, fmt, probe
+        self._gutter = PdfGutter(probe.lines if probe else ())
         # The marks that the texts of the reader carry. `read`, `grids` and `blocks` keep them.
         self.tracked = tracked
         self.record = Record(base)
@@ -366,8 +363,10 @@ class Builder:
         entry = self.element(self._anchor("p"), kind, RECORDED)
         if not text.strip():
             return
+        if self.fmt == "pdf" and layer == "body" and label == "list_item":
+            text = self._gutter.strip(text)
         if self.fmt == "pdf" and layer == "body" and label in ("code", "text"):
-            cleaned = strip_code_gutter(text, is_code_block=(label == "code"))
+            cleaned = self._gutter.strip(text, is_code_block=(label == "code"))
             glyph_cleaned = clean_glyph_artifacts(cleaned)
             # Keep standalone `/g0` paragraphs for the bloat pass so the ledger audits their removal.
             text = glyph_cleaned if glyph_cleaned.strip() else cleaned
@@ -773,8 +772,6 @@ class Builder:
             self.place_note("footnote", text, None)
         if self.tracked.changes:
             self._changes(end)
-        if self.fmt == "pdf":
-            self._clean_pdf_consecutive_gutter_blocks()
         self.record.document, found = self.masking.document(self.document)
         for pointer, value, span in found:
             # A value that the record does not show, such as the original form of a text.
@@ -791,56 +788,6 @@ class Builder:
         record.rows, record.figures = shown(record.rows), shown(record.figures)
         record.elements, record.document = shown(record.elements), shown(record.document)
         return record
-
-
-    def _clean_pdf_consecutive_gutter_blocks(self) -> None:
-        """Strip gutter line numbers when Docling splits a PDF code block into one-line blocks."""
-        by_id = {str(entry["id"]): entry for entry in self.record.elements}
-
-        def _eligible(block: Block) -> tuple[str, str] | None:
-            if block.listed or block.role is not None or "\n" in block.plain:
-                return None
-            entry = by_id.get(block.element)
-            if entry is None or entry.get("state") != RECORDED:
-                return None
-            kind = str(entry.get("kind", ""))
-            if kind not in ("text", "code"):
-                return None
-            return kind, str(entry.get("section", ""))
-
-        idx = 0
-        total = len(self.blocks)
-        while idx < total:
-            meta = _eligible(self.blocks[idx])
-            if meta is None:
-                idx += 1
-                continue
-            section = meta[1]
-            end = idx + 1
-            while end < total:
-                nxt = _eligible(self.blocks[end])
-                if nxt is None or nxt[1] != section:
-                    break
-                end += 1
-            if end - idx >= 3:
-                run = self.blocks[idx:end]
-                kinds = [str(by_id[b.element]["kind"]) for b in run]
-                plains = [b.plain for b in run]
-                is_code = all(k == "code" for k in kinds)
-                cleaned = strip_code_gutter_lines(plains, is_code_block=is_code)
-                if cleaned != plains:
-                    for offset, (block, kind, new_plain) in enumerate(
-                        zip(run, kinds, cleaned, strict=True)
-                    ):
-                        if new_plain == block.plain:
-                            continue
-                        new_rendered = render.paragraph(kind, new_plain)
-                        self.blocks[idx + offset] = block._replace(
-                            text=new_rendered,
-                            source=new_rendered if block.source == block.text else block.source,
-                            plain=new_plain,
-                        )
-            idx = end
 
 
 def _holds(parts: Sequence[str], change: Change) -> bool:

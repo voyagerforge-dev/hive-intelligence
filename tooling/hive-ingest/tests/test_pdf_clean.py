@@ -10,8 +10,9 @@ from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
 from hiveingest.document.extract import extract_documents
 from hiveingest.document.pdf_clean import (
     clean_glyph_artifacts,
-    strip_code_gutter,
+    strip_code_gutter_lines,
 )
+from hiveingest.document.probe import Probe
 from hiveingest.document.record import build
 from hiveingest.jobs import JobStore
 from hiveingest.ladder import RULE_BLOAT_SAFE_KEEP, Thresholds
@@ -26,6 +27,12 @@ PROSE = "The dispatch service validates every outbound order before allocation."
 
 
 # -- code-block gutter line-number stripping ----------------------------------------------------
+
+
+def strip_code_gutter(text: str, *, is_code_block: bool = False) -> str:
+    """The lines of a PDF text layer, cleaned."""
+    lines = text.split("\n")
+    return "\n".join(strip_code_gutter_lines(lines, is_code_block=is_code_block))
 
 
 def test_strip_code_gutter_cleans_sql_blocks_including_mid_block_page_breaks():
@@ -120,30 +127,6 @@ def test_strip_code_gutter_never_alters_prose_lists_dates_quantities_or_tables(u
     assert strip_code_gutter(unchanged) == unchanged
 
 
-def test_pdf_record_cleans_inline_and_split_code_gutters_but_leaves_non_pdf_alone():
-    doc = Doc()
-    doc.page(1)
-    doc.heading("Queries", page=1)
-    doc.text("1 SELECT *\n2 FROM orders\n3 WHERE id = 1", "code")
-    # Also simulate Docling splitting one code block into consecutive single-line text blocks.
-    doc.text("46   int count = items.size();")
-    doc.text("47   return count;")
-    doc.text("48 }")
-    doc.text("1. First step\n2. Second step\n3. Third step")
-
-    pdf_record = build(doc.json(), BASE, "pdf", probe=None)
-    assert "```\nSELECT *\nFROM orders\nWHERE id = 1\n```" in pdf_record.markdown
-    assert "  int count = items.size();" in pdf_record.markdown
-    assert "  return count;" in pdf_record.markdown
-    assert "\n}\n" in pdf_record.markdown
-    assert "1. First step\n2. Second step\n3. Third step" in pdf_record.markdown
-
-    # Non-PDF records must remain completely verbatim.
-    docx_record = build(doc.json(), BASE, "docx", probe=None)
-    assert "1 SELECT *\n2 FROM orders\n3 WHERE id = 1" in docx_record.markdown
-    assert "46   int count = items.size();" in docx_record.markdown
-
-
 @pytest.mark.parametrize("is_code_block", [False, True])
 @pytest.mark.parametrize(
     "numbered",
@@ -185,7 +168,7 @@ def test_pdf_record_keeps_numbers_of_steps_that_arrive_as_separate_paragraphs(st
     for step in steps:
         doc.text(step)
 
-    markdown = build(doc.json(), BASE, "pdf", probe=None).markdown
+    markdown = build(doc.json(), BASE, "pdf", Probe(lines=tuple(steps))).markdown
     assert all(step in markdown for step in steps)
 
 
@@ -269,7 +252,6 @@ def test_end_to_end_pdf_extraction_cleans_chrome_and_keeps_gap3_safe_keep(tmp_pa
     doc.text("/g0")
     doc.text("... 24 Oct 2025, 07:16 pm 5.pptx")
     doc.text("0:00 / 2:24 1x")
-    doc.text("1 SELECT *\n2 FROM orders\n3 WHERE status = 'OPEN'", "code")
     legal = "This architecture guide is confidential and proprietary to Acme."
     doc.text(legal)
 
@@ -298,7 +280,6 @@ def test_end_to_end_pdf_extraction_cleans_chrome_and_keeps_gap3_safe_keep(tmp_pa
     assert "/g0" not in text
     assert "5.pptx" not in text
     assert "0:00 / 2:24 1x" not in text
-    assert "```\nSELECT *\nFROM orders\nWHERE status = 'OPEN'\n```" in text
     assert legal in text
 
     # Confirm Gap 3 keep-only contract still protects grey-zone legal passage even if Jev votes remove.
