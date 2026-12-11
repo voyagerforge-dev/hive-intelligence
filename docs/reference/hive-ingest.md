@@ -1152,7 +1152,7 @@ It also records exact `converter` metadata and pinned model versions.
 The picture becomes a record of kind `table` with derivation `ocr`, and no edge or text of it is reviewed.
 
 Code can save flat raster diagrams locally as `labels-only` records without any external image API.
-By default a unified reader reads only pictures that are identified as diagrams.
+By default a unified reader saves a flat diagram only for a picture that is identified as a diagram.
 A picture is identified by a Docling chart or diagram class, or by the CLIP hint `diagram`.
 The CLIP hint does not count for a picture that Docling classes as a screenshot or a photograph.
 A Docling class counts only with a confidence of 0.9 or more, also the class `table`.
@@ -1168,14 +1168,16 @@ If no text can be read, code saves no reading and the picture waits for transcri
 Pass `--no-flat-diagrams` to keep non-table raster pictures waiting for manual transcription.
 
 When the reader advertises `features.paddleocr_vl`, code also reads content screenshots locally via `POST /v1/picture/positions`.
-This path covers CLIP `screenshot` and `form` hints, Docling screenshot classes, and remaining non-table, non-diagram pictures.
+This path covers CLIP `screenshot` and `form` hints and Docling screenshot classes.
+Without `--flat-diagrams`, it also covers the remaining non-table, non-diagram pictures.
 Table pictures and positively identified diagrams keep their own readers.
 Code accepts only `finish_reason == "stop"` from `POST /v1/picture/positions`.
 On `"length"`, `"repetition"`, or an error, code discards the output and falls back to Docling OCR.
 Deterministic post-processing unescapes HTML entities and removes single-glyph icon noise.
 It joins two lines in one case only: an identifier with `__` whose digits continue on the next line.
 The next line holds six digits or more, and both lines lie in the same layout region.
-The first line and at least two lines above it must all reach the right edge of that region.
+That region must hold at least two lines above the first line.
+The first line and every line above it in the region must reach the right edge of the region.
 It strips toolbar words only when enough of them share one horizontal row near the top of the picture.
 It also strips right-margin formatting balloons, column-letter bars, `number` regions, and pagination.
 It strips a bare date or time only in the top or bottom 8% of the picture.
