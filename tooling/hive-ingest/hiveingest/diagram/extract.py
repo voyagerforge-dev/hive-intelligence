@@ -27,8 +27,19 @@ from hiveingest.diagram.resolve import (
     edge_counts,
     picture_counts,
 )
+from hiveingest.diagram.screenshot import (
+    ScreenshotLabel,
+    has_table_region,
+    process_fallback_lines,
+    process_positioned_spans,
+)
 from hiveingest.diagram.state import LEDGER, RECORDS, DiagramState, Register
-from hiveingest.diagram.transcribe import _read_ocr, _region_texts, read_table_ocr
+from hiveingest.diagram.transcribe import (
+    _read_ocr,
+    _region_texts,
+    normalize_reader_tables,
+    read_table_ocr,
+)
 from hiveingest.docling import ConversionError, ConverterUnavailable, DoclingReader
 from hiveingest.extraction import Credential, Failed, Identity
 from hiveingest.handlers.diagram import DiagramHandler
@@ -44,6 +55,7 @@ _DIAGRAM_CLASSES = frozenset({
     "flow_chart", "engineering_drawing", "bar_chart", "line_chart",
     "pie_chart", "scatter_plot", "box_plot",
 })
+_SCREENSHOT_CLASSES = frozenset({"screenshot_from_computer", "screenshot_from_manual"})
 _PHOTOGRAPHS = frozenset({"photograph"})
 _PAGE_LIMIT = 100
 _FAILURES: tuple[type[Exception], ...] = (Failed, *UNREADABLE)
@@ -197,13 +209,15 @@ class _Run:
                 self.store, self.job_id, _gathered(self.state.sources()).values(), self.reference)
 
 
-def _span_center(polygon: Sequence[Sequence[float]], width: int,
-                 height: int) -> tuple[float | None, float | None]:
-    if not polygon or width <= 0 or height <= 0:
+def _span_center(polygon: Sequence[Sequence[float]]) -> tuple[float | None, float | None]:
+    """Center of a `[0..1000]` span polygon, normalized and clamped to `[0.0, 1.0]`."""
+    if not polygon or any(len(pt) < 2 for pt in polygon):
         return None, None
     xs = [float(pt[0]) for pt in polygon]
     ys = [float(pt[1]) for pt in polygon]
-    return round(sum(xs) / len(xs) / width, 4), round(sum(ys) / len(ys) / height, 4)
+    x = min(1.0, max(0.0, sum(xs) / len(xs) / 1000.0))
+    y = min(1.0, max(0.0, sum(ys) / len(ys) / 1000.0))
+    return round(x, 4), round(y, 4)
 
 
 def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
@@ -228,7 +242,7 @@ def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
                     text = " ".join(str(span.get("text") or "").split())
                     if not text:
                         continue
-                    x, y = _span_center(span.get("polygon") or [], picture.width, picture.height)
+                    x, y = _span_center(span.get("polygon") or [])
                     entry: dict[str, Any] = {"text": text, "role": "text"}
                     if x is not None and y is not None:
                         entry["x"], entry["y"] = x, y
@@ -298,11 +312,143 @@ def _read_table_picture(picture: Picture, raw_bytes: bytes,
     }
 
 
+def _mask_screenshot_outputs(
+    labels: Sequence[ScreenshotLabel],
+    tables: list[dict[str, Any]],
+) -> tuple[list[str], list[dict[str, Any]], list[str], list[dict[str, str]]]:
+    """Mask every screenshot label and embedded table cell via `masking.reading`."""
+    label_texts = [lbl.text for lbl in labels]
+    table_grids: list[dict[str, list[list[str]]]] = []
+    placed_cells: list[tuple[int, int, int, dict[str, Any]]] = []
+    overflow_cells: list[dict[str, Any]] = []
+    for table_idx, table in enumerate(tables):
+        raw_cells = [c for c in table.get("cells") or [] if c.get("text")]
+        coords = [
+            (c["row"], c["col"])
+            for c in raw_cells
+            if isinstance(c.get("row"), int) and not isinstance(c.get("row"), bool)
+            and isinstance(c.get("col"), int) and not isinstance(c.get("col"), bool)
+        ]
+        row_map = {r: i for i, r in enumerate(sorted({r for r, _ in coords}))}
+        col_map = {c: j for j, c in enumerate(sorted({c for _, c in coords}))}
+        grid = [["" for _ in range(len(col_map))] for _ in range(len(row_map))]
+        occupied: set[tuple[int, int]] = set()
+        for cell in raw_cells:
+            r, c = cell.get("row"), cell.get("col")
+            if (isinstance(r, int) and not isinstance(r, bool)
+                    and isinstance(c, int) and not isinstance(c, bool)):
+                ri, ci = row_map[r], col_map[c]
+                if (ri, ci) not in occupied:
+                    grid[ri][ci] = str(cell["text"])
+                    occupied.add((ri, ci))
+                    placed_cells.append((table_idx, ri, ci, cell))
+                    continue
+            overflow_cells.append(cell)
+        table_grids.append({"rows": grid})
+
+    payload: dict[str, Any] = {
+        "ocr": [*label_texts, *(str(c["text"]) for c in overflow_cells)],
+    }
+    if table_grids:
+        payload["tables"] = table_grids
+    masked_payload, masked_spans = masking.reading(payload)
+
+    masked_ocr: list[str] = masked_payload["ocr"]
+    masked_labels = masked_ocr[:len(label_texts)]
+    for cell, text in zip(overflow_cells, masked_ocr[len(label_texts):], strict=True):
+        cell["text"] = text
+    masked_tables = masked_payload.get("tables") or []
+    for table_idx, ri, ci, cell in placed_cells:
+        cell["text"] = masked_tables[table_idx]["rows"][ri][ci]
+
+    all_texts = [
+        *masked_labels,
+        *(str(c["text"]) for table in tables for c in table.get("cells") or [] if c.get("text")),
+    ]
+    masked_meta = [
+        {"location": location, "label": span.label, "detector": span.detector}
+        for location, span in masked_spans
+    ]
+    return masked_labels, tables, all_texts, masked_meta
+
+
+def _read_screenshot_picture(picture: Picture, raw_bytes: bytes,
+                             reader: DoclingReader) -> dict[str, Any] | None:
+    """Read a content screenshot locally via `POST /v1/picture/positions` with deterministic
+    post-processing, falling back to Docling OCR when `finish_reason != 'stop'` or on errors.
+    Also attaches normalized table grids via `POST /v1/picture/table` when `layout_regions`
+    includes a `table` box. Masks all secrets before returning. None when no text could be read."""
+    fallback_reason = ""
+    labels: list[ScreenshotLabel] = []
+    tables: list[dict[str, Any]] = []
+    converter: dict[str, str] | None = None
+    if reader.has_feature("paddleocr_vl"):
+        try:
+            pos = reader.read_picture_positions(raw_bytes)
+        except ConversionError as error:
+            fallback_reason = str(error)
+        else:
+            if pos.finish_reason != "stop":
+                fallback_reason = f"paddleocr_vl returned finish_reason={pos.finish_reason!r}"
+            else:
+                converter = dict(pos.converter)
+                labels = process_positioned_spans(
+                    pos.spans, pos.layout_regions, picture.width, picture.height,
+                )
+                if has_table_region(pos.layout_regions):
+                    try:
+                        tbl = reader.read_picture_table(raw_bytes)
+                    except ConversionError as error:
+                        converter["table_fallback_reason"] = str(error)
+                    else:
+                        if tbl.finish_reason == "stop":
+                            tables = normalize_reader_tables(tbl.tables)
+                            if tables:
+                                converter["table_endpoint"] = "/v1/picture/table"
+                                if tbl.model:
+                                    converter["table_model"] = tbl.model
+                        else:
+                            converter["table_fallback_reason"] = (
+                                f"paddleocr_vl returned finish_reason={tbl.finish_reason!r}"
+                            )
+                if not labels and not tables:
+                    fallback_reason = "paddleocr_vl returned no screenshot text"
+    if not labels and not tables:
+        try:
+            data, extension = images.for_reader(raw_bytes)
+            conversion = reader.convert(data, extension)
+        except (ConversionError, ConverterUnavailable, OSError, ValueError):
+            return None
+        parts = _read_ocr(conversion.document)
+        converter = dict(conversion.converter)
+        if fallback_reason:
+            converter["fallback_reason"] = fallback_reason
+        cell_texts = [c["text"] for t in parts.tables for c in t["cells"] if c["text"]]
+        labels = process_fallback_lines([*parts.lines, *cell_texts, *parts.forms])
+        tables = parts.tables
+    if not labels and not tables:
+        return None
+    masked_labels, tables, all_texts, masked_meta = _mask_screenshot_outputs(labels, tables)
+    label_entries: list[dict[str, Any]] = []
+    for number, (lbl, text) in enumerate(zip(labels, masked_labels, strict=True), 1):
+        entry: dict[str, Any] = {"id": f"l{number}", "text": text, "role": "text"}
+        if lbl.x is not None and lbl.y is not None:
+            entry["x"], entry["y"] = lbl.x, lbl.y
+        label_entries.append(entry)
+    return {
+        "sha256": picture.sha256, "kind": "screenshot", "derivation": "ocr",
+        "labels": label_entries, "texts": all_texts, "tables": tables,
+        "converter": converter or {},
+        "masked": masked_meta,
+    }
+
+
 def _machine_read_pictures(store: JobStore, job_id: str, pictures: Sequence[Picture],
                            reader: DoclingReader | None, *,
                            flat_diagrams: bool | None) -> int:
-    """Machine-read table pictures (via PaddleOCR-VL) and flat raster diagrams (as labels-only)
-    locally without sending pixels to any external image API. The caller holds the job lock."""
+    """Machine-read table pictures, content screenshots (via PaddleOCR-VL), and flat raster
+    diagrams (as labels-only) locally without sending pixels to any external image API. The
+    caller holds the job lock."""
     if reader is None:
         return 0
     has_paddle = reader.has_feature("paddleocr_vl")
@@ -318,12 +464,16 @@ def _machine_read_pictures(store: JobStore, job_id: str, pictures: Sequence[Pict
                 or picture.transcription is not None or picture.sha256 in existing):
             continue
         is_diagram = _classed(picture, _DIAGRAM_CLASSES) or (
-            picture.kind_hint == "diagram" and not _classed(picture, _PHOTOGRAPHS))
+            picture.kind_hint == "diagram"
+            and not _classed(picture, _PHOTOGRAPHS | _SCREENSHOT_CLASSES))
         if _is_table(picture):
             read = _read_table_picture if has_paddle else None
+        elif flat_diagrams is True or (flat_mode and is_diagram):
+            read = _read_flat_diagram
+        elif has_paddle and flat_mode:
+            read = _read_screenshot_picture
         else:
-            wanted = flat_diagrams is True or (flat_mode and is_diagram)
-            read = _read_flat_diagram if wanted else None
+            read = None
         if read is None:
             continue
         raw_bytes = (store.directory / job_id / picture.view).read_bytes()

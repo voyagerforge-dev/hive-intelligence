@@ -94,7 +94,8 @@ class DiagramState:
         self._add(_REUSED, entry)
 
     def readings(self) -> dict[str, dict[str, Any]]:
-        """Machine-read picture records (flat raster diagrams and table reads), keyed by sha256."""
+        """Machine-read picture records (flat diagrams, screenshots, and table reads), keyed by
+        sha256."""
         return {str(r["sha256"]): r for r in _lines(self.directory / _READINGS) if "masked" in r}
 
     def add_reading(self, reading: Mapping[str, Any]) -> None:

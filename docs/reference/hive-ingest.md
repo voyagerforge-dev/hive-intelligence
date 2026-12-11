@@ -1114,7 +1114,7 @@ that writes the diagram records closes it.
    QR code with a confidence of 0.9 or more. A metafile with text becomes a labels-only record. A
    picture that Docling classes as a chart, diagram, table or screenshot with that confidence goes
    to transcription, unless the reader
-   [reads it as a table or flat diagram](#local-table-grids-and-flat-raster-diagrams).
+   [reads it as a table, screenshot or flat diagram](#local-table-grids-and-flat-raster-diagrams).
 2. **Local CLIP** runs in `diagrams` and `decide` when the command has a reader that advertises
    `features.clip`.
    It classifies each non-code-settled, non-reference-settled, non-credential picture via `POST /v1/picture/classify`.
@@ -1163,7 +1163,26 @@ When `paddleocr_vl` is off or fails, code falls back to Docling OCR.
 Code masks secrets, writes a `labels-only` record, and marks `<cite>#edges` as a `gap`.
 Its OCR file keeps table cell texts in `texts` only, so `tables` is empty.
 If no text can be read, code saves no reading and the picture waits for transcription.
-Pass `--no-flat-diagrams` to keep raster pictures waiting for manual transcription.
+Pass `--no-flat-diagrams` to keep non-table raster pictures waiting for manual transcription.
+
+When the reader advertises `features.paddleocr_vl`, code also reads content screenshots locally via `POST /v1/picture/positions`.
+This path covers CLIP `screenshot` and `form` hints, Docling screenshot classes, and remaining non-table, non-diagram pictures.
+Table pictures and positively identified diagrams keep their own readers.
+Code accepts only `finish_reason == "stop"` from `POST /v1/picture/positions`.
+On `"length"`, `"repetition"`, or an error, code discards the output and falls back to Docling OCR.
+Deterministic post-processing unescapes HTML entities, removes single-glyph icon noise, and joins vertically wrapped identifiers.
+It strips cluster-gated toolbars, right-margin formatting balloons, column-letter bars, `number` regions, timestamps, pagination, and integer gutters.
+It preserves `header` and `footer` regions because screen titles and buttons hold UI content.
+It removes duplicate labels in reading order.
+Span polygons use normalized `[0..1000]` coordinates, so code divides them by `1000.0` and clamps to `[0.0, 1.0]`.
+Layout region boxes use pixel coordinates, so code divides them by image width and height.
+When `layout_regions` includes a `table` box and `finish_reason == "stop"`, code also calls `POST /v1/picture/table`.
+It attaches the normalized table grids alongside the screenshot labels.
+Code masks secrets in every label and table cell before saving.
+Code never sends credential-flagged pictures to the reader.
+The picture settles as a record of kind `screenshot` with derivation `ocr` and `converter` metadata.
+It triggers no transcription self-check.
+If no text or table can be read, code saves no reading so a later run retries.
 
 ### Transcription
 
@@ -1253,7 +1272,7 @@ no edge of it goes to Jev, and the tools return none of its texts.
     sources.jsonl         what code read in each file and record
     transcriptions.jsonl  what Claude read
     reused.jsonl          decisions that an earlier job made
-    readings.jsonl        machine-read flat diagrams and table grids
+    readings.jsonl        machine-read flat diagrams, screenshots and table grids
     ocr/                  what OCR read in a picture (texts, compact table grids, and converter metadata)
 <jobs>/pictures/<namespace>/<sha256>.json
                           the settled decision about one picture, for later jobs
@@ -1272,7 +1291,7 @@ missing span as `1` and a missing header flag as `false`. A cell's text is maske
 saved as a plain JSON list of texts still load.
 
 A record holds its `nodes`, `edges`, `labels`, for a table its `rows`, and a Mermaid rendering.
-A machine-read table record also holds its `tables`, and each of its rows has one entry for each
+A machine-read table or screenshot record also holds its `tables`, and each of its rows has one entry for each
 column. A position that a span covers, or that the reader left out, is empty. Each
 edge holds its derivation and its review. In a transcribed record, each node, label and row holds
 its review too. A drawing record is

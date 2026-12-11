@@ -62,15 +62,15 @@ TEXT_OPTIONS = {
 
 # What became of a picture.
 DECORATION, TRANSCRIPT, LABELS = "decoration", "transcribed", "labels only"
-TABLE_READ = "read as table"
+TABLE_READ, SCREENSHOT_READ = "read as table", "read as screenshot"
 PREVIEW, UNREAD = "read from its drawing", "not read"
 NOT_VERIFIED = "not verified"
 WAIT_DECIDE = "waiting for decide"
 WAIT_TRANSCRIPTION = "waiting for transcription"
 WAIT_SECOND_LOOK = "waiting for second look"
 WAIT_PERSON = "waiting for a person"
-PICTURE_STATES = (DECORATION, TRANSCRIPT, LABELS, TABLE_READ, PREVIEW, UNREAD, NOT_VERIFIED,
-                  WAIT_DECIDE, WAIT_TRANSCRIPTION, WAIT_SECOND_LOOK, WAIT_PERSON)
+PICTURE_STATES = (DECORATION, TRANSCRIPT, LABELS, TABLE_READ, SCREENSHOT_READ, PREVIEW, UNREAD,
+                  NOT_VERIFIED, WAIT_DECIDE, WAIT_TRANSCRIPTION, WAIT_SECOND_LOOK, WAIT_PERSON)
 _WAITING = {
     WAIT_DECIDE: "waits for decide: whether it is content is not judged yet",
     WAIT_TRANSCRIPTION: "waits for transcription",
@@ -323,6 +323,9 @@ def _verdict(picture: Picture, decisions: Mapping[str, Decision],
         picture.reading, picture.actor = reading, CODE
         if reading["kind"] == "table":
             picture.state, picture.reason = TABLE_READ, "table grid read locally by reader"
+        elif reading["kind"] == "screenshot":
+            picture.state = SCREENSHOT_READ
+            picture.reason = "screenshot read locally by reader"
         else:
             picture.state = LABELS
             picture.reason = "labels only: machine-read flat raster diagram; edges are not read"
@@ -697,6 +700,54 @@ def _table_read_record(picture: Picture, reading: Mapping[str, Any], namespace: 
     return record
 
 
+def _screenshot_read_record(picture: Picture, reading: Mapping[str, Any], namespace: str,
+                            ledger: list[dict[str, Any]]) -> dict[str, Any]:
+    """A machine-read screenshot picture: cleaned labels, optional embedded table grids, and
+    converter metadata, settled locally without transcription self-checks."""
+    identity, version = _identity(picture, namespace)
+    cite = f"{identity}@{version}"
+    elements: list[dict[str, Any]] = []
+    labels: list[dict[str, Any]] = []
+    for number, item in enumerate(reading.get("labels") or [], 1):
+        key = str(item.get("id") or f"l{number}")
+        text = str(item.get("text") or "")
+        if not text:
+            continue
+        label_entry: dict[str, Any] = {
+            "id": key, "text": text, "role": str(item.get("role", "text")),
+        }
+        if item.get("x") is not None and item.get("y") is not None:
+            label_entry["x"] = item["x"]
+            label_entry["y"] = item["y"]
+        labels.append(label_entry)
+        _unique(elements, {
+            "id": f"{cite}#{key}", "kind": "text", "role": "label", "state": RECORDED,
+            "reason": None, "actor": None, "text": text, "path": picture.paths[0],
+            "record": cite})
+    tables = list(reading.get("tables") or [])
+    for number, _table in enumerate(tables, 1):
+        _unique(elements, {
+            "id": f"{cite}#t{number}", "kind": "table", "role": "table", "state": RECORDED,
+            "reason": None, "actor": None, "text": None, "path": picture.paths[0],
+            "record": cite})
+    for number, masked in enumerate(reading.get("masked") or [], 1):
+        _unique(elements, {
+            "id": f"{picture.id}#mask-{number}", "kind": MASKED, "state": LEFT_OUT,
+            "reason": f"a secret value is masked: {masked['detector']}", "actor": CODE,
+            **masked, "path": picture.paths[0], "record": cite})
+    ledger.extend(elements)
+    record: dict[str, Any] = {
+        "type": "diagram-record", "id": identity, "version": version, "cite": cite,
+        "kind": "screenshot", "derivation": "ocr", "source": _source(picture),
+        "nodes": [], "edges": [], "labels": labels,
+        "tables": tables, "rows": _table_rows_from_grids(tables),
+        "mermaid": "",
+    }
+    if reading.get("converter"):
+        record["converter"] = dict(reading["converter"])
+    return record
+
+
 def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
     sources = state.sources()
     decisions = {d.ref: d for d in job.decisions if d.ref}
@@ -733,6 +784,10 @@ def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
             assert picture.reading is not None
             records.append(_table_read_record(picture, picture.reading, namespace, ledger))
             picture.record = records[-1]["cite"]
+        elif picture.state == SCREENSHOT_READ:
+            assert picture.reading is not None
+            records.append(_screenshot_read_record(picture, picture.reading, namespace, ledger))
+            picture.record = records[-1]["cite"]
         elif picture.transcription is not None:
             record = _transcribed_record(picture, namespace, decisions, questions,
                                          state.ocr(picture.sha256) or [])
@@ -745,7 +800,8 @@ def resolve(job: Job, state: DiagramState, namespace: str) -> Resolved:
                     "reason": f"a secret value is masked: {masked['detector']}", "actor": CODE,
                     **masked, "path": picture.paths[0], "record": picture.record})
         state_of = {DECORATION: LEFT_OUT, TRANSCRIPT: RECORDED, LABELS: RECORDED,
-                    TABLE_READ: RECORDED, PREVIEW: RECORDED}.get(picture.state, GAP)
+                    TABLE_READ: RECORDED, SCREENSHOT_READ: RECORDED, PREVIEW: RECORDED}.get(
+                        picture.state, GAP)
         reason = {LEFT_OUT: f"decoration: {picture.reason}", GAP: picture.reason}.get(state_of)
         rule = ((picture.check.rule if picture.check and picture.check.rule else None)
                 or (picture.decision.rule if picture.decision and picture.decision.rule else None))

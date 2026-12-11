@@ -521,7 +521,7 @@ def test_flat_raster_diagram_saves_as_labels_only_with_edges_gap(tmp_path):
     assert [lbl["text"] for lbl in rec["labels"]] == [
         "Order Planner", "Warehouse Broker", "API token: [masked]",
     ]
-    assert rec["labels"][0]["x"] == 0.2 and rec["labels"][0]["y"] == 0.2
+    assert rec["labels"][0]["x"] == 0.12 and rec["labels"][0]["y"] == 0.06
 
     # #edges is recorded honestly as a gap in the diagram ledger.
     gaps = list_diagram_elements(store, job, state="gap")["elements"]
@@ -771,7 +771,7 @@ def test_clip_never_drops_a_picture_that_docling_surely_classes_as_informative(t
     assert pending_pictures(store, job)["count"] == 1
 
 
-def _classed_job(tmp_path, docling_class, hint):
+def _classed_job(tmp_path, docling_class, hint, *, paddleocr_vl: bool = True):
     store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
     docs = {}
     if docling_class:
@@ -784,6 +784,7 @@ def _classed_job(tmp_path, docling_class, hint):
     reader = _mock_reader(
         docs=docs,
         clip=hint is not None,
+        paddleocr_vl=paddleocr_vl,
         classify={"label": "content", "probabilities": {"content": 0.97, "decoration": 0.03},
                   "kind_hint": hint, "model": "openclip-vit-b-32-v1"},
         table=_table_reply(),
@@ -806,7 +807,7 @@ def _classed_job(tmp_path, docling_class, hint):
 def test_default_machine_read_leaves_pictures_not_positively_identified(
     tmp_path, docling_class, hint,
 ):
-    store, job, reader, _ = _classed_job(tmp_path, docling_class, hint)
+    store, job, reader, _ = _classed_job(tmp_path, docling_class, hint, paddleocr_vl=False)
     summary = extract_diagrams(store, job, namespace="acme", reader=reader)
     assert "machine_read" not in summary
     assert pending_pictures(store, job)["count"] == 1
@@ -829,7 +830,7 @@ def test_default_machine_read_takes_pictures_positively_identified(
 
 def test_transcribe_does_not_treat_an_unsure_docling_table_class_as_a_table(tmp_path):
     store, job, reader, calls = _classed_job(tmp_path, ("table", 0.3), "")
-    extract_diagrams(store, job, namespace="acme", reader=reader)
+    extract_diagrams(store, job, namespace="acme", reader=reader, flat_diagrams=False)
     (pic,) = pending_pictures(store, job)["pictures"]
     transcribe_pictures(store, job, reader, [{
         "id": pic["id"], "kind": "diagram", "reason": "one planner box",
