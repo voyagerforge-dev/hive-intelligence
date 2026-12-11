@@ -353,7 +353,6 @@ def _consume_sheet_rows(
     skipped_system_seen: set[str],
     result: InfoSchemaResult,
 ) -> None:
-    row_seq = 0
     for row in rows:
         if not any(cell.strip() for cell in row):
             continue
@@ -368,7 +367,6 @@ def _consume_sheet_rows(
             skipped_system_seen.add(schema)
             continue
 
-        row_seq += 1
         ordinal = _parse_int_like(_get_cell(row, col_map, "ordinal_position"))
         nullable_raw = _get_cell(row, col_map, "is_nullable").strip().upper()
         not_null = {"NO": True, "YES": False}.get(nullable_raw)
@@ -421,7 +419,7 @@ def _consume_sheet_rows(
 
         accum.seen_columns[col_name] = column
         sort_ord = ordinal if ordinal is not None else sys.maxsize
-        accum.rows.append((sort_ord, row_seq, column))
+        accum.rows.append((sort_ord, result.rows_read, column))
 
 
 def parse_info_schema(path: Path, *, snapshot: str = "") -> InfoSchemaResult:

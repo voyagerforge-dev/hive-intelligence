@@ -63,6 +63,31 @@ def test_strip_code_gutter_handles_java_blank_lines_and_digit_width_transition()
     assert strip_code_gutter(raw) == "  int count = items.size();\n\n  return count;\n}"
 
 
+@pytest.mark.parametrize("is_code_block", [False, True])
+@pytest.mark.parametrize(
+    "code",
+    [
+        [
+            'String sql = "SELECT 1";',
+            "Connection conn = ds.getConnection();",
+            "PreparedStatement ps = conn.prepareStatement(sql);",
+            "ResultSet rs = ps.executeQuery();",
+        ],
+        [
+            "List<String> names = new ArrayList<>(); // buffered",
+            "Integer total = 0;",
+            "String getName() {",
+        ],
+        ["Select * from orders;", "Select * from shipments;", "Select * from waves;"],
+    ],
+)
+def test_strip_code_gutter_cleans_code_that_starts_with_a_capital(
+    code: list[str], is_code_block: bool
+):
+    numbered = "\n".join(f"{number} {line}" for number, line in enumerate(code, 1))
+    assert strip_code_gutter(numbered, is_code_block=is_code_block) == "\n".join(code)
+
+
 def test_strip_code_gutter_preserves_surrounding_prose_in_mixed_block():
     raw = "Example query:\n1 SELECT *\n2 FROM orders\n3 WHERE id = 1"
     assert strip_code_gutter(raw) == "Example query:\nSELECT *\nFROM orders\nWHERE id = 1"

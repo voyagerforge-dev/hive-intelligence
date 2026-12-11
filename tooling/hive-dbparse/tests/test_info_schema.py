@@ -283,6 +283,21 @@ def test_ordinal_position_falls_back_to_row_order_when_missing(tmp_path: Path):
     assert "snapshot:" not in card
 
 
+def test_rows_without_ordinal_keep_source_order_across_sheets(tmp_path: Path):
+    header = ["TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE"]
+    xlsx = tmp_path / "rolled_over.xlsx"
+    xlsx.write_bytes(
+        _build_xlsx(
+            {
+                "Part1": [header, ["core", "items", "a", "int"], ["core", "items", "b", "int"]],
+                "Part2": [header, ["core", "items", "c", "int"], ["core", "items", "d", "int"]],
+            }
+        )
+    )
+    columns = parse_info_schema(xlsx).tables[0].columns
+    assert [c.name for c in columns] == ["a", "b", "c", "d"]
+
+
 def test_type_without_column_type_never_invents_a_modifier(tmp_path: Path):
     cases = [
         ("int", "", "10", "0", "int"),

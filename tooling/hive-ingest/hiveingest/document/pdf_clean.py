@@ -40,7 +40,7 @@ _SQL_UPPER_RE = re.compile(
     r"FETCH|EXEC|CALL|GRANT|REVOKE)\b"
 )
 _SQL_CLAUSE_RE = re.compile(
-    r"^\s*(?:select\s+(?:\*|distinct\b|[\w.`\"]+\s*(?:,|from\b))|"
+    r"^\s*(?:(?i:select\s+\*)|select\s+(?:distinct\b|[\w.`\"]+\s*(?:,|from\b))|"
     r"from\s+[a-zA-Z_][\w.`\"]*(?:\s+[a-zA-Z_]\w*)?\s*$|"
     r"where\s+[a-zA-Z_][\w.`\"]*\s*(?:=|!=|<>|<|>|\bin\b|\bis\b|\blike\b)|"
     r"order\s+by\b|group\s+by\b|inner\s+join\b|left\s+join\b|right\s+join\b|"
@@ -53,6 +53,9 @@ _LANG_DECL_RE = re.compile(
     r"def|async\s+def|function|const|let|var|return|throw|try|catch|finally|elif|endif|switch|"
     r"for\s*\(|while\s*\(|if\s*\(|@[A-Za-z_][\w.]*|curl\s+-|#include\b|"
     r"from\s+[\w.]+\s+import\b)"
+)
+_TYPED_DECL_RE = re.compile(
+    r"^[A-Z]\w*(?:<.*>)?(?:\[\])*\s+[a-z_]\w*\s*(?:=.*;(?:\s*//.*)?|\(.*\)\s*\{)$"
 )
 _CODE_OP_RE = re.compile(r"(?:==|!=|<>|<=|>=|:=|->|=>|::|&&|\|\|)")
 _METHOD_CALL_RE = re.compile(r"\b[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\(")
@@ -115,6 +118,7 @@ def _looks_like_code_line(body: str) -> bool:
         or _SQL_UPPER_RE.match(stripped)
         or _SQL_CLAUSE_RE.match(stripped)
         or _LANG_DECL_RE.match(stripped)
+        or _TYPED_DECL_RE.match(stripped)
     ):
         return True
     if _SENTENCE_START_RE.match(stripped):
