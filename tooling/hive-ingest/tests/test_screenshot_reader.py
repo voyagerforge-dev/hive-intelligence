@@ -16,6 +16,7 @@ import yaml
 from hiveingest.diagram.extract import _span_center, extract_diagrams, list_diagram_elements
 from hiveingest.diagram.screenshot import (
     clean_text,
+    dedup_ordered,
     has_table_region,
     is_icon_noise,
     normalize_layout_regions,
@@ -247,7 +248,7 @@ class TestScreenshotPostProcessor:
             _span("Status ✓", 50, 120, 200, 150),
             _span("SETTINGS > BATCH", 50, 200, 250, 230),
         ]
-        labels = process_positioned_spans(spans, [], 1000, 1000)
+        labels = dedup_ordered(process_positioned_spans(spans, [], 1000, 1000))
         assert [lbl.text for lbl in labels] == ["Settings > Batch", "Status ✓"]
 
     def test_wrapped_stamp_at_the_end_of_a_paragraph_is_joined(self):
@@ -471,7 +472,7 @@ class TestScreenshotPostProcessor:
             "Routing &gt; Queue", "ROUTING > QUEUE",
             "Active ✓",
         ]
-        labels = process_fallback_lines(raw)
+        labels = dedup_ordered(process_fallback_lines(raw))
         assert [lbl.text for lbl in labels] == [
             "AutoSave", "File", "Home", "Insert", "Formulas", "2025-10-01 09:00:00",
             "Routing > Queue", "Active ✓",
@@ -1004,3 +1005,57 @@ def test_screenshot_record_loads_in_hivegen_library_and_masks_split_label_secret
         "Service Setup", "Admin password:", "[masked]", "Apply Settings",
     ]
 
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "length"], ids=["positions", "docling-fallback"])
+@pytest.mark.parametrize("lines", [
+    ["Password:", SECRET_PASS, "Password:", "Zx7!mK2pLq"],
+    ["Password", "Password:", SECRET_PASS],
+], ids=["two-password-fields", "heading-above-field"])
+def test_repeated_password_labels_never_leave_a_value_unmasked(tmp_path, lines, finish_reason):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    b.write(root / "screen.png", SCREEN_IMG)
+    docling_ocr = Doc()
+    for line in lines:
+        docling_ocr.text(line)
+    reader = _mock_reader(
+        docs={SCREEN_IMG: docling_ocr.json()},
+        clip=False,
+        positions={
+            "layout_regions": [],
+            "spans": [_span(line, 100, 100 + 100 * n, 320, 130 + 100 * n)
+                      for n, line in enumerate(lines)],
+            "finish_reason": finish_reason,
+            "model": "paddleocr-vl-1.6",
+        },
+    )
+    job = scan_folder(root, store)["job"]
+    extract_diagrams(store, job, namespace="acme", reader=reader)
+
+    (rec,) = _records(store, job).values()
+    assert "[masked]" in [lbl["text"] for lbl in rec["labels"]]
+    saved = "".join(path.read_text(encoding="utf-8", errors="ignore")
+                    for path in (store.directory / job).rglob("*") if path.is_file())
+    assert SECRET_PASS not in saved
+    assert "Zx7!mK2pLq" not in saved
+
+
+def test_dedup_keeps_labels_that_differ_only_in_symbols(tmp_path):
+    texts = ["Qty > 10", "Qty < 10", "-5", "5", "C++", "C#", "x=1", "x!=1"]
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    b.write(root / "screen.png", SCREEN_IMG)
+    reader = _mock_reader(
+        clip=False,
+        positions={
+            "layout_regions": [],
+            "spans": [_span(text, 100, 100 + 80 * n, 320, 130 + 80 * n)
+                      for n, text in enumerate([*texts, "QTY  &gt; 10"])],
+            "finish_reason": "stop",
+            "model": "paddleocr-vl-1.6",
+        },
+    )
+    job = scan_folder(root, store)["job"]
+    extract_diagrams(store, job, namespace="acme", reader=reader)
+
+    (rec,) = _records(store, job).values()
+    assert [lbl["text"] for lbl in rec["labels"]] == texts

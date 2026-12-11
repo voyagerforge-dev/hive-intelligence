@@ -12,8 +12,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from hiveingest.diagram.labels import _plain
-
 # Single-token LaTeX fragments such as `\( x \)` or `\( > \)` emitted for UI glyphs.
 _LATEX_NOISE = re.compile(r"^\\\(\s*[^\\]{1,6}\s*\\\)$")
 # Single-glyph UI chrome icons (close, search, dropdown, bullet, arrow, box-drawing).
@@ -349,12 +347,13 @@ def strip_chrome(
 
 
 def dedup_ordered(labels: Sequence[ScreenshotLabel]) -> list[ScreenshotLabel]:
-    """Deduplicate screenshot labels in reading order using normalized plain text keys."""
+    """Drop repeats of cleaned labels in reading order, apart from case. Call it only on masked
+    labels: masking finds a value by the label on the line before it, which may be a repeat."""
     seen: set[str] = set()
     out: list[ScreenshotLabel] = []
     for label in labels:
-        key = _plain(label.text)
-        if not key or key in seen:
+        key = label.text.casefold()
+        if key in seen:
             continue
         seen.add(key)
         out.append(label)
@@ -371,24 +370,23 @@ def process_positioned_spans(
     width: int,
     height: int,
 ) -> list[ScreenshotLabel]:
-    """Clean, join wrapped identifiers, strip UI chrome, and deduplicate positioned spans."""
+    """Clean, join wrapped identifiers, and strip UI chrome from positioned spans."""
     grouped = spatial_group_wrapped_identifiers(spans, layout_regions, width, height)
     cleaned = strip_chrome(grouped, layout_regions, width, height)
-    labels = [
+    return [
         ScreenshotLabel(text=it.text, x=_clamp_norm(it.cx), y=_clamp_norm(it.cy))
         for it in cleaned
     ]
-    return dedup_ordered(labels)
 
 
 def process_fallback_lines(lines: Sequence[str]) -> list[ScreenshotLabel]:
-    """Clean and deduplicate Docling OCR fallback lines, dropping icon noise and pagination bars.
+    """Clean Docling OCR fallback lines, dropping icon noise and pagination bars.
 
     These lines have no positions, so no other chrome can be told apart from content.
     """
-    return dedup_ordered([
+    return [
         ScreenshotLabel(text=cleaned)
         for raw in lines
         if (cleaned := clean_text(str(raw)))
         and not is_icon_noise(cleaned) and not _PAGINATION.match(cleaned)
-    ])
+    ]

@@ -1183,7 +1183,8 @@ It strips line numbers only as four or more consecutive integers in one narrow c
 Docling OCR lines have no positions, so there code strips only icon noise and pagination.
 It keeps the UI titles and buttons in `header` and `footer` regions.
 Inside those regions, it still strips `number` regions, pagination, and bare dates or times in the top or bottom 8%.
-It removes duplicate labels in reading order.
+After masking, it removes repeated labels in reading order.
+A repeat differs from the first label only in case or white space.
 Span polygons use normalized `[0..1000]` coordinates, so code divides them by `1000.0` and clamps to `[0.0, 1.0]`.
 Layout region boxes use pixel coordinates, so code divides them by image width and height.
 When `layout_regions` includes a `table` box and `finish_reason == "stop"`, code also calls `POST /v1/picture/table`.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from hiveingest.diagram.resolve import (
 from hiveingest.diagram.screenshot import (
     ScreenshotLabel,
     clean_text,
+    dedup_ordered,
     has_table_region,
     process_fallback_lines,
     process_positioned_spans,
@@ -315,8 +317,9 @@ def _read_table_picture(picture: Picture, raw_bytes: bytes,
 def _mask_screenshot_outputs(
     labels: Sequence[ScreenshotLabel],
     tables: list[dict[str, Any]],
-) -> tuple[list[str], list[dict[str, Any]], list[str], list[dict[str, str]]]:
-    """Mask every screenshot label and embedded table cell via `masking.reading`."""
+) -> tuple[list[ScreenshotLabel], list[dict[str, Any]], list[str], list[dict[str, str]]]:
+    """Mask every screenshot label and embedded table cell via `masking.reading`, then drop
+    repeated labels."""
     label_texts = [lbl.text for lbl in labels]
     table_grids: list[dict[str, list[list[str]]]] = []
     placed_cells: list[tuple[int, int, int, dict[str, Any]]] = []
@@ -356,7 +359,10 @@ def _mask_screenshot_outputs(
     masked_payload, masked_spans = masking.reading(payload)
 
     masked_ocr: list[str] = masked_payload["ocr"]
-    masked_labels = masked_ocr[:len(label_texts)]
+    masked_labels = dedup_ordered([
+        replace(label, text=text)
+        for label, text in zip(labels, masked_ocr[:len(label_texts)], strict=True)
+    ])
     for cell, text in zip(overflow_cells, masked_ocr[len(label_texts):], strict=True):
         cell["text"] = text
     masked_tables = masked_payload.get("tables") or []
@@ -364,7 +370,7 @@ def _mask_screenshot_outputs(
         cell["text"] = masked_tables[table_idx]["rows"][ri][ci]
 
     all_texts = [
-        *masked_labels,
+        *(label.text for label in masked_labels),
         *(str(c["text"]) for table in tables for c in table.get("cells") or [] if c.get("text")),
     ]
     masked_meta = [
@@ -430,8 +436,8 @@ def _read_screenshot_picture(picture: Picture, raw_bytes: bytes,
         return None
     masked_labels, tables, all_texts, masked_meta = _mask_screenshot_outputs(labels, tables)
     label_entries: list[dict[str, Any]] = []
-    for number, (lbl, text) in enumerate(zip(labels, masked_labels, strict=True), 1):
-        entry: dict[str, Any] = {"id": f"l{number}", "text": text, "role": "text"}
+    for number, lbl in enumerate(masked_labels, 1):
+        entry: dict[str, Any] = {"id": f"l{number}", "text": lbl.text, "role": "text"}
         if lbl.x is not None and lbl.y is not None:
             entry["x"], entry["y"] = lbl.x, lbl.y
         label_entries.append(entry)
