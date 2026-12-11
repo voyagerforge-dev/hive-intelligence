@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import zipfile
 
 import msoffcrypto
 import pytest
@@ -91,6 +92,22 @@ def test_doctype_in_xlsx_worksheet_does_not_expand_during_detect(tmp_path):
     )
     path = tmp_path / "hostile.xlsx"
     path.write_bytes(x.package({"Sheet1": evil}))
+    found = detect(path)
+    assert found.format == "xlsx"
+    assert found.defect is None
+
+
+def test_unsupported_worksheet_compression_still_detects_as_xlsx(tmp_path):
+    part = "xl/worksheets/sheet1.xml"
+    data = bytearray(x.package({"Sheet1": x.worksheet(x.data([["Source", "Target"]]))}))
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        local_header = archive.getinfo(part).header_offset
+    central_header = data.rindex(part.encode()) - 46
+    for method_offset in (local_header + 8, central_header + 10):
+        data[method_offset : method_offset + 2] = (99).to_bytes(2, "little")
+    path = tmp_path / "odd_compression.xlsx"
+    path.write_bytes(data)
+
     found = detect(path)
     assert found.format == "xlsx"
     assert found.defect is None

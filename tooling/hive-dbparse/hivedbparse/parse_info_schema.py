@@ -30,6 +30,9 @@ MAX_DATA_PART_BYTES = 512 * 1024 * 1024
 MAX_CSV_BYTES = 512 * 1024 * 1024
 HEADER_SCAN_ROWS = 10
 
+_LENGTH_TYPES = frozenset({"char", "varchar", "binary", "varbinary"})
+_PRECISION_TYPES = frozenset({"decimal", "numeric", "bit"})
+
 _CELL_COL_RE = re.compile(r"([A-Za-z]+)")
 _EXCEL_ESCAPE_RE = re.compile(r"_x([0-9A-Fa-f]{4})_")
 _SHEET_NUM_RE = re.compile(r"xl/worksheets/sheet(\d+)\.xml$")
@@ -341,13 +344,13 @@ def _format_mysql_type(row: list[str], col_map: dict[str, int]) -> str:
     if col_type:
         return col_type
     data_type = _clean_nullable_value(_get_cell(row, col_map, "data_type"))
-    if not data_type or "(" in data_type:
-        return data_type
-    char_len = _parse_int_like(_get_cell(row, col_map, "character_maximum_length"))
-    if char_len is not None:
-        return f"{data_type}({char_len})"
+    base = data_type.lower()
+    if base in _LENGTH_TYPES:
+        char_len = _parse_int_like(_get_cell(row, col_map, "character_maximum_length"))
+        if char_len is not None:
+            return f"{data_type}({char_len})"
     num_prec = _parse_int_like(_get_cell(row, col_map, "numeric_precision"))
-    if num_prec is not None:
+    if base in _PRECISION_TYPES and num_prec is not None:
         num_scale = _parse_int_like(_get_cell(row, col_map, "numeric_scale"))
         if num_scale is not None:
             return f"{data_type}({num_prec},{num_scale})"
@@ -392,8 +395,10 @@ def _consume_sheet_rows(
         row_seq += 1
         ordinal = _parse_int_like(_get_cell(row, col_map, "ordinal_position"))
         nullable_raw = _get_cell(row, col_map, "is_nullable").strip().upper()
-        not_null = nullable_raw == "NO"
-        col_key = _clean_nullable_value(_get_cell(row, col_map, "column_key")).upper()
+        not_null = {"NO": True, "YES": False}.get(nullable_raw)
+        col_key = None
+        if "column_key" in col_map:
+            col_key = _clean_nullable_value(_get_cell(row, col_map, "column_key")).upper()
         col_default = _clean_nullable_value(_get_cell(row, col_map, "column_default"))
         col_extra = _clean_nullable_value(_get_cell(row, col_map, "extra"))
         col_comment = _get_cell(row, col_map, "column_comment").strip()

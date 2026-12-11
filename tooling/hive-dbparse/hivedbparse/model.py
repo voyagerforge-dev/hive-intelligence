@@ -6,11 +6,11 @@ class Column:
     name: str
     type_oracle: str | None = None
     type_db2: str | None = None
-    not_null: bool = False
+    not_null: bool | None = False  # None: the source did not say
     comment: str = ""  # from COMMENT ON COLUMN or COLUMN_COMMENT, verbatim
     # Optional metadata populated by MySQL information_schema.COLUMNS imports.
     type_mysql: str | None = None
-    key: str = ""  # e.g. PRI, UNI, MUL
+    key: str | None = ""  # e.g. PRI, UNI, MUL; None: the source did not say
     default: str = ""  # COLUMN_DEFAULT
     extra: str = ""  # EXTRA (e.g. auto_increment)
     ordinal_position: int | None = None

@@ -104,8 +104,10 @@ It refuses any XML member that declares `<!DOCTYPE` or exceeds its byte limit.
   Pass `--include-system-schemas` to keep them, or `--skip-schema NAME` to skip extra schemas.
 - **Grouping and order:** Code groups columns by `(TABLE_SCHEMA, TABLE_NAME)` and sorts them by `ORDINAL_POSITION`.
   Rows without a numeric `ORDINAL_POSITION` keep their source order.
-- **Metadata:** Cards keep `COLUMN_TYPE` (or `DATA_TYPE` with length or precision), `IS_NULLABLE`, `COLUMN_KEY`, `COLUMN_DEFAULT`, `EXTRA` and `COLUMN_COMMENT`.
+- **Metadata:** Cards keep `COLUMN_TYPE`, `IS_NULLABLE`, `COLUMN_KEY`, `COLUMN_DEFAULT`, `EXTRA` and `COLUMN_COMMENT`.
+  Without `COLUMN_TYPE`, code uses `DATA_TYPE`. It adds the length for `char` and `binary` types, and the precision for `decimal` and `bit`.
   Columns with `COLUMN_KEY` set to `PRI` populate `## Primary key`.
+  Without `IS_NULLABLE`, the Null cell is empty. Without `COLUMN_KEY`, the primary key reads `unknown`.
 - **Output and snapshots:** Cards land under `<out>/tables/<schema>/<table>.md` with id `<product>/db/tables/<schema>/<table>`.
   Frontmatter includes `type: dbobject`, `kind: table`, `product`, `schema`, `table`, `platform: [mysql]` and `sources`.
   Pass `--snapshot LABEL` (or `--version LABEL`) to tag historical snapshots in the title, frontmatter, tags and `manifest.jsonl`.

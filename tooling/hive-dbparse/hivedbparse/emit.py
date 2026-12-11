@@ -164,7 +164,7 @@ def _column_row(c: Column, pk: list[str]) -> str:
 
 
 def _mysql_column_row(c: Column, pk: list[str]) -> str:
-    null = "NOT NULL" if c.not_null else "NULL"
+    null = {True: "NOT NULL", False: "NULL", None: ""}[c.not_null]
     key = c.key or ("PRI" if c.name in pk else "")
     return (
         f"| {_esc_cell(c.name)} | {_esc_cell(_type_cell(c.type_mysql))} | {null} | "
@@ -190,7 +190,9 @@ def _columns_table(t: Table) -> str:
 
 
 def _pk_section(t: Table) -> str:
-    return ", ".join(t.pk) if t.pk else "none"
+    if t.pk:
+        return ", ".join(t.pk)
+    return "unknown" if any(c.key is None for c in t.columns) else "none"
 
 
 def _fks_section(t: Table, product: str) -> str:

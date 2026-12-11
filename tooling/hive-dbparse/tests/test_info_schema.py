@@ -303,7 +303,34 @@ def test_csv_and_tsv_exports_are_supported(tmp_path: Path):
     out_tsv = tmp_path / "out_tsv"
     tsv_report = run_info_schema(tsv_path, out_tsv, product="widgets")
     assert tsv_report.counts == {"table": {"parsed": 1, "emitted": 1}}
-    assert (out_tsv / "tables" / "inventory_db" / "zones.md").is_file()
+    zones = (out_tsv / "tables" / "inventory_db" / "zones.md").read_text(encoding="utf-8")
+    assert "| zone_id | int |  |  |  |  |  |" in zones
+    assert "## Primary key\nunknown" in zones
+
+
+def test_type_without_column_type_never_invents_a_modifier(tmp_path: Path):
+    cases = [
+        ("int", "", "10", "0", "int"),
+        ("tinyint", "", "3", "0", "tinyint"),
+        ("double", "", "22", "", "double"),
+        ("longtext", "4294967295", "", "", "longtext"),
+        ("enum", "6", "", "", "enum"),
+        ("varbinary", "16", "", "", "varbinary(16)"),
+        ("decimal", "", "10", "2", "decimal(10,2)"),
+        ("bit", "", "8", "", "bit(8)"),
+    ]
+    csv_path = tmp_path / "columns.csv"
+    csv_path.write_text(
+        "TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE,"
+        "CHARACTER_MAXIMUM_LENGTH,NUMERIC_PRECISION,NUMERIC_SCALE\n"
+        + "".join(
+            f"s,t,c{i},{data_type},{length},{precision},{scale}\n"
+            for i, (data_type, length, precision, scale, _) in enumerate(cases)
+        ),
+        encoding="utf-8",
+    )
+    columns = parse_info_schema(csv_path).tables[0].columns
+    assert [c.type_mysql for c in columns] == [expected for *_, expected in cases]
 
 
 @pytest.mark.parametrize(

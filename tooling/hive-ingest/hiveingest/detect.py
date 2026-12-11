@@ -26,7 +26,7 @@ from msoffcrypto.exceptions import DecryptionError, InvalidKeyError
 from msoffcrypto.method.xor_obfuscation import DocumentXOR
 from pypdf import PasswordType, PdfReader
 
-from hiveingest.opc import PackageError, open_xml_stream, resolve_part
+from hiveingest.opc import open_xml_stream, resolve_part
 
 # How much of a file is enough to name a text format.
 SAMPLE_BYTES = 64 * 1024
@@ -447,7 +447,7 @@ def _detect_information_schema_xlsx(archive: zipfile.ZipFile, names: set[str]) -
                 }
                 if _INFO_SCHEMA_REQUIRED <= resolved:
                     return sheet_name
-    except (PackageError, ElementTree.ParseError, KeyError, ValueError, zipfile.BadZipFile):
+    except Exception:  # noqa: BLE001 - zipfile and its codecs raise many types on hostile bytes
         return None
     return None
 
