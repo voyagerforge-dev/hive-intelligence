@@ -333,12 +333,12 @@ def strip_chrome(
             continue
         if any(region.contains(it.cx, it.cy) for region in number_regions):
             continue
-        if any(region.contains(it.cx, it.cy) for region in content_regions):
-            kept.append(it)
-            continue
         if _PAGINATION.match(txt):
             continue
         if _TIMESTAMP.match(txt) and (it.cy <= 80.0 or it.cy >= 920.0):
+            continue
+        if any(region.contains(it.cx, it.cy) for region in content_regions):
+            kept.append(it)
             continue
         if idx in toolbar_idxs or idx in col_letter_idxs or idx in gutter_idxs:
             continue

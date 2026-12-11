@@ -345,14 +345,16 @@ class TestScreenshotPostProcessor:
             _span("Params", 300, 40, 380, 64),
             _span("Auth", 400, 40, 460, 64),
             _span("Body", 480, 40, 540, 64),
-            _span("Page 2 of 9", 40, 950, 200, 975),
+            _span("14:22:09", 40, 5, 140, 29),
+            _span("Save", 40, 940, 100, 965),
+            _span("Page 2 of 9", 300, 940, 460, 965),
         ]
         regions = [
             {"label": "header", "box": [0, 0, 200, 100]},
             {"label": "footer", "box": [0, 900, 1000, 1000]},
         ]
         labels = process_positioned_spans(spans, regions, 1000, 1000)
-        assert [lbl.text for lbl in labels] == ["Settings", "Page 2 of 9"]
+        assert [lbl.text for lbl in labels] == ["Settings", "Save"]
 
     def test_dates_times_and_counts_in_a_form_body_are_kept(self):
         spans = [
@@ -441,6 +443,7 @@ class TestScreenshotPostProcessor:
             _span("Margin Comment Note", 730, 380, 950, 410),
             # Bottom-band clock and pagination bar -> stripped
             _span("2025-11-04 14:22:09", 700, 965, 960, 990),
+            _span("Page 2 of 9", 400, 965, 560, 990),
             _span("Showing 1 - 25 of 140", 50, 450, 260, 475),
             # Sequential integer gutter (>=4 distinct in 1..50) -> stripped
             _span("1", 10, 500, 30, 520),
@@ -452,7 +455,7 @@ class TestScreenshotPostProcessor:
         ]
         regions = [
             {"label": "header", "box": [0, 0, 1000, 80]},
-            {"label": "footer", "box": [0, 900, 400, 1000]},
+            {"label": "footer", "box": [0, 900, 1000, 1000]},
         ]
         labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [

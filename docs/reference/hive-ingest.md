@@ -1181,8 +1181,8 @@ It also strips right-margin formatting balloons, column-letter bars, `number` re
 It strips a bare date or time only in the top or bottom 8% of the picture.
 It strips line numbers only as four or more consecutive integers in one narrow column at the left edge.
 Docling OCR lines have no positions, so there code strips only icon noise and pagination.
-It preserves `header` and `footer` regions because screen titles and buttons hold UI content.
-A `number` region is still stripped when it lies inside a `header` or `footer` region.
+It keeps the UI titles and buttons in `header` and `footer` regions.
+Inside those regions, it still strips `number` regions, pagination, and bare dates or times in the top or bottom 8%.
 It removes duplicate labels in reading order.
 Span polygons use normalized `[0..1000]` coordinates, so code divides them by `1000.0` and clamps to `[0.0, 1.0]`.
 Layout region boxes use pixel coordinates, so code divides them by image width and height.
