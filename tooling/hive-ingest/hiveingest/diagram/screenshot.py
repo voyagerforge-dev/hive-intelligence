@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,8 +36,7 @@ _PAGINATION = re.compile(
 )
 
 # Cluster-gated application chrome vocabularies. Items are stripped only when at least the
-# cluster threshold of matching tokens appear in the same screenshot, and only within the top
-# band.
+# cluster threshold of matching tokens share one horizontal toolbar row within the top band.
 _OFFICE_RIBBON = frozenset({
     "autosave", "autosave off", "autosave on", "file", "home", "insert", "draw",
     "page layout", "formulas", "data", "review", "view", "automate", "help",
@@ -258,6 +257,22 @@ def spatial_group_wrapped_identifiers(
     return out
 
 
+def _toolbar_row_idxs(
+    items: Sequence[PositionedSpan],
+    matches: Callable[[str], object],
+    threshold: int,
+    band: float,
+) -> set[int]:
+    """The matching spans of each top-band row that holds at least `threshold` of them."""
+    found = [i for i, it in enumerate(items) if it.cy <= band and matches(it.text.casefold())]
+    out: set[int] = set()
+    for i in found:
+        row = [j for j in found if abs(items[j].cy - items[i].cy) <= items[i].height / 2.0]
+        if len(row) >= threshold:
+            out.update(row)
+    return out
+
+
 def strip_chrome(
     items: Sequence[PositionedSpan],
     layout_regions: Sequence[Mapping[str, Any]],
@@ -269,13 +284,12 @@ def strip_chrome(
         return []
 
     regions = normalize_layout_regions(layout_regions, width, height)
-    lowers = [it.text.casefold() for it in items]
-
-    has_office_ribbon = sum(1 for t in lowers if t in _OFFICE_RIBBON) >= 4
-    has_collab_bar = sum(1 for t in lowers if t in _COLLAB_TOOLBAR) >= 3
-    has_api_bar = sum(
-        1 for t in lowers if t in _API_CLIENT_CHROME or _API_HEADERS_TAB.match(t)
-    ) >= 3
+    toolbar_idxs = (
+        _toolbar_row_idxs(items, _OFFICE_RIBBON.__contains__, 4, 260.0)
+        | _toolbar_row_idxs(items, _COLLAB_TOOLBAR.__contains__, 3, 160.0)
+        | _toolbar_row_idxs(
+            items, lambda t: t in _API_CLIENT_CHROME or _API_HEADERS_TAB.match(t), 3, 230.0)
+    )
 
     tracked_balloon_x: float | None = None
     balloon_xs = [
@@ -310,29 +324,25 @@ def strip_chrome(
 
     # Strip `number` regions only; preserve `header` and `footer` regions (titles and buttons).
     number_regions = [r for r in regions if r.label == "number"]
+    content_regions = [r for r in regions if r.label.casefold() in ("header", "footer")]
 
     kept: list[PositionedSpan] = []
     for idx, it in enumerate(items):
         txt = it.text
-        low = txt.casefold()
         if is_icon_noise(txt):
+            continue
+        if any(region.contains(it.cx, it.cy) for region in number_regions):
+            continue
+        if any(region.contains(it.cx, it.cy) for region in content_regions):
+            kept.append(it)
             continue
         if _PAGINATION.match(txt):
             continue
         if _TIMESTAMP.match(txt) and (it.cy <= 80.0 or it.cy >= 920.0):
             continue
-        if idx in col_letter_idxs or idx in gutter_idxs:
-            continue
-        if any(region.contains(it.cx, it.cy) for region in number_regions):
+        if idx in toolbar_idxs or idx in col_letter_idxs or idx in gutter_idxs:
             continue
         if tracked_balloon_x is not None and it.x1 >= tracked_balloon_x:
-            continue
-        if has_office_ribbon and low in _OFFICE_RIBBON and it.cy <= 260.0:
-            continue
-        if has_collab_bar and low in _COLLAB_TOOLBAR and it.cy <= 160.0:
-            continue
-        if (has_api_bar and (low in _API_CLIENT_CHROME or _API_HEADERS_TAB.match(low))
-                and it.cy <= 230.0):
             continue
         kept.append(it)
     return kept

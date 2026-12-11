@@ -315,6 +315,45 @@ class TestScreenshotPostProcessor:
         labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
 
+    def test_toolbar_words_scattered_over_a_form_are_kept(self):
+        toolbar = [
+            _span("Params", 50, 80, 130, 100),
+            _span("Auth", 150, 80, 210, 100),
+            _span("Body", 230, 80, 290, 100),
+        ]
+        form = [
+            _span("Settings", 50, 28, 170, 52),
+            _span("Code", 50, 138, 110, 162),
+            _span("CUST001", 300, 138, 400, 162),
+            _span("Save", 50, 888, 110, 912),
+        ]
+        labels = process_positioned_spans([*form, *toolbar], [], 1000, 1000)
+        assert [lbl.text for lbl in labels] == ["Settings", "Code", "CUST001", "Save"]
+
+    def test_stacked_field_labels_are_not_a_toolbar_row(self):
+        spans = [
+            _span("Code", 50, 138, 110, 162),
+            _span("Body", 50, 168, 110, 192),
+            _span("Settings", 50, 198, 170, 222),
+        ]
+        labels = process_positioned_spans(spans, [], 1000, 1000)
+        assert [lbl.text for lbl in labels] == ["Code", "Body", "Settings"]
+
+    def test_header_and_footer_regions_keep_their_text(self):
+        spans = [
+            _span("Settings", 40, 40, 160, 64),
+            _span("Params", 300, 40, 380, 64),
+            _span("Auth", 400, 40, 460, 64),
+            _span("Body", 480, 40, 540, 64),
+            _span("Page 2 of 9", 40, 950, 200, 975),
+        ]
+        regions = [
+            {"label": "header", "box": [0, 0, 200, 100]},
+            {"label": "footer", "box": [0, 900, 1000, 1000]},
+        ]
+        labels = process_positioned_spans(spans, regions, 1000, 1000)
+        assert [lbl.text for lbl in labels] == ["Settings", "Page 2 of 9"]
+
     def test_dates_times_and_counts_in_a_form_body_are_kept(self):
         spans = [
             _span("Start date", 300, 300, 420, 325),
@@ -368,7 +407,7 @@ class TestScreenshotPostProcessor:
             _span("Home", 50, 380, 120, 410),
         ]
         kept_office = [lbl.text for lbl in process_positioned_spans(office_spans, [], 1000, 1000)]
-        assert kept_office == ["Order Summary", "Home"]
+        assert kept_office == ["AutoSave", "Order Summary", "Home"]
 
         # Collaboration toolbar (>=3) and API-client chrome (>=3 including Headers (4)) -> stripped
         api_spans = [
@@ -413,7 +452,7 @@ class TestScreenshotPostProcessor:
         ]
         regions = [
             {"label": "header", "box": [0, 0, 1000, 80]},
-            {"label": "footer", "box": [0, 900, 1000, 1000]},
+            {"label": "footer", "box": [0, 900, 400, 1000]},
         ]
         labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [

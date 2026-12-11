@@ -1176,11 +1176,13 @@ Deterministic post-processing unescapes HTML entities and removes single-glyph i
 It joins two lines in one case only: an identifier with `__` whose digits continue on the next line.
 The next line holds six digits or more, and both lines lie in the same layout region.
 The first line and at least two lines above it must all reach the right edge of that region.
-It strips cluster-gated toolbars, right-margin formatting balloons, column-letter bars, `number` regions, and pagination.
+It strips toolbar words only when enough of them share one horizontal row near the top of the picture.
+It also strips right-margin formatting balloons, column-letter bars, `number` regions, and pagination.
 It strips a bare date or time only in the top or bottom 8% of the picture.
 It strips line numbers only as four or more consecutive integers in one narrow column at the left edge.
 Docling OCR lines have no positions, so there code strips only icon noise and pagination.
 It preserves `header` and `footer` regions because screen titles and buttons hold UI content.
+A `number` region is still stripped when it lies inside a `header` or `footer` region.
 It removes duplicate labels in reading order.
 Span polygons use normalized `[0..1000]` coordinates, so code divides them by `1000.0` and clamps to `[0.0, 1.0]`.
 Layout region boxes use pixel coordinates, so code divides them by image width and height.
