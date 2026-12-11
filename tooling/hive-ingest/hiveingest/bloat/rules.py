@@ -23,7 +23,6 @@ TEMPLATE, LEGAL, SIGN_OFF, EMPTY_SECTION = (
 
 _MONTH = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
 _CARD_TS = rf"\d{{1,2}}\s+{_MONTH}\s+(?:19|20)\d{{2}},\s*\d{{1,2}}:\d{{2}}(?:\s*[ap]m)?"
-_CARD_TS_AMPM = rf"\d{{1,2}}\s+{_MONTH}\s+(?:19|20)\d{{2}},\s*\d{{1,2}}:\d{{2}}\s*[ap]m"
 _ATTACH_EXT = (
     r"(?:pptx?|pdf|docx?|xlsx?|xlsb|csv|png|jpe?g|gif|webp|svg|mp4|mov|webm|mkv|avi|"
     r"zip|vsdx?|txt|json|xml|ya?ml|msg|drawio)"
@@ -33,7 +32,6 @@ _ATTACHMENT_CARD_RE = re.compile(
     rf"(?:\.{{3}}|…)\s*{_CARD_TS}(?:\s+[^\s/\\]{{0,80}}\.{_ATTACH_EXT})?"
     rf"|(?:[^\n]{{1,120}}(?:\.{{3}}|…)\s*)?{_CARD_TS}\s+[^\s/\\]{{0,80}}\.{_ATTACH_EXT}"
     rf"|[^\n]{{1,120}}\.{_ATTACH_EXT}\s+{_CARD_TS}"
-    rf"|{_CARD_TS_AMPM}"
     rf")\s*$",
     re.IGNORECASE,
 )
@@ -45,9 +43,12 @@ _PLAYER_CTRL = (
     r"Fullscreen|Exit\s+fullscreen|Picture[- ]in[- ]Picture|PiP|Download|More\s+options|"
     r"Playback\s+speed)"
 )
+_TIMECODES = rf"{_TIMECODE}\s*/\s*{_TIMECODE}"
+_BAR_TOKEN = rf"(?:{_PLAYBACK_SPEED}|{_PLAYER_CTRL})"
 _VIDEO_BAR_RE = re.compile(
     rf"^\s*(?:"
-    rf"(?:{_PLAYER_CTRL}\s+)*{_TIMECODE}\s*/\s*{_TIMECODE}(?:\s+(?:{_PLAYBACK_SPEED}|{_PLAYER_CTRL}))*"
+    rf"(?:{_PLAYER_CTRL}\s+)+{_TIMECODES}(?:\s+{_BAR_TOKEN})*"
+    rf"|{_TIMECODES}(?:\s+{_BAR_TOKEN})+"
     rf"|(?:Playback\s+speed\s*:?\s*)?{_PLAYBACK_SPEED}(?:[\s/|·,]+{_PLAYBACK_SPEED}){{2,}}"
     rf"|Playback\s+speed\s*:?\s*{_PLAYBACK_SPEED}"
     rf")\s*$",
@@ -68,6 +69,7 @@ _LINES = (
 )
 # A notice stands alone when its line holds, beside these marks, only an owner name, years and
 # punctuation.
+_PDF_ONLY = frozenset({ATTACHMENT_PREVIEW, VIDEO_CONTROLS, GLYPH_ARTIFACT})
 _NOTICES = frozenset({COPYRIGHT, RIGHTS})
 _MARKS = re.compile(r"\bcopyright\b|\(c\)|\ball rights reserved\b", re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_][\w'’]*")
@@ -138,9 +140,10 @@ def _standalone(line: str) -> bool:
                for word in _WORD.findall(_MARKS.sub(" ", line)))
 
 
-def line_rule(line: str) -> str | None:
-    """The rule by which code takes a line, or None."""
-    rule = next((rule for rule, pattern, _ in _LINES if pattern.match(line)), None)
+def line_rule(line: str, fmt: str) -> str | None:
+    """The rule by which code takes a line of a record of the format `fmt`, or None."""
+    rule = next((rule for rule, pattern, _ in _LINES
+                 if (fmt == "pdf" or rule not in _PDF_ONLY) and pattern.match(line)), None)
     return None if rule in _NOTICES and not _standalone(line) else rule
 
 

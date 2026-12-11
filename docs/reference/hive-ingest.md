@@ -658,9 +658,9 @@ Code makes these removals at the end of each extraction:
 | `copyright` | a standalone notice that starts with `©` or `Copyright` and holds a year, or that starts with `(c)` directly before a year |
 | `all-rights-reserved` | a standalone notice with `All Rights Reserved` |
 | `dot-leader` | a line of dots and a page number |
-| `attachment-preview` | an exported attachment preview card timestamp, such as `... 24 Oct 2025, 07:16 pm 5.pptx` |
-| `video-controls` | an HTML5 video player control bar, such as `0:00 / 2:24 1x` or a playback-speed bar |
-| `glyph-artifact` | a standalone `/g0` browser-PDF missing-glyph line |
+| `attachment-preview` | in a PDF only: an attachment preview card timestamp beside an ellipsis or an attachment file name, such as `... 24 Oct 2025, 07:16 pm 5.pptx` |
+| `video-controls` | in a PDF only: timecodes with a playback speed or a player control, such as `0:00 / 2:24 1x`, or a playback-speed bar |
+| `glyph-artifact` | in a PDF only: a standalone `/g0` missing-glyph line |
 | `contents-entry` | a paragraph that a Word file styles as an entry or as the title of its table of contents |
 | `repeated-picture` | a figure whose SHA-256 is that of an earlier figure of the record, or of a header or footer picture of any record of the job |
 
@@ -680,6 +680,7 @@ glyph tokens between tag pills. When building a PDF document record, code runs t
 cleaners before masking:
 
 - **Code-block gutter numbers:** Code detects three or more consecutive incrementing integers (`k`, `k+1`, `k+2`, ...) before code, SQL, JSON or brace-delimited lines.
+  At least two lines of the run must read as code, also inside a code block.
   It strips only the gutter number and separator space.
   It keeps indentation, numbered prose lists (`1. Step one`), dates, quantities and Markdown tables unchanged.
 - **Tag pill `/g0` separators:** Code replaces standalone `/g0` tokens between labels with `, ` and removes leading or trailing `/g0` tokens.
@@ -1414,6 +1415,7 @@ An ordinary spreadsheet is `ambiguous` after the scan, because the scan does not
 During detection, code reads only the first worksheet header rows of `.xlsx` workbooks with bounded streaming reads that refuse `<!DOCTYPE`.
 When a worksheet header holds `TABLE_SCHEMA`, `TABLE_NAME`, `COLUMN_NAME` and `DATA_TYPE`, detection names it `information-schema-xlsx`.
 The `dbobject` handler then claims it with `certain`.
+An encrypted workbook that opens with Excel's default password stays `xlsx`, because `hivedbparse` cannot decrypt it.
 The [ladder](#the-escalation-ladder) settles ordinary spreadsheets, and [`extract-sheets`](#mapping-and-table-records) reads them.
 
 An archive has one entry. The scan opens it only for the

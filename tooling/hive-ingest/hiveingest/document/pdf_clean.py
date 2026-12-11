@@ -46,8 +46,7 @@ _SQL_CLAUSE_RE = re.compile(
     r"order\s+by\b|group\s+by\b|inner\s+join\b|left\s+join\b|right\s+join\b|"
     r"insert\s+into\b|delete\s+from\b|"
     r"create\s+(?:or\s+replace\s+)?(?:table|view|index|procedure|function|trigger)\b|"
-    r"alter\s+table\b)",
-    re.IGNORECASE,
+    r"alter\s+table\b)"
 )
 _LANG_DECL_RE = re.compile(
     r"^\s*(?:public|private|protected|static|final|class|interface|enum|package|import|export|"
@@ -57,8 +56,8 @@ _LANG_DECL_RE = re.compile(
 )
 _CODE_OP_RE = re.compile(r"(?:==|!=|<>|<=|>=|:=|->|=>|::|&&|\|\|)")
 _METHOD_CALL_RE = re.compile(r"\b[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\(")
-_ASSIGN_RE = re.compile(r"\b[A-Za-z_]\w*\s*=\s*(?:['\"\d\[{(]|[A-Za-z_]\w*)")
-_QUOTED_DELIM_RE = re.compile(r"""['"][^'"\n]*['"]\s*[,;)\]]""")
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][\w.]*\s*=\s*(?:['\"\d\[{(]|[A-Za-z_]\w*)")
+_QUOTED_DELIM_RE = re.compile(r"""['"][^'"\n]*['"]\s*[,;)\]]+$""")
 _BRACES_RE = re.compile(r"[{}]")
 _PROSE_SENTENCE_RE = re.compile(r"^[A-Z][a-z]+(?:\s+[A-Za-z,'-]+){3,}[.?!]\s*$")
 _CODE_SIGNAL_CHARS = frozenset("{}[];=()")
@@ -117,7 +116,7 @@ def _looks_like_code_line(body: str) -> bool:
         or _LANG_DECL_RE.match(stripped)
         or _CODE_OP_RE.search(stripped)
         or _METHOD_CALL_RE.search(stripped)
-        or _ASSIGN_RE.search(stripped)
+        or _ASSIGN_RE.match(stripped)
         or _QUOTED_DELIM_RE.search(stripped)
         or _BRACES_RE.search(stripped)
     ):
@@ -131,17 +130,17 @@ def _run_is_code_gutter(run: Sequence[_GutterMatch], *, is_code_block: bool) -> 
     if len(run) < _MIN_GUTTER_RUN:
         return False
     non_empty = [item for item in run if item.body.strip()]
-    if len(non_empty) < 2:
-        return False
     if any(_DATE_BODY_RE.match(item.body) for item in non_empty):
+        return False
+    code_hits = sum(1 for item in non_empty if _looks_like_code_line(item.body))
+    if code_hits < 2:
         return False
     if is_code_block:
         return True
     prose_count = sum(1 for item in non_empty if _looks_like_prose_sentence(item.body))
     if prose_count * 4 > len(non_empty):
         return False
-    code_hits = sum(1 for item in non_empty if _looks_like_code_line(item.body))
-    return code_hits >= 2 and code_hits * 5 >= len(non_empty) * 3
+    return code_hits * 5 >= len(non_empty) * 3
 
 
 def _strip_run(run: Sequence[_GutterMatch]) -> list[str]:
@@ -220,9 +219,3 @@ def clean_glyph_artifacts(text: str) -> str:
     if "/g0" not in text:
         return text
     return "\n".join(_clean_glyph_line(line) for line in text.split("\n"))
-
-
-def clean_pdf_text(text: str, *, is_code_block: bool = False) -> str:
-    """Apply deterministic browser-PDF cleanup to one block of text."""
-    cleaned = strip_code_gutter(text, is_code_block=is_code_block)
-    return clean_glyph_artifacts(cleaned)

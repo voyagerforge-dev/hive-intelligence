@@ -10,7 +10,6 @@ from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
 from hiveingest.document.extract import extract_documents
 from hiveingest.document.pdf_clean import (
     clean_glyph_artifacts,
-    clean_pdf_text,
     strip_code_gutter,
 )
 from hiveingest.document.record import build
@@ -120,6 +119,36 @@ def test_pdf_record_cleans_inline_and_split_code_gutters_but_leaves_non_pdf_alon
     assert "46   int count = items.size();" in docx_record.markdown
 
 
+@pytest.mark.parametrize("is_code_block", [False, True])
+@pytest.mark.parametrize(
+    "numbered",
+    [
+        "1 apple 10\n2 banana 20\n3 cherry 30",
+        "1 Set max_retries = 5 in the config\n2 Set timeout = 30 in the config\n3 Restart the dispatcher",
+        "1 Select Orders from the menu\n2 Select Waves from the toolbar\n3 Click Release",
+        '1 Click "Save", then close\n2 Click "Apply", then wait\n3 Restart the dispatcher',
+    ],
+)
+def test_strip_code_gutter_keeps_numbered_data_and_steps(numbered: str, is_code_block: bool):
+    assert strip_code_gutter(numbered, is_code_block=is_code_block) == numbered
+
+
+def test_pdf_record_keeps_numbers_of_steps_that_arrive_as_separate_paragraphs():
+    steps = [
+        "1 Set max_retries = 5 in the config",
+        "2 Set timeout = 30 in the config",
+        "3 Restart the dispatcher",
+    ]
+    doc = Doc()
+    doc.page(1)
+    doc.heading("Setup", page=1)
+    for step in steps:
+        doc.text(step)
+
+    markdown = build(doc.json(), BASE, "pdf", probe=None).markdown
+    assert all(step in markdown for step in steps)
+
+
 # -- /g0 glyph artifacts ------------------------------------------------------------------------
 
 
@@ -139,8 +168,6 @@ def test_pdf_record_cleans_inline_and_split_code_gutters_but_leaves_non_pdf_alon
 )
 def test_clean_glyph_artifacts(raw: str, expected: str):
     assert clean_glyph_artifacts(raw) == expected
-    if "\n" not in raw:
-        assert clean_pdf_text(raw) == expected
 
 
 # -- deterministic export chrome bloat rules ----------------------------------------------------
@@ -153,10 +180,8 @@ def test_clean_glyph_artifacts(raw: str, expected: str):
         ("… 03 Jan 2024, 11:45 am report.pdf", rules.ATTACHMENT_PREVIEW),
         ("Overview Deck... 14 Mar 2025, 02:30 pm 5.pptx", rules.ATTACHMENT_PREVIEW),
         ("24 Oct 2025, 07:16 pm 5.pptx", rules.ATTACHMENT_PREVIEW),
-        ("24 Oct 2025, 07:16 pm", rules.ATTACHMENT_PREVIEW),
         ("Architecture Deck.pptx 24 Oct 2025, 07:16 pm", rules.ATTACHMENT_PREVIEW),
         ("0:00 / 2:24 1x", rules.VIDEO_CONTROLS),
-        ("0:00 / 12:34", rules.VIDEO_CONTROLS),
         ("00:00 / 01:02:24 1.5x", rules.VIDEO_CONTROLS),
         ("0:00 / 2:24 1x CC Fullscreen", rules.VIDEO_CONTROLS),
         ("Play 0:00 / 4:15 1.25x Mute", rules.VIDEO_CONTROLS),
@@ -168,7 +193,9 @@ def test_clean_glyph_artifacts(raw: str, expected: str):
     ],
 )
 def test_export_chrome_rules_match_unmistakable_chrome(line: str, expected_rule: str):
-    assert rules.line_rule(line) == expected_rule
+    assert rules.line_rule(line, "pdf") == expected_rule
+    for fmt in ("docx", "pptx", "html"):
+        assert rules.line_rule(line, fmt) is None
 
 
 @pytest.mark.parametrize(
@@ -178,6 +205,8 @@ def test_export_chrome_rules_match_unmistakable_chrome(line: str, expected_rule:
         "See report.pdf from 24 Oct 2025, 07:16 pm for migration details.",
         "Updated 24 Oct 2025, 07:16 pm: retry timeout changed to 5s.",
         "Release date: 24 Oct 2025",
+        "14 Mar 2025, 09:30 am",
+        "06:00 / 14:00",
         "The retry window is 0:05 / 0:30 in failover mode.",
         "Video walkthrough (0:00 / 2:24): see step 3 for allocation rules.",
         "Scale throughput 2x during peak season.",
@@ -186,7 +215,7 @@ def test_export_chrome_rules_match_unmistakable_chrome(line: str, expected_rule:
     ],
 )
 def test_export_chrome_rules_never_match_prose(prose: str):
-    assert rules.line_rule(prose) is None
+    assert rules.line_rule(prose, "pdf") is None
 
 
 def test_end_to_end_pdf_extraction_cleans_chrome_and_keeps_gap3_safe_keep(tmp_path):

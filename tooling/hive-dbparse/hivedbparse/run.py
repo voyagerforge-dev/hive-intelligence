@@ -48,7 +48,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -64,11 +63,7 @@ from hivedbparse.emit import (
 )
 from hivedbparse.model import PlsqlObject, Table
 from hivedbparse.parse_aux import _SEQUENCE_DECL, _attach_sequence, apply_aux
-from hivedbparse.parse_info_schema import (
-    DEFAULT_SYSTEM_SCHEMAS,
-    InfoSchemaError,
-    parse_info_schema,
-)
+from hivedbparse.parse_info_schema import InfoSchemaError, parse_info_schema
 from hivedbparse.parse_plsql import parse_plsql
 from hivedbparse.parse_tables import parse_tables
 from hivedbparse.reconcile import (
@@ -651,9 +646,8 @@ def run_info_schema(
     *,
     product: str = DEFAULT_PRODUCT,
     snapshot: str = "",
-    skip_schemas: Collection[str] | None = DEFAULT_SYSTEM_SCHEMAS,
 ) -> InfoSchemaRunReport:
-    """Import a MySQL `information_schema.COLUMNS` `.xlsx` or `.csv` export into
+    """Import a MySQL `information_schema.COLUMNS` `.xlsx` workbook into
     per-table `dbobject` cards under `out_dir/tables/<schema>/` plus `manifest.jsonl`.
     """
     if not src_path.is_file():
@@ -663,9 +657,7 @@ def run_info_schema(
     report = InfoSchemaRunReport(snapshot=clean_snapshot)
     try:
         try:
-            parsed = parse_info_schema(
-                src_path, skip_schemas=skip_schemas, snapshot=clean_snapshot
-            )
+            parsed = parse_info_schema(src_path, snapshot=clean_snapshot)
         except InfoSchemaError as exc:
             raise RunError(f"hivedbparse: {exc}") from exc
 
@@ -750,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="hivedbparse",
         description=(
-            "Parse Oracle/DB2 DDL trees or MySQL information_schema.COLUMNS exports "
+            "Parse Oracle/DB2 DDL trees or MySQL information_schema.COLUMNS workbooks "
             "into OKF dbobject cards plus a manifest."
         ),
     )
@@ -759,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument(
         "--info-schema",
         type=Path,
-        help="MySQL information_schema.COLUMNS .xlsx workbook or .csv export",
+        help="MySQL information_schema.COLUMNS .xlsx workbook",
     )
     parser.add_argument("--out", required=True, type=Path, help="cards + manifest output dir")
     parser.add_argument(
@@ -776,40 +768,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--snapshot",
-        "--version",
-        dest="snapshot",
         default="",
         metavar="LABEL",
-        help="optional snapshot or version label to tag imported information_schema cards",
-    )
-    parser.add_argument(
-        "--include-system-schemas",
-        action="store_true",
-        help=(
-            "include built-in MySQL system schemas (information_schema, mysql, "
-            "performance_schema, sys) when importing --info-schema"
-        ),
-    )
-    parser.add_argument(
-        "--skip-schema",
-        action="append",
-        default=[],
-        metavar="NAME",
-        help="additional schema name to skip when importing --info-schema (repeatable)",
+        help="optional snapshot label to tag imported information_schema cards",
     )
     args = parser.parse_args(argv)
 
     if args.info_schema is not None:
         if args.limit_modules is not None:
             parser.error("--limit-modules is only valid with --src")
-        base_skip = set() if args.include_system_schemas else set(DEFAULT_SYSTEM_SCHEMAS)
-        base_skip.update(s.strip().lower() for s in args.skip_schema if s.strip())
         info_report = run_info_schema(
             args.info_schema,
             args.out,
             product=args.product,
             snapshot=args.snapshot,
-            skip_schemas=base_skip,
         )
         print(
             json.dumps(
@@ -829,11 +801,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.snapshot or args.include_system_schemas or args.skip_schema:
-        parser.error(
-            "--snapshot/--version, --include-system-schemas, and --skip-schema "
-            "are only valid with --info-schema"
-        )
+    if args.snapshot:
+        parser.error("--snapshot is only valid with --info-schema")
 
     report = run(args.src, args.out, limit_modules=args.limit_modules,
                  product=args.product)

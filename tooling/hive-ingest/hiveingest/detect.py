@@ -198,7 +198,7 @@ def _encrypted_package(path: Path, evidence: tuple[str, ...]) -> Detection:
             office.decrypt(plain)
     except Exception:  # noqa: BLE001 - whatever stops the default password, the file stays closed
         return _protected("encrypted-office", evidence, None)
-    inner = _zip(plain)
+    inner = _zip(plain, catalog=False)
     opened = _protected(inner.format, (*evidence, *inner.evidence), "Excel's default password")
     return Detection(opened.format, opened.evidence, inner.defect)
 
@@ -246,7 +246,7 @@ _ODF = {
 }
 
 
-def _zip(path: Path | IO[bytes]) -> Detection:
+def _zip(path: Path | IO[bytes], *, catalog: bool = True) -> Detection:
     magic = "ZIP signature"
     try:
         with zipfile.ZipFile(path) as archive:
@@ -256,7 +256,7 @@ def _zip(path: Path | IO[bytes]) -> Detection:
                 return Detection("zip", (magic, "member with the encryption flag"),
                                  "encrypted ZIP: its members cannot be read without a password")
             if "[Content_Types].xml" in names:
-                return _opc(archive, names)
+                return _opc(archive, names, catalog)
             if "mimetype" in names:
                 with archive.open("mimetype") as member:
                     declared = member.read(200).decode("ascii", "replace").strip()
@@ -452,7 +452,7 @@ def _detect_information_schema_xlsx(archive: zipfile.ZipFile, names: set[str]) -
     return None
 
 
-def _opc(archive: zipfile.ZipFile, names: set[str]) -> Detection:
+def _opc(archive: zipfile.ZipFile, names: set[str], catalog: bool) -> Detection:
     with archive.open("[Content_Types].xml") as member:
         types = member.read(PACKAGE_PART_BYTES + 1)
     if len(types) > PACKAGE_PART_BYTES:
@@ -467,7 +467,7 @@ def _opc(archive: zipfile.ZipFile, names: set[str]) -> Detection:
     for fmt, markers in _OPC_MAIN:
         for content_type in declared:
             if any(marker in content_type.lower() for marker in markers):
-                if fmt == "xlsx":
+                if fmt == "xlsx" and catalog:
                     catalog_sheet = _detect_information_schema_xlsx(archive, names)
                     if catalog_sheet is not None:
                         return Detection(

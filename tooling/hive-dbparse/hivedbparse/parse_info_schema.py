@@ -1,19 +1,17 @@
-"""Deterministic parser for MySQL `information_schema.COLUMNS` spreadsheets and CSV exports.
+"""Deterministic parser for MySQL `information_schema.COLUMNS` spreadsheets.
 
-Uses only Python's standard library (`zipfile`, streaming `xml.etree.ElementTree.iterparse`,
-and `csv`) so `vf-hive-dbparse` adds zero third-party dependencies. Untrusted `.xlsx` members
+Uses only Python's standard library (`zipfile` and streaming
+`xml.etree.ElementTree.iterparse`) so `vf-hive-dbparse` adds zero third-party dependencies. Untrusted `.xlsx` members
 are checked against byte limits and refused if they contain `<!DOCTYPE` before XML parsing.
 """
 
 from __future__ import annotations
 
-import csv
-import io
 import posixpath
 import re
 import sys
 import zipfile
-from collections.abc import Collection, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -22,12 +20,11 @@ from xml.etree import ElementTree
 from hivedbparse.model import Column, Table
 
 REQUIRED_COLUMNS = frozenset({"table_schema", "table_name", "column_name", "data_type"})
-DEFAULT_SYSTEM_SCHEMAS = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
+SYSTEM_SCHEMAS = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
 
 # Safety caps for untrusted archives and exports.
 MAX_CONTROL_PART_BYTES = 8 * 1024 * 1024
 MAX_DATA_PART_BYTES = 512 * 1024 * 1024
-MAX_CSV_BYTES = 512 * 1024 * 1024
 HEADER_SCAN_ROWS = 10
 
 _LENGTH_TYPES = frozenset({"char", "varchar", "binary", "varbinary"})
@@ -272,26 +269,6 @@ def _iter_xlsx_rows(
         raw.close()
 
 
-def _detect_csv_delimiter(sample_line: str) -> str:
-    counts = {sep: sample_line.count(sep) for sep in (",", "\t", ";")}
-    best = max(counts, key=lambda sep: counts[sep])
-    return best if counts[best] > 0 else ","
-
-
-def _iter_csv_rows(path: Path) -> Iterator[list[str]]:
-    size = path.stat().st_size
-    if size > MAX_CSV_BYTES:
-        raise InfoSchemaError(f"CSV file {path.name!r} exceeds limit of {MAX_CSV_BYTES} bytes")
-    raw = path.read_bytes()
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        text = raw.decode("cp1252")
-    first_non_empty = next((line for line in text.splitlines() if line.strip()), "")
-    delimiter = _detect_csv_delimiter(first_non_empty)
-    yield from csv.reader(io.StringIO(text), delimiter=delimiter)
-
-
 def _find_header(rows: Iterator[list[str]]) -> dict[str, int] | None:
     """Scan up to `HEADER_SCAN_ROWS` non-empty rows for canonical `information_schema.COLUMNS`."""
     scanned = 0
@@ -372,7 +349,6 @@ def _consume_sheet_rows(
     rows: Iterator[list[str]],
     col_map: dict[str, int],
     source_label: str,
-    skip_set: frozenset[str],
     tables: dict[tuple[str, str], _TableAccum],
     skipped_system_seen: set[str],
     result: InfoSchemaResult,
@@ -387,7 +363,7 @@ def _consume_sheet_rows(
         if not (schema and table_name and col_name):
             continue
         result.rows_read += 1
-        if schema.lower() in skip_set:
+        if schema.lower() in SYSTEM_SCHEMAS:
             result.rows_skipped_system += 1
             skipped_system_seen.add(schema)
             continue
@@ -448,76 +424,43 @@ def _consume_sheet_rows(
         accum.rows.append((sort_ord, row_seq, column))
 
 
-def _is_xlsx_file(path: Path) -> bool:
-    if path.suffix.lower() in {".xlsx", ".xlsm", ".xltx", ".xltm"}:
-        return True
-    with path.open("rb") as fh:
-        head = fh.read(4)
-    return head.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"))
-
-
-def parse_info_schema(
-    path: Path,
-    *,
-    skip_schemas: Collection[str] | None = DEFAULT_SYSTEM_SCHEMAS,
-    snapshot: str = "",
-) -> InfoSchemaResult:
-    """Parse a MySQL `information_schema.COLUMNS` `.xlsx` or `.csv` export into `Table` models."""
+def parse_info_schema(path: Path, *, snapshot: str = "") -> InfoSchemaResult:
+    """Parse a MySQL `information_schema.COLUMNS` `.xlsx` workbook into `Table` models."""
     if not path.is_file():
         raise InfoSchemaError(f"information_schema input must name an existing file: {path}")
 
-    skip_set = frozenset(s.strip().lower() for s in (skip_schemas or ()) if s.strip())
     result = InfoSchemaResult()
     accum_map: dict[tuple[str, str], _TableAccum] = {}
     skipped_system_seen: set[str] = set()
 
-    if _is_xlsx_file(path):
-        try:
-            with zipfile.ZipFile(path, "r") as archive:
-                names = set(archive.namelist())
-                sheets = _workbook_sheets(archive)
-                shared_strings: list[str] | None = None
-                for sheet_name, part in sheets:
-                    result.sheets_scanned += 1
-                    if shared_strings is None:
-                        if "xl/sharedStrings.xml" in names:
-                            shared_strings = _read_shared_strings(archive, "xl/sharedStrings.xml")
-                        else:
-                            shared_strings = []
-                    row_iter = _iter_xlsx_rows(archive, part, shared_strings)
-                    col_map = _find_header(row_iter)
-                    if col_map is None:
-                        result.skipped_sheets.append(sheet_name)
-                        continue
-                    result.catalog_sheets.append(sheet_name)
-                    _consume_sheet_rows(
-                        row_iter,
-                        col_map,
-                        f"{path.name}#{sheet_name}",
-                        skip_set,
-                        accum_map,
-                        skipped_system_seen,
-                        result,
-                    )
-        except zipfile.BadZipFile as exc:
-            raise InfoSchemaError(f"invalid XLSX archive {path.name!r}: {exc}") from exc
-    else:
-        result.sheets_scanned = 1
-        row_iter = _iter_csv_rows(path)
-        col_map = _find_header(row_iter)
-        if col_map is None:
-            result.skipped_sheets.append(path.name)
-        else:
-            result.catalog_sheets.append(path.name)
-            _consume_sheet_rows(
-                row_iter,
-                col_map,
-                path.name,
-                skip_set,
-                accum_map,
-                skipped_system_seen,
-                result,
-            )
+    try:
+        with zipfile.ZipFile(path, "r") as archive:
+            names = set(archive.namelist())
+            sheets = _workbook_sheets(archive)
+            shared_strings: list[str] | None = None
+            for sheet_name, part in sheets:
+                result.sheets_scanned += 1
+                if shared_strings is None:
+                    if "xl/sharedStrings.xml" in names:
+                        shared_strings = _read_shared_strings(archive, "xl/sharedStrings.xml")
+                    else:
+                        shared_strings = []
+                row_iter = _iter_xlsx_rows(archive, part, shared_strings)
+                col_map = _find_header(row_iter)
+                if col_map is None:
+                    result.skipped_sheets.append(sheet_name)
+                    continue
+                result.catalog_sheets.append(sheet_name)
+                _consume_sheet_rows(
+                    row_iter,
+                    col_map,
+                    f"{path.name}#{sheet_name}",
+                    accum_map,
+                    skipped_system_seen,
+                    result,
+                )
+    except zipfile.BadZipFile as exc:
+        raise InfoSchemaError(f"invalid XLSX archive {path.name!r}: {exc}") from exc
 
     if not result.catalog_sheets:
         raise InfoSchemaError(

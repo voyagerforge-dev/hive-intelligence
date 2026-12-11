@@ -113,7 +113,7 @@ def test_unsupported_worksheet_compression_still_detects_as_xlsx(tmp_path):
     assert found.defect is None
 
 
-def test_default_password_encrypted_information_schema_xlsx_is_detected(tmp_path):
+def test_default_password_encrypted_information_schema_xlsx_stays_xlsx(tmp_path):
     plain = tmp_path / "plain_catalog.xlsx"
     plain.write_bytes(_catalog_xlsx_bytes(shared_strings=True))
     locked = tmp_path / "locked_catalog.xlsx"
@@ -125,7 +125,7 @@ def test_default_password_encrypted_information_schema_xlsx_is_detected(tmp_path
     locked.write_bytes(out.getvalue())
 
     found = detect(locked)
-    assert found.format == "information-schema-xlsx"
+    assert found.format == "xlsx"
     assert found.defect is None
     assert any("protected but readable" in e for e in found.evidence)
     assert b.locked_office(tmp_path / "ordinary_locked.xlsx", "xlsx", "VelvetSweatshop").is_file()

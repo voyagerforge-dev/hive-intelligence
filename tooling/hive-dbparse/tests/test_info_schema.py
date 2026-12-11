@@ -1,4 +1,4 @@
-"""Offline unit tests for the MySQL `information_schema.COLUMNS` spreadsheet and CSV importer.
+"""Offline unit tests for the MySQL `information_schema.COLUMNS` spreadsheet importer.
 
 All workbooks are synthetic and built in memory with Python's standard library `zipfile`.
 """
@@ -275,37 +275,12 @@ def test_ordinal_position_falls_back_to_row_order_when_missing(tmp_path: Path):
     assert len(parsed.tables) == 1
     assert [c.name for c in parsed.tables[0].columns] == ["zeta", "alpha", "middle"]
 
-
-def test_csv_and_tsv_exports_are_supported(tmp_path: Path):
-    csv_path = tmp_path / "columns.csv"
-    csv_path.write_text(
-        "TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,ORDINAL_POSITION,IS_NULLABLE,DATA_TYPE,COLUMN_TYPE,COLUMN_KEY,EXTRA,COLUMN_COMMENT\n"
-        "mysql,user,Host,1,NO,char,char(255),PRI,,system row\n"
-        "inventory_db,bins,bin_code,2,NO,varchar,varchar(32),UNI,,Bin code\n"
-        "inventory_db,bins,bin_id,1,NO,bigint,bigint,PRI,auto_increment,Primary key\n",
-        encoding="utf-8",
-    )
-    out = tmp_path / "out_csv"
-    report = run_info_schema(csv_path, out, product="widgets")
-    assert report.counts == {"table": {"parsed": 1, "emitted": 1}}
-    assert report.rows_skipped_system == 1
-    card = (out / "tables" / "inventory_db" / "bins.md").read_text(encoding="utf-8")
-    col_names = [line.split("|")[1].strip() for line in card.splitlines() if line.startswith("| ")][1:]
-    assert col_names == ["bin_id", "bin_code"]
+    out = tmp_path / "out"
+    run_info_schema(xlsx, out)
+    card = (out / "tables" / "core" / "items.md").read_text(encoding="utf-8")
+    assert "| zeta | int |  |  |  |  |  |" in card
+    assert "## Primary key\nunknown" in card
     assert "snapshot:" not in card
-
-    tsv_path = tmp_path / "columns.tsv"
-    tsv_path.write_text(
-        "TABLE_SCHEMA\tTABLE_NAME\tCOLUMN_NAME\tDATA_TYPE\n"
-        "inventory_db\tzones\tzone_id\tint\n",
-        encoding="utf-8",
-    )
-    out_tsv = tmp_path / "out_tsv"
-    tsv_report = run_info_schema(tsv_path, out_tsv, product="widgets")
-    assert tsv_report.counts == {"table": {"parsed": 1, "emitted": 1}}
-    zones = (out_tsv / "tables" / "inventory_db" / "zones.md").read_text(encoding="utf-8")
-    assert "| zone_id | int |  |  |  |  |  |" in zones
-    assert "## Primary key\nunknown" in zones
 
 
 def test_type_without_column_type_never_invents_a_modifier(tmp_path: Path):
@@ -319,17 +294,25 @@ def test_type_without_column_type_never_invents_a_modifier(tmp_path: Path):
         ("decimal", "", "10", "2", "decimal(10,2)"),
         ("bit", "", "8", "", "bit(8)"),
     ]
-    csv_path = tmp_path / "columns.csv"
-    csv_path.write_text(
-        "TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE,"
-        "CHARACTER_MAXIMUM_LENGTH,NUMERIC_PRECISION,NUMERIC_SCALE\n"
-        + "".join(
-            f"s,t,c{i},{data_type},{length},{precision},{scale}\n"
-            for i, (data_type, length, precision, scale, _) in enumerate(cases)
-        ),
-        encoding="utf-8",
+    header = [
+        "TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "DATA_TYPE",
+        "CHARACTER_MAXIMUM_LENGTH", "NUMERIC_PRECISION", "NUMERIC_SCALE",
+    ]
+    xlsx = tmp_path / "columns.xlsx"
+    xlsx.write_bytes(
+        _build_xlsx(
+            {
+                "Catalog": [
+                    header,
+                    *(
+                        ["s", "t", f"c{i}", data_type, length, precision, scale]
+                        for i, (data_type, length, precision, scale, _) in enumerate(cases)
+                    ),
+                ]
+            }
+        )
     )
-    columns = parse_info_schema(csv_path).tables[0].columns
+    columns = parse_info_schema(xlsx).tables[0].columns
     assert [c.type_mysql for c in columns] == [expected for *_, expected in cases]
 
 
@@ -395,7 +378,7 @@ def test_relationship_path_traversal_is_refused(tmp_path: Path):
         parse_info_schema(xlsx)
 
 
-def test_cli_info_schema_snapshot_alias_system_schema_flags_and_determinism(
+def test_cli_info_schema_snapshot_and_determinism(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
     xlsx = tmp_path / "db_snapshot.xlsx"
@@ -405,7 +388,6 @@ def test_cli_info_schema_snapshot_alias_system_schema_flags_and_determinism(
                 "Columns": [
                     ["TABLE_SCHEMA", "TABLE_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "DATA_TYPE", "COLUMN_KEY"],
                     ["mysql", "user", "Host", 1, "char", "PRI"],
-                    ["staging_tmp", "scratch", "id", 1, "int", "PRI"],
                     ["billing_db", "invoices", "invoice_id", 1, "bigint", "PRI"],
                 ]
             }
@@ -420,17 +402,15 @@ def test_cli_info_schema_snapshot_alias_system_schema_flags_and_determinism(
             str(out1),
             "--product",
             "acme",
-            "--version",
+            "--snapshot",
             "v2025.01",
-            "--skip-schema",
-            "staging_tmp",
         ]
     )
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["counts"] == {"table": {"parsed": 1, "emitted": 1}}
     assert payload["snapshot"] == "v2025.01"
-    assert set(payload["skipped_system_schemas"]) == {"mysql", "staging_tmp"}
+    assert payload["skipped_system_schemas"] == ["mysql"]
 
     # Byte-identical second run.
     out2 = tmp_path / "out2"
@@ -445,8 +425,6 @@ def test_cli_info_schema_snapshot_alias_system_schema_flags_and_determinism(
                 "acme",
                 "--snapshot",
                 "v2025.01",
-                "--skip-schema",
-                "staging_tmp",
             ]
         )
         == 0
@@ -456,24 +434,6 @@ def test_cli_info_schema_snapshot_alias_system_schema_flags_and_determinism(
         out2 / "tables/billing_db/invoices.md"
     ).read_bytes()
     assert (out1 / "manifest.jsonl").read_bytes() == (out2 / "manifest.jsonl").read_bytes()
-
-    # --include-system-schemas keeps mysql.user.
-    out_all = tmp_path / "out_all"
-    assert (
-        main(
-            [
-                "--info-schema",
-                str(xlsx),
-                "--out",
-                str(out_all),
-                "--include-system-schemas",
-            ]
-        )
-        == 0
-    )
-    payload_all = json.loads(capsys.readouterr().out)
-    assert payload_all["counts"] == {"table": {"parsed": 3, "emitted": 3}}
-    assert (out_all / "tables/mysql/user.md").is_file()
 
 
 def test_cli_rejects_incompatible_mode_flags(tmp_path: Path):

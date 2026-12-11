@@ -8,19 +8,17 @@ Narrative version: [database objects](../guides/database-objects.md).
 
 ```bash
 hivedbparse --src <ddl-tree> --out <output-dir> [--product NAME] [--limit-modules N]
-hivedbparse --info-schema <export.xlsx|export.csv> --out <output-dir> [--product NAME] [--snapshot LABEL]
+hivedbparse --info-schema <export.xlsx> --out <output-dir> [--product NAME] [--snapshot LABEL]
 ```
 
 | Option | Does |
 |---|---|
 | `--src` | root of the Oracle and DB2 DDL tree (mutually exclusive with `--info-schema`) |
-| `--info-schema` | MySQL `information_schema.COLUMNS` `.xlsx` workbook or `.csv`/`.tsv` export |
+| `--info-schema` | MySQL `information_schema.COLUMNS` `.xlsx` workbook |
 | `--out` | where cards and the manifest go |
 | `--product` | card id prefix and `product` facet, default `db`. Set it - see [naming the product](#naming-the-product) |
 | `--limit-modules` | cap files per dialect and kind, for a DDL smoke run |
-| `--snapshot`, `--version` | label historical `information_schema.COLUMNS` imports in card frontmatter, title and tags |
-| `--include-system-schemas` | keep built-in MySQL system schemas during `--info-schema` import |
-| `--skip-schema` | skip an extra schema during `--info-schema` import (repeatable) |
+| `--snapshot` | label an `information_schema.COLUMNS` import in card frontmatter, title and tags |
 
 ## The flow
 
@@ -92,16 +90,15 @@ An unparsed construct is a parser bug to fix, not a file to exclude.
 
 ## MySQL information_schema.COLUMNS imports
 
-`hivedbparse --info-schema` converts MySQL `information_schema.COLUMNS` spreadsheets (`.xlsx`) and delimited text exports (`.csv`, `.tsv`) into per-table `dbobject` cards.
+`hivedbparse --info-schema` converts MySQL `information_schema.COLUMNS` spreadsheets (`.xlsx`) into per-table `dbobject` cards.
 
-The importer uses only the Python standard library (`zipfile`, streaming `xml.etree.ElementTree.iterparse` and `csv`).
+The importer uses only the Python standard library (`zipfile` and streaming `xml.etree.ElementTree.iterparse`).
 It refuses any XML member that declares `<!DOCTYPE` or exceeds its byte limit.
 
 - **Catalog sheets:** Code scans each worksheet for a header row with `TABLE_SCHEMA`, `TABLE_NAME`, `COLUMN_NAME` and `DATA_TYPE` (case-insensitive).
   Code skips scratch sheets without those columns and lists them in the run summary.
   A workbook with no catalog sheet fails the run.
-- **Schema filtering:** Code skips built-in MySQL system schemas (`information_schema`, `mysql`, `performance_schema`, `sys`) by default.
-  Pass `--include-system-schemas` to keep them, or `--skip-schema NAME` to skip extra schemas.
+- **Schema filtering:** Code skips built-in MySQL system schemas (`information_schema`, `mysql`, `performance_schema`, `sys`).
 - **Grouping and order:** Code groups columns by `(TABLE_SCHEMA, TABLE_NAME)` and sorts them by `ORDINAL_POSITION`.
   Rows without a numeric `ORDINAL_POSITION` keep their source order.
 - **Metadata:** Cards keep `COLUMN_TYPE`, `IS_NULLABLE`, `COLUMN_KEY`, `COLUMN_DEFAULT`, `EXTRA` and `COLUMN_COMMENT`.
@@ -110,7 +107,10 @@ It refuses any XML member that declares `<!DOCTYPE` or exceeds its byte limit.
   Without `IS_NULLABLE`, the Null cell is empty. Without `COLUMN_KEY`, the primary key reads `unknown`.
 - **Output and snapshots:** Cards land under `<out>/tables/<schema>/<table>.md` with id `<product>/db/tables/<schema>/<table>`.
   Frontmatter includes `type: dbobject`, `kind: table`, `product`, `schema`, `table`, `platform: [mysql]` and `sources`.
-  Pass `--snapshot LABEL` (or `--version LABEL`) to tag historical snapshots in the title, frontmatter, tags and `manifest.jsonl`.
+  Pass `--snapshot LABEL` to tag the snapshot in the title, frontmatter, tags and `manifest.jsonl`.
+- **One snapshot per corpus:** A corpus holds one active catalog snapshot per table. The label is not part of the card id or path.
+  If you import a newer snapshot into the same `--out`, it replaces the cards of the previous snapshot in place. Card ids stay stable across catalog upgrades.
+  The importer does not delete the card of a table that the newer export no longer holds.
 
 ## Modules
 
@@ -120,7 +120,7 @@ It refuses any XML member that declares `<!DOCTYPE` or exceeds its byte limit.
 | `parse_tables.py` | `CREATE TABLE` to `Table` via AST, with token-level fallbacks for storage and constraint noise |
 | `parse_aux.py` | attach comments, foreign keys, indexes and sequences onto existing tables |
 | `parse_plsql.py` | slice routine units by tokenizer boundary detection; bodies captured verbatim |
-| `parse_info_schema.py` | stream MySQL `information_schema.COLUMNS` `.xlsx` and `.csv` exports into `Table` models |
+| `parse_info_schema.py` | stream MySQL `information_schema.COLUMNS` `.xlsx` workbooks into `Table` models |
 | `reconcile.py` | union the two dialect runs into one dialect-tagged model per object |
 | `emit.py` | render cards and manifest lines |
 | `run.py` | walk, parse, reconcile, write, gate |
