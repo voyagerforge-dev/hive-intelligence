@@ -213,8 +213,8 @@ changed, and who changed it, which is the audit trail that makes a curated corpu
 
 ### dbobject
 
-Generated with no model involved: by [`hive-dbparse`](../guides/database-objects.md) from schema
-DDL, and by [`hive-apispec`](../reference/hive-apispec.md) from API specifications. These are
+Generated with no model involved: by [`hive-dbparse`](../guides/database-objects.md) from database
+schemas, and by [`hive-apispec`](../reference/hive-apispec.md) from API specifications. These are
 excluded from the concept index and resolved on demand, because a schema of any size would otherwise
 swamp everything else. See [database objects](../guides/database-objects.md), and for API records
 [where to put them](../reference/hive-apispec.md#where-to-put-the-records).

@@ -101,6 +101,8 @@ It refuses any XML member that declares `<!DOCTYPE` or exceeds its byte limit.
 - **Schema filtering:** Code skips built-in MySQL system schemas (`information_schema`, `mysql`, `performance_schema`, `sys`).
 - **Grouping and order:** Code groups columns by `(TABLE_SCHEMA, TABLE_NAME)` and sorts them by `ORDINAL_POSITION`.
   Rows without a numeric `ORDINAL_POSITION` keep their source order.
+  Code ignores a row with no schema, table or column name.
+  If a column repeats, code keeps the first row and logs the repeat in `conflicts.log`.
 - **Metadata:** Cards keep `COLUMN_TYPE`, `IS_NULLABLE`, `COLUMN_KEY`, `COLUMN_DEFAULT`, `EXTRA` and `COLUMN_COMMENT`.
   Without `COLUMN_TYPE`, code uses `DATA_TYPE`. It adds the length for `char` and `binary` types, and the precision for `decimal` and `bit`.
   Columns with `COLUMN_KEY` set to `PRI` populate `## Primary key`.
@@ -217,7 +219,7 @@ safe YAML.
 
 ## Tests
 
-Fakes and DDL fixtures only. No database is needed, because the parser reads SQL text. Use
+Fakes, DDL fixtures and generated workbooks only. No database is needed, because the parsers read files. Use
 `uv run pytest --collect-only -q` in `tooling/hive-dbparse/` for the current inventory rather
 than a count written down here.
 

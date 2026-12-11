@@ -1,6 +1,6 @@
 # Database objects
 
-`hive-dbparse` turns schema DDL into cards. No model is involved at any point.
+`hive-dbparse` turns database schemas into cards. No model is involved at any point.
 
 ```bash
 cd tooling/hive-dbparse
@@ -10,8 +10,11 @@ uv run hivedbparse --src /path/to/ddl --out /path/to/output
 Options: `--src` is the DDL tree root, `--out` is where cards and the manifest go, and
 `--limit-modules` caps files per dialect and kind for a smoke run.
 
-Oracle and DB2 dialects are supported. Parsing is done with a SQL AST parser, so what lands in a
+Oracle and DB2 DDL dialects are supported. Parsing is done with a SQL AST parser, so what lands in a
 card is what the DDL says.
+
+A MySQL `information_schema.COLUMNS` workbook is the other input. It has its own options and card
+content: see [the MySQL import](../reference/hive-dbparse.md#mysql-information_schemacolumns-imports).
 
 ## Why no model
 

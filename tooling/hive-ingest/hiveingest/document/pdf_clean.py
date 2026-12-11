@@ -221,14 +221,14 @@ def _gutter_columns(lines: Sequence[str]) -> list[list[str]]:
     numbers: list[int] = []
     for at, line in enumerate(lines):
         item = _parse_gutter_line(line)
-        bare = item is not None and not item.body.strip()
-        if bare and (not numbers or item.num == numbers[-1] + 1):
-            numbers.append(item.num)
+        bare = item.num if item is not None and not item.body.strip() else None
+        if bare is not None and (not numbers or bare == numbers[-1] + 1):
+            numbers.append(bare)
             continue
         if len(numbers) >= _MIN_GUTTER_RUN:
             code = lines[at : at + len(numbers)]
             columns.append([f"{number} {body}" for number, body in zip(numbers, code)])
-        numbers = [item.num] if bare else []
+        numbers = [] if bare is None else [bare]
     return columns
 
 

@@ -592,7 +592,9 @@ columns, types, keys, stored procedures.
 **This is a different mechanism from stages 1 and 2.** Concept cards are *distilled by a model*
 from messy prose, which involves judgment and paraphrase. Schema is exact and must stay exact, so
 this tier is produced by a **deterministic parser with no model in the loop**, and its output is
-verbatim. The engine is **sqlglot**: a real dialect-aware tokenizer and AST, never regex.
+verbatim. The engine for DDL is **sqlglot**: a real dialect-aware tokenizer and AST, never regex.
+A MySQL catalog workbook takes
+[a separate path](../reference/hive-dbparse.md#mysql-information_schemacolumns-imports).
 
 ```mermaid
 ---

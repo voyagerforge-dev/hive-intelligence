@@ -1,5 +1,8 @@
 """End-to-end runner: an Oracle and DB2 DDL tree -> OKF `dbobject` cards + manifest.
 
+`run_info_schema` is the separate path for a MySQL `information_schema.COLUMNS`
+workbook. The rest of this docstring describes the DDL path (`run`).
+
 Walks three locations per dialect: `DBScripts/Product/*.sql` (module files,
 non-recursive), the `DBScripts/Seed/Product/<module>/` base-schema catalogs
 (whose tables are disjoint from the module files; see `_dialect_table_files`),
