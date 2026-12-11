@@ -681,6 +681,7 @@ cleaners before masking:
 
 - **Code-block gutter numbers:** Code detects three or more consecutive incrementing integers (`k`, `k+1`, `k+2`, ...) before code, SQL, JSON or brace-delimited lines.
   At least two lines of the run must read as code, also inside a code block.
+  A line that starts like an English sentence, such as `Open Settings -> Users`, does not read as code.
   It strips only the gutter number and separator space.
   It keeps indentation, numbered prose lists (`1. Step one`), dates, quantities and Markdown tables unchanged.
 - **Tag pill `/g0` separators:** Code replaces standalone `/g0` tokens between labels with `, ` and removes leading or trailing `/g0` tokens.

@@ -59,6 +59,7 @@ _METHOD_CALL_RE = re.compile(r"\b[A-Za-z_]\w*\.[A-Za-z_]\w*\s*\(")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][\w.]*\s*=\s*(?:['\"\d\[{(]|[A-Za-z_]\w*)")
 _QUOTED_DELIM_RE = re.compile(r"""['"][^'"\n]*['"]\s*[,;)\]]+$""")
 _BRACES_RE = re.compile(r"[{}]")
+_SENTENCE_START_RE = re.compile(r"^[A-Z][A-Za-z'’-]*[,:]?\s")
 _PROSE_SENTENCE_RE = re.compile(r"^[A-Z][a-z]+(?:\s+[A-Za-z,'-]+){3,}[.?!]\s*$")
 _CODE_SIGNAL_CHARS = frozenset("{}[];=()")
 
@@ -114,7 +115,12 @@ def _looks_like_code_line(body: str) -> bool:
         or _SQL_UPPER_RE.match(stripped)
         or _SQL_CLAUSE_RE.match(stripped)
         or _LANG_DECL_RE.match(stripped)
-        or _CODE_OP_RE.search(stripped)
+    ):
+        return True
+    if _SENTENCE_START_RE.match(stripped):
+        return False
+    if (
+        _CODE_OP_RE.search(stripped)
         or _METHOD_CALL_RE.search(stripped)
         or _ASSIGN_RE.match(stripped)
         or _QUOTED_DELIM_RE.search(stripped)

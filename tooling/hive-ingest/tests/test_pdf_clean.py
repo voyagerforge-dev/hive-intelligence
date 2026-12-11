@@ -127,18 +127,33 @@ def test_pdf_record_cleans_inline_and_split_code_gutters_but_leaves_non_pdf_alon
         "1 Set max_retries = 5 in the config\n2 Set timeout = 30 in the config\n3 Restart the dispatcher",
         "1 Select Orders from the menu\n2 Select Waves from the toolbar\n3 Click Release",
         '1 Click "Save", then close\n2 Click "Apply", then wait\n3 Restart the dispatcher',
+        "1 Open Settings -> Users\n2 Click Add -> New user\n3 Save",
+        "1 Call client.connect() first\n2 Then call client.send(data)\n3 Finally call client.close()",
+        "1 Run SELECT * FROM orders;\n2 Then DELETE FROM tmp;\n3 Commit the work",
     ],
 )
 def test_strip_code_gutter_keeps_numbered_data_and_steps(numbered: str, is_code_block: bool):
     assert strip_code_gutter(numbered, is_code_block=is_code_block) == numbered
 
 
-def test_pdf_record_keeps_numbers_of_steps_that_arrive_as_separate_paragraphs():
-    steps = [
-        "1 Set max_retries = 5 in the config",
-        "2 Set timeout = 30 in the config",
-        "3 Restart the dispatcher",
-    ]
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [
+            "1 Set max_retries = 5 in the config",
+            "2 Set timeout = 30 in the config",
+            "3 Restart the dispatcher",
+        ],
+        ["1 Open Settings -> Users", "2 Click Add -> New user", "3 Save"],
+        [
+            "1 Call client.connect() first",
+            "2 Then call client.send(data)",
+            "3 Finally call client.close()",
+        ],
+        ["1 Run SELECT * FROM orders;", "2 Then DELETE FROM tmp;", "3 Commit the work"],
+    ],
+)
+def test_pdf_record_keeps_numbers_of_steps_that_arrive_as_separate_paragraphs(steps: list[str]):
     doc = Doc()
     doc.page(1)
     doc.heading("Setup", page=1)

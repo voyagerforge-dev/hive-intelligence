@@ -10,7 +10,6 @@ import pytest
 from hiveingest.detect import detect, extension_mismatch
 from hiveingest.jobs import JobStore
 from hiveingest.scan import scan_folder
-from tests import builders as b
 from tests import xlsxbuild as x
 
 
@@ -117,7 +116,7 @@ def test_default_password_encrypted_information_schema_xlsx_stays_xlsx(tmp_path)
     plain = tmp_path / "plain_catalog.xlsx"
     plain.write_bytes(_catalog_xlsx_bytes(shared_strings=True))
     locked = tmp_path / "locked_catalog.xlsx"
-    # Encrypt using Excel's default password, just like builders.locked_office.
+    # Encrypt using Excel's default password.
     out = io.BytesIO()
     with plain.open("rb") as fh:
         office = msoffcrypto.OfficeFile(fh)
@@ -128,4 +127,3 @@ def test_default_password_encrypted_information_schema_xlsx_stays_xlsx(tmp_path)
     assert found.format == "xlsx"
     assert found.defect is None
     assert any("protected but readable" in e for e in found.evidence)
-    assert b.locked_office(tmp_path / "ordinary_locked.xlsx", "xlsx", "VelvetSweatshop").is_file()

@@ -111,7 +111,7 @@ class RunReport:
 
 @dataclass
 class InfoSchemaRunReport:
-    """Run summary for a MySQL `information_schema.COLUMNS` spreadsheet or CSV import."""
+    """Run summary for a MySQL `information_schema.COLUMNS` spreadsheet import."""
 
     counts: dict[str, dict[str, int]] = field(
         default_factory=lambda: {"table": {"parsed": 0, "emitted": 0}}

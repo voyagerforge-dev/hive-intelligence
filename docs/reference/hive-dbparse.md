@@ -235,10 +235,13 @@ Foreign keys render as links to the referenced table's card, so the schema graph
 rather than a flat listing.
 
 The job atomically replaces `.hive-schema.run.json` in the output directory. The version 1
-record names `database_schema`, gives UTC start and finish times, the DDL root, product, module
-limit and count of files read, and counts actual card writes. A failed verification gate still
-writes a `failed` record, with reason counts but no SQL snippets, and raises the original error.
-A record that cannot be written is logged as a warning and skipped; it never fails the job.
+record names `database_schema`, gives UTC start and finish times and the product, and counts actual
+card writes. For `--src`, `input` also holds the DDL root, the module limit and, as `item_count`,
+the number of files read. For `--info-schema`, `input` holds the workbook path,
+`mode: information_schema`, the snapshot label or null and, as `item_count`, the number of sheets
+scanned. A failed verification gate or a failed import still writes a `failed` record, with reason
+counts but no SQL snippets, and raises the original error. A record that cannot be written is logged
+as a warning and skipped; it never fails the job.
 
 ## Re-running
 
