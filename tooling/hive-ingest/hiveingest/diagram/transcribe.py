@@ -21,10 +21,11 @@ from hiveingest.diagram.resolve import (
     SECRET_WHY,
     WAIT_TRANSCRIPTION,
     Picture,
+    _is_table,
     reads_secret,
 )
 from hiveingest.diagram.state import DiagramState
-from hiveingest.docling import ConversionError, DoclingReader
+from hiveingest.docling import ConversionError, ConverterUnavailable, DoclingReader
 from hiveingest.excerpt import bounded
 from hiveingest.extraction import RUNNING
 from hiveingest.jobs import Job, JobStore
@@ -170,11 +171,13 @@ def _checked(given: Mapping[str, Any], waiting: Mapping[str, Picture],
 
 @dataclass(frozen=True)
 class _OcrParts:
-    """What Docling read in a picture: loose lines, table grids, and form fields."""
+    """What OCR read in a picture: loose lines, table grids, form fields, and optional converter
+    metadata."""
 
     lines: list[str]
     tables: list[dict[str, Any]]
     forms: list[str]
+    converter: dict[str, str] | None = None
 
 
 def _int(value: object) -> int | None:
@@ -183,13 +186,15 @@ def _int(value: object) -> int | None:
 
 def _table_cell(cell: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    for source, target in (
-        ("start_row_offset_idx", "row"),
-        ("start_col_offset_idx", "col"),
+    for sources, target in (
+        (("row", "start_row_offset_idx"), "row"),
+        (("col", "start_col_offset_idx"), "col"),
     ):
-        number = _int(cell.get(source))
-        if number is not None:
-            out[target] = number
+        for source in sources:
+            number = _int(cell.get(source))
+            if number is not None:
+                out[target] = number
+                break
     for span in ("row_span", "col_span"):
         number = _int(cell.get(span))
         if number is not None and number > 1:
@@ -208,6 +213,38 @@ def _cell_order(cell: Mapping[str, Any]) -> tuple[int, int, int]:
     if row is not None and col is not None:
         return (0, row, col)
     return (1, row if row is not None else 0, col if col is not None else 0)
+
+
+def normalize_reader_tables(raw_tables: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Normalize PaddleOCR-VL table grids to compact sorted `(row, col)` cells, omitting default
+    keys."""
+    tables: list[dict[str, Any]] = []
+    for table in raw_tables:
+        if not isinstance(table, Mapping):
+            continue
+        cells = [_table_cell(c) for c in table.get("cells") or [] if isinstance(c, Mapping)]
+        if not cells:
+            continue
+        cells.sort(key=_cell_order)
+        entry: dict[str, Any] = {}
+        for key in ("num_rows", "num_cols"):
+            number = _int(table.get(key))
+            if number is not None:
+                entry[key] = number
+        entry["cells"] = cells
+        tables.append(entry)
+    return tables
+
+
+def _region_texts(regions: Sequence[Mapping[str, Any]]) -> list[str]:
+    texts: list[str] = []
+    for region in regions:
+        if not isinstance(region, Mapping):
+            continue
+        text = region.get("text")
+        if isinstance(text, str) and text.strip():
+            texts.append(text)
+    return texts
 
 
 def _read_tables(document: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -234,7 +271,8 @@ def _read_tables(document: Mapping[str, Any]) -> list[dict[str, Any]]:
     return tables
 
 
-def _read_ocr(document: Mapping[str, Any]) -> _OcrParts:
+def _read_ocr(document: Mapping[str, Any],
+              converter: dict[str, str] | None = None) -> _OcrParts:
     """Every text of a converted picture: its lines, the tables that Docling saw in it,
     and the fields of its forms."""
     lines = [str(text) for t in document.get("texts") or [] if (text := t.get("text"))]
@@ -244,18 +282,65 @@ def _read_ocr(document: Mapping[str, Any]) -> _OcrParts:
         for item in document.get(kind) or []:
             forms += [str(text) for c in (item.get("graph") or {}).get("cells") or []
                       if (text := c.get("text"))]
-    return _OcrParts(lines=lines, tables=tables, forms=forms)
+    return _OcrParts(lines=lines, tables=tables, forms=forms, converter=converter)
 
 
-def _ocr(job: Job, picture: Picture, reader: DoclingReader) -> _OcrParts:
-    data, extension = images.for_reader((job.ledger_path.parent / str(picture.view)).read_bytes())
+def read_table_ocr(raw_bytes: bytes, reader: DoclingReader) -> _OcrParts:
+    """Read a table picture via `POST /v1/picture/table` when `paddleocr_vl` is advertised,
+    checking `finish_reason == 'stop'`, and falling back automatically to Docling when
+    unavailable or on non-stop finish reasons or errors."""
+    fallback_reason = ""
+    if reader.has_feature("paddleocr_vl"):
+        try:
+            read = reader.read_picture_table(raw_bytes)
+        except ConversionError as error:
+            fallback_reason = str(error)
+        else:
+            if read.finish_reason != "stop":
+                fallback_reason = (
+                    f"paddleocr_vl returned finish_reason={read.finish_reason!r}"
+                )
+            else:
+                tables = normalize_reader_tables(read.tables)
+                lines = _region_texts(read.layout_regions)
+                if tables or lines:
+                    return _OcrParts(
+                        lines=lines,
+                        tables=tables,
+                        forms=[],
+                        converter=dict(read.converter),
+                    )
+                fallback_reason = "paddleocr_vl returned no table or text"
+    data, extension = images.for_reader(raw_bytes)
     try:
+        conversion = reader.convert(data, extension)
+    except (ConversionError, ConverterUnavailable) as error:
+        if fallback_reason:
+            raise ConversionError(f"{fallback_reason}; Docling fallback failed: {error}") from error
+        raise
+    converter: dict[str, str] | None = None
+    if conversion.converter.get("via") == "reader" or fallback_reason:
+        converter = dict(conversion.converter)
+        if fallback_reason:
+            converter["fallback_reason"] = fallback_reason
+    return _read_ocr(conversion.document, converter=converter)
+
+
+def _ocr(job: Job, picture: Picture, reader: DoclingReader, *,
+         prefer_table: bool = False) -> _OcrParts:
+    raw_bytes = (job.ledger_path.parent / str(picture.view)).read_bytes()
+    try:
+        if prefer_table and reader.has_feature("paddleocr_vl"):
+            return read_table_ocr(raw_bytes, reader)
+        data, extension = images.for_reader(raw_bytes)
         conversion = reader.convert(data, extension)
     except ConversionError as error:
         raise TranscriptionError(
             f"{picture.id}: OCR could not read the picture, so its labels cannot be checked: "
             f"{masking.message(error)}") from error
-    return _read_ocr(conversion.document)
+    converter = (dict(conversion.converter)
+                 if conversion.converter.get("via") == "reader" else None)
+    return _read_ocr(conversion.document, converter=converter)
 
 
 def _file_texts(job: Job, picture: Picture) -> list[str]:
@@ -343,10 +428,15 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
         taken: set[str] = set()
         checked = [_checked(given, waiting, taken) for given in items]
         content = [(p, t) for p, t in checked if t["kind"] != DECORATION_CHOICE]
-        if content:
+        has_paddle = reader.has_feature("paddleocr_vl")
+
+        def wants_table(picture: Picture, given: Mapping[str, Any]) -> bool:
+            return given["kind"] == "table" or _is_table(picture)
+
+        if content and (not has_paddle or any(not wants_table(p, t) for p, t in content)):
             reader.require()
         # All pictures are read by OCR before anything is recorded.
-        ocr = {p.id: _ocr(job, p, reader) for p, _ in content}
+        ocr = {p.id: _ocr(job, p, reader, prefer_table=wants_table(p, t)) for p, t in content}
         taking = _Taking(store, job_id)
         numbers = len(state.transcriptions()) + len(state.unmasked())
         for picture, given in checked:
@@ -368,7 +458,7 @@ def transcribe_pictures(store: JobStore, job_id: str, reader: DoclingReader,
             labels += [e["label"] for e in found["edges"] if e["label"]]
             labels += [cell for row in found["rows"] for cell in row if cell] + found["labels"]
             missing = unfound(labels, _file_texts(job, picture), read)
-            state.save_ocr(picture.sha256, read, raw_ocr.tables)
+            state.save_ocr(picture.sha256, read, raw_ocr.tables, converter=raw_ocr.converter)
             state.add_transcription({
                 **found, "sha256": picture.sha256, "number": numbers,
                 "checked": [len(labels) - len(missing), len(labels)],

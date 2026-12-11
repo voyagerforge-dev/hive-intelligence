@@ -305,13 +305,13 @@ empty value. `scan` refuses an empty folder path.
 | `HIVE_INGEST_TYPESAFE_API_KEY` | unset | Hive's own Jev key. If it is unset, the pass entry named by `HIVE_INGEST_PASS_ENTRY` is read. `TYPESAFE_API_KEY` is not read. See [the key](hive-ingest.md#the-jev-key). |
 | `HIVE_INGEST_PASS_ENTRY` | `hive/typesafe-jev` | `pass` entry read when `HIVE_INGEST_TYPESAFE_API_KEY` is unset. Set this if your password store uses another path. |
 | `XDG_STATE_HOME` | unset | If set and absolute, the default `--jobs-dir` is `$XDG_STATE_HOME/hive-ingest/jobs` instead of `~/.local/state/hive-ingest/jobs`. |
-| `SSL_CERT_FILE` | unset | Optional private CA bundle honoured by Python's TLS context when connecting to `--docling-url`. |
+| `SSL_CERT_FILE` | unset | Optional private CA bundle honoured by Python's TLS context when connecting to `--reader-url` or `--docling-url`. |
 
-`--docling-url` names a docling-serve. It is empty by default, and empty means that no server gets
-a file: the optional local Docling converts. A value that is not an `http` or `https` URL is
-refused. `--docling-api-key-file` names a file that holds the API key of that server. A file that
-cannot be read, or that is empty, is refused. See [Docling](hive-ingest.md#docling). hive-ingest
-does not read hive-prep's `DOCLING_BASE`.
+`--reader-url` and `--docling-url` name the remote reader. Both are empty by default, and empty
+means that no server gets a file. See [the options](hive-ingest.md#run-it) and
+[Docling and the unified reader](hive-ingest.md#docling). A value that is not an `http` or `https`
+URL is refused, and so is an API key file that cannot be read or is empty. hive-ingest does not read
+hive-prep's `DOCLING_BASE`.
 
 ## Settings that have no default on purpose
 

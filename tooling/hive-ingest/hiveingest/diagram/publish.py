@@ -19,6 +19,7 @@ from hiveingest.diagram.resolve import (
     LABELS,
     PREVIEW,
     REJECT,
+    TABLE_READ,
     TRANSCRIPT,
     UNREAD,
     WRONG,
@@ -84,7 +85,7 @@ def _figure_verdict(picture: Picture, place: dict) -> dict[str, object]:
     if picture.state == DECORATION:
         return {"state": ledger.LEFT_OUT, "reason": f"decoration: {picture.reason}",
                 "actor": picture.actor, "diagram": None}
-    if picture.state in (TRANSCRIPT, LABELS, PREVIEW):
+    if picture.state in (TRANSCRIPT, LABELS, TABLE_READ, PREVIEW):
         return {"state": ledger.RECORDED, "reason": None, "actor": None,
                 "diagram": picture.record}
     if picture.state == UNREAD:

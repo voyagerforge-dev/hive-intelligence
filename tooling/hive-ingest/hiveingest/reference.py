@@ -47,6 +47,7 @@ from hiveingest.ladder import (
     RULE_WITHHELD_PICTURE,
     TEXT,
     TITLE_ROW,
+    UNVERIFIED,
     LadderError,
 )
 
@@ -585,7 +586,7 @@ def _read_decisions_file(
             ))
             continue
 
-        if choice is None:
+        if choice is None or choice == UNVERIFIED:
             continue
         if not is_safe_to_reuse(kind, actor, choice):
             skipped_unsafe += 1

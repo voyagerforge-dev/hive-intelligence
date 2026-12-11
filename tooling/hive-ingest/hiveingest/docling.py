@@ -18,9 +18,18 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx
+
+if TYPE_CHECKING:
+    from hiveingest.reader import (
+        Capabilities,
+        Classification,
+        PositionsRead,
+        TableRead,
+    )
 
 # The oldest release that is used, on a server and on this machine. docling-serve 1.41.0 ships it.
 OLDEST_DOCLING = "2.155.0"
@@ -225,19 +234,66 @@ class DoclingReader:
 
     def require(self) -> None:
         """Refuse when neither place can convert."""
+        setting = getattr(self.serve, "setting", URL_SETTING)
         reasons = [f"no docling-serve URL is configured ({URL_SETTING})"]
         if self.serve is not None:
             try:
                 self.serve.version()
                 return
             except ConversionError as error:
-                reasons = [f"{error} (from {URL_SETTING})"]
+                reasons = [f"{error} (from {setting})"]
         try:
             self.local.version()
         except ConversionError as error:
             raise ConverterUnavailable(
                 f"no Docling to convert with: {'; '.join([*reasons, str(error)])}. Give "
-                f"{URL_SETTING}, or install {LOCAL_EXTRA}.") from error
+                f"{setting}, or install {LOCAL_EXTRA}.") from error
+
+    def capabilities(self, *, refresh: bool = False) -> Capabilities | None:
+        """Return remote reader capabilities, or None when no remote server answers."""
+        if self.serve is None or not hasattr(self.serve, "capabilities"):
+            return None
+        try:
+            return self.serve.capabilities(refresh=refresh)  # type: ignore[no-any-return]
+        except ConversionError:
+            return None
+
+    def is_unified(self) -> bool:
+        """Whether the configured remote endpoint speaks the unified reader v1 API."""
+        caps = self.capabilities()
+        return bool(caps and caps.unified)
+
+    def uses_reader_url(self) -> bool:
+        """Whether the server was given as `--reader-url`. Refuses when it does not answer."""
+        if (self.serve is None or not hasattr(self.serve, "capabilities")
+                or getattr(self.serve, "setting", URL_SETTING) == URL_SETTING):
+            return False
+        try:
+            self.serve.capabilities(refresh=True)
+        except ConversionError as error:
+            raise ConverterUnavailable(
+                f"{error}. Nothing was decided: run again when the reader answers.") from error
+        return True
+
+    def has_feature(self, name: str) -> bool:
+        """Whether the configured remote reader advertises optional feature `name`."""
+        caps = self.capabilities()
+        return bool(caps and caps.unified and getattr(caps, name, False))
+
+    def classify_picture(self, data: bytes) -> Classification:
+        if self.serve is None or not hasattr(self.serve, "classify_picture"):
+            raise ConversionError("no unified reader with CLIP is configured")
+        return self.serve.classify_picture(data)  # type: ignore[no-any-return]
+
+    def read_picture_table(self, data: bytes) -> TableRead:
+        if self.serve is None or not hasattr(self.serve, "read_picture_table"):
+            raise ConversionError("no unified reader with PaddleOCR-VL is configured")
+        return self.serve.read_picture_table(data)  # type: ignore[no-any-return]
+
+    def read_picture_positions(self, data: bytes) -> PositionsRead:
+        if self.serve is None or not hasattr(self.serve, "read_picture_positions"):
+            raise ConversionError("no unified reader with PaddleOCR-VL is configured")
+        return self.serve.read_picture_positions(data)  # type: ignore[no-any-return]
 
     def convert(self, data: bytes, fmt: str) -> Conversion:
         self.require()

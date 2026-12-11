@@ -18,8 +18,10 @@ from hiveingest.ladder import (
     DISAGREEMENT,
     FAILED_CHECK,
     HANDLER,
+    HEADER_ROW,
     JEV,
     PLACEMENT,
+    TITLE_ROW,
     UNHANDLED_FILE,
     Decision,
 )
@@ -72,8 +74,16 @@ def _title(decision: Decision) -> str:
     if decision.kind == PLACEMENT:
         # A record gives many placements, so the file name alone does not tell them apart.
         placed = f"the place of {_line(decision.ref).rsplit('#', 1)[-1]} of {name}"
-    unhandled = ("No handler takes" if decision.kind == HANDLER
-                 else "No model may see a question about")
+    if decision.kind == HANDLER:
+        unhandled = (
+            "Needs a handler decision for"
+            if decision.options and decision.choice is None
+            else "No handler takes"
+        )
+    elif decision.kind in (HEADER_ROW, TITLE_ROW) and decision.excerpt is not None:
+        unhandled = "Needs a sheet decision for"
+    else:
+        unhandled = "No model may see a question about"
     title = {
         DISAGREEMENT: f"Jev and Claude disagree on {placed}",
         FAILED_CHECK: f"A check failed for {placed}",

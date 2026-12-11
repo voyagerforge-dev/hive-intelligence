@@ -29,6 +29,7 @@ from hiveingest.bloat import judge
 from hiveingest.credentials import holds_credentials, named_like_keys
 from hiveingest.detect import protected_but_readable
 from hiveingest.diagram.judge import judge as judge_diagrams
+from hiveingest.docling import DoclingReader
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     CODE,
@@ -44,6 +45,7 @@ from hiveingest.ladder import (
     OPEN,
     RESCAN,
     UNHANDLED_FILE,
+    WAITING_CLAUDE,
     Decision,
     LadderBug,
     LadderStopped,
@@ -203,7 +205,8 @@ def _unhandled(number: int, entry: dict[str, Any]) -> Decision:
 
 def _climb(decision: Decision, files: Sequence[dict[str, Any]], reading: Reading,
            jev: Callable[[], SystemOne], floors: Thresholds | None, model: str,
-           reference: ReferenceIndex | None = None) -> None:
+           reference: ReferenceIndex | None = None,
+           no_prewriting_llm: bool = False) -> None:
     """Take a new decision as far up the ladder as this run can."""
     if reading.changed:
         decision.step(CODE, "escalated", why=reading.changed, check="unchanged since the scan")
@@ -237,7 +240,13 @@ def _climb(decision: Decision, files: Sequence[dict[str, Any]], reading: Reading
                 return
         if reading.no_excerpt:
             decision.step(CODE, "escalated", why=reading.no_excerpt)
-            decision.to_claude(reading.no_excerpt)
+            if no_prewriting_llm:
+                decision.to_person(
+                    UNHANDLED_FILE, decision.disagreement_options,
+                    f"{reading.no_excerpt}; routed to person queue (no pre-writing LLM)",
+                )
+            else:
+                decision.to_claude(reading.no_excerpt)
         else:
             assert reading.state is not None
             if reading.masked:
@@ -245,11 +254,17 @@ def _climb(decision: Decision, files: Sequence[dict[str, Any]], reading: Reading
                               why=f"{len(reading.masked)} secret value(s) masked in the excerpt")
             decision.step(CODE, "escalated", why="no code rule settles it")
             decision.ask_jev(jev(), reading.state, INSTRUCTIONS, floors, model=model)
+            if no_prewriting_llm and decision.status == WAITING_CLAUDE:
+                decision.to_person(
+                    UNHANDLED_FILE, decision.disagreement_options,
+                    f"{decision.escalation}; routed to person queue (no pre-writing LLM)",
+                )
 
 
 def _ask_about_sheet(decision: Decision, jev: Callable[[], SystemOne],
                      floors: Thresholds | None, model: str,
-                     reference: ReferenceIndex | None = None) -> None:
+                     reference: ReferenceIndex | None = None,
+                     no_prewriting_llm: bool = False) -> None:
     assert decision.excerpt is not None
     if not decision.fingerprints:
         decision.fingerprints = fingerprints.sheet_fingerprints(
@@ -263,6 +278,11 @@ def _ask_about_sheet(decision: Decision, jev: Callable[[], SystemOne],
             return
     decision.ask_jev(jev(), decision.excerpt, questions.INSTRUCTIONS[decision.kind], floors,
                      model=model)
+    if no_prewriting_llm and decision.status == WAITING_CLAUDE:
+        decision.to_person(
+            UNHANDLED_FILE, list(decision.options),
+            f"{decision.escalation}; routed to person queue (no pre-writing LLM)",
+        )
 
 
 def _sheet_questions(job: Job) -> list[Decision]:
@@ -296,18 +316,23 @@ def _open_questions(job: Job) -> tuple[list[dict[str, Any]], list[list[dict[str,
 def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
            thresholds: Thresholds | None = None,
            *, model: str = MODEL,
-           reference: str | Path | ReferenceIndex | None = None) -> dict[str, object]:
-    """Run code, optional published decision reuse, and Jev over every open question of a job,
-    and return its summary: which handler takes a file, the open questions of the diagram run,
-    which passages of the grey zone of the records are bloat, and the sheet questions.
+           reference: str | Path | ReferenceIndex | None = None,
+           reader: DoclingReader | None = None,
+           no_prewriting_llm: bool | None = None) -> dict[str, object]:
+    """Run code, optional published decision reuse, local reader CLIP triage, and Jev over every
+    open question of a job, and return its summary: which handler takes a file, the open questions
+    of the diagram run, which passages of the grey zone of the records are bloat, and the sheet
+    questions.
 
     Each decision is saved as it is made, so a run that stops resumes where it was. `jev` is
     called only when a question first needs Jev.
     """
     require_calibrated_model(model)
     ref_index = load_reference(reference)
+    reader_url = reader is not None and reader.uses_reader_url()
+    llm_free = reader_url if no_prewriting_llm is None else no_prewriting_llm
     client: SystemOne | None = None
-    asked = transient = reused = 0
+    asked = transient = reused = clip_classified = 0
 
     def connected() -> SystemOne:
         nonlocal client
@@ -329,7 +354,8 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
         asked += last["actor"] == JEV and last.get("outcome") != "reused"
         transient += bool(last.get("transient"))
         reused += last.get("outcome") == "reused"
-        store.save_decision(job_id, decision)
+        if not (llm_free and last.get("transient")):
+            store.save_decision(job_id, decision)
 
     with store.locked(job_id):
         job = store.load(job_id)
@@ -344,13 +370,15 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                 for files, reading in _questions(root, group):
                     decision = _decision(number + 1, files)
                     climb(decision, partial(_climb, decision, files, reading, connected,
-                                            thresholds, model, ref_index))
+                                            thresholds, model, ref_index, llm_free))
                     number += 1
             diagrams = judge_diagrams(
-                store, job_id, connected, thresholds, model=model, reference=ref_index)
+                store, job_id, connected, thresholds, model=model, reference=ref_index,
+                reader=reader, no_prewriting_llm=llm_free)
             asked += diagrams["jev_asked"]
             transient += diagrams["jev_transient_errors"]
             reused += diagrams["reused"]
+            clip_classified += diagrams.get("clip_classified", 0)
             sent, failed, bloat_reused = judge.run(
                 store, job_id, connected, thresholds, model=model, reference=ref_index)
             asked += sent
@@ -358,11 +386,13 @@ def decide(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             reused += bloat_reused
             for decision in _sheet_questions(job):
                 climb(decision, partial(_ask_about_sheet, decision, connected,
-                                        thresholds, model, ref_index))
+                                        thresholds, model, ref_index, llm_free))
         finally:
             store.publish(job_id)
         summary = summarise(store.load(job_id))
     run_info: dict[str, int] = {"jev_asked": asked, "jev_transient_errors": transient}
     if ref_index is not None:
         run_info["reused"] = reused
+    if clip_classified:
+        run_info["clip_classified"] = clip_classified
     return {**summary, "run": run_info}

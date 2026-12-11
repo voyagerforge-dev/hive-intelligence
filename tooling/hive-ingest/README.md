@@ -22,7 +22,8 @@ credential file - including inside ZIP archives and Office packages - are `exclu
 sees them. Secrets inside text and tables are masked as `[masked]` before records or model excerpts
 are written. `decide` settles the ambiguous files on an escalation ladder: code,
 then Jev (TypeSafe's System One model, with your key), then Claude in your own session, then a
-person. The scan calls no model. `extract_documents` makes document records from DOCX, PPTX, PDF,
+person. With `--reader-url`, a handler question that Jev does not settle goes to the person instead
+of Claude. The scan calls no model. `extract_documents` makes document records from DOCX, PPTX, PDF,
 HTML, Markdown and plain text files with Docling, recovering pictures Docling drops. The tracked changes of a Word file are in its
 record as CriticMarkup. Page headers and footers are listed as left out, and anything lost is
 listed as a gap. Copyright lines, contents entries and repeated pictures are left out and listed too.
@@ -53,7 +54,7 @@ Measure a new Jev version with `hiveingest replay-calibrate` before you use it. 
 `vf-hive-ingest` reaches PyPI with its first release.
 
 ```bash
-pip install vf-hive-ingest                     # talks to a docling-serve
+pip install vf-hive-ingest                     # talks to a reader service or docling-serve
 pip install "vf-hive-ingest[local-docling]"    # adds Docling on this machine
 hiveingest --help
 ```

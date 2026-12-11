@@ -10,18 +10,26 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
-from hiveingest import extraction, ledger, masking
+from hiveingest import extraction, images, ledger, masking
 from hiveingest import records as records_store
 from hiveingest.diagram.collect import UNREADABLE, Source, read_file, read_record
-from hiveingest.diagram.judge import reuse_pictures
+from hiveingest.diagram.judge import classify_pictures, reuse_pictures
+from hiveingest.diagram.model import LABELS_ONLY
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
+    WAIT_TRANSCRIPTION,
+    Picture,
+    _classed,
     _gathered,
+    _is_table,
     edge_counts,
     picture_counts,
 )
 from hiveingest.diagram.state import LEDGER, RECORDS, DiagramState, Register
+from hiveingest.diagram.transcribe import _read_ocr, _region_texts, read_table_ocr
+from hiveingest.docling import ConversionError, ConverterUnavailable, DoclingReader
 from hiveingest.extraction import Credential, Failed, Identity
 from hiveingest.handlers.diagram import DiagramHandler
 from hiveingest.jobs import Job, JobStore
@@ -32,6 +40,11 @@ from hiveingest.selection import claimant, extractable, taken
 
 # Formats of a document whose record may hold pictures.
 _ILLUSTRATED = frozenset({"docx", "pptx", "pdf", "html", "markdown"})
+_DIAGRAM_CLASSES = frozenset({
+    "flow_chart", "engineering_drawing", "bar_chart", "line_chart",
+    "pie_chart", "scatter_plot", "box_plot",
+})
+_PHOTOGRAPHS = frozenset({"photograph"})
 _PAGE_LIMIT = 100
 _FAILURES: tuple[type[Exception], ...] = (Failed, *UNREADABLE)
 
@@ -184,6 +197,146 @@ class _Run:
                 self.store, self.job_id, _gathered(self.state.sources()).values(), self.reference)
 
 
+def _span_center(polygon: Sequence[Sequence[float]], width: int,
+                 height: int) -> tuple[float | None, float | None]:
+    if not polygon or width <= 0 or height <= 0:
+        return None, None
+    xs = [float(pt[0]) for pt in polygon]
+    ys = [float(pt[1]) for pt in polygon]
+    return round(sum(xs) / len(xs) / width, 4), round(sum(ys) / len(ys) / height, 4)
+
+
+def _read_flat_diagram(picture: Picture, raw_bytes: bytes,
+                       reader: DoclingReader) -> dict[str, Any] | None:
+    """Read a flat raster diagram locally as labels-only (via `/v1/picture/positions` when
+    `paddleocr_vl` is advertised, falling back to Docling OCR), masking every text before saving.
+    None when no text could be read."""
+    fallback_reason = ""
+    raw_labels: list[dict[str, Any]] = []
+    converter: dict[str, str] | None = None
+    if reader.has_feature("paddleocr_vl"):
+        try:
+            pos = reader.read_picture_positions(raw_bytes)
+        except ConversionError as error:
+            fallback_reason = str(error)
+        else:
+            if pos.finish_reason != "stop":
+                fallback_reason = f"paddleocr_vl returned finish_reason={pos.finish_reason!r}"
+            else:
+                converter = dict(pos.converter)
+                for span in pos.spans:
+                    text = " ".join(str(span.get("text") or "").split())
+                    if not text:
+                        continue
+                    x, y = _span_center(span.get("polygon") or [], picture.width, picture.height)
+                    entry: dict[str, Any] = {"text": text, "role": "text"}
+                    if x is not None and y is not None:
+                        entry["x"], entry["y"] = x, y
+                    raw_labels.append(entry)
+                seen = {lbl["text"] for lbl in raw_labels}
+                for text in _region_texts(pos.layout_regions):
+                    cleaned = " ".join(text.split())
+                    if cleaned and cleaned not in seen:
+                        raw_labels.append({"text": cleaned, "role": "text"})
+                        seen.add(cleaned)
+                if not raw_labels:
+                    fallback_reason = "paddleocr_vl returned no text spans"
+    if not raw_labels:
+        try:
+            data, extension = images.for_reader(raw_bytes)
+            conversion = reader.convert(data, extension)
+        except (ConversionError, ConverterUnavailable, OSError, ValueError):
+            return None
+        parts = _read_ocr(conversion.document)
+        converter = dict(conversion.converter)
+        if fallback_reason:
+            converter["fallback_reason"] = fallback_reason
+        cell_texts = [c["text"] for t in parts.tables for c in t["cells"] if c["text"]]
+        for raw_text in [*parts.lines, *cell_texts, *parts.forms]:
+            cleaned = " ".join(str(raw_text).split())
+            if cleaned:
+                raw_labels.append({"text": cleaned, "role": "text"})
+    if not raw_labels:
+        return None
+    masked_payload, masked = masking.reading(
+        {"ocr": [lbl["text"] for lbl in raw_labels]})
+    masked_texts = masked_payload["ocr"]
+    labels = [{"id": str(number), **lbl, "text": text} for number, (lbl, text)
+              in enumerate(zip(raw_labels, masked_texts, strict=True), 1)]
+    return {
+        "sha256": picture.sha256, "kind": "labels", "derivation": LABELS_ONLY,
+        "labels": labels, "texts": masked_texts, "tables": [],
+        "converter": converter or {},
+        "masked": [{"location": location, "label": span.label, "detector": span.detector}
+                   for location, span in masked],
+    }
+
+
+def _read_table_picture(picture: Picture, raw_bytes: bytes,
+                        reader: DoclingReader) -> dict[str, Any] | None:
+    """Read a table picture locally via `POST /v1/picture/table` (falling back to Docling),
+    masking every cell and text span before saving. None when no table text could be read."""
+    try:
+        parts = read_table_ocr(raw_bytes, reader)
+    except (ConversionError, ConverterUnavailable, OSError, ValueError):
+        return None
+    cells = [c for table in parts.tables for c in table["cells"] if c["text"]]
+    if not cells:
+        return None
+    masked_payload, masked = masking.reading(
+        {"ocr": [*parts.lines, *(c["text"] for c in cells), *parts.forms]})
+    read = masked_payload["ocr"]
+    masked_lines = read[:len(parts.lines)]
+    for cell, text in zip(cells, read[len(parts.lines):][:len(cells)], strict=True):
+        cell["text"] = text
+    return {
+        "sha256": picture.sha256, "kind": "table", "derivation": "ocr",
+        "tables": parts.tables, "lines": masked_lines, "texts": read,
+        "converter": dict(parts.converter or {}),
+        "masked": [{"location": location, "label": span.label, "detector": span.detector}
+                   for location, span in masked],
+    }
+
+
+def _machine_read_pictures(store: JobStore, job_id: str, pictures: Sequence[Picture],
+                           reader: DoclingReader | None, *,
+                           flat_diagrams: bool | None) -> int:
+    """Machine-read table pictures (via PaddleOCR-VL) and flat raster diagrams (as labels-only)
+    locally without sending pixels to any external image API. The caller holds the job lock."""
+    if reader is None:
+        return 0
+    has_paddle = reader.has_feature("paddleocr_vl")
+    flat_mode = reader.is_unified() if flat_diagrams is None else flat_diagrams
+    if not has_paddle and not flat_mode:
+        return 0
+    job = store.load(job_id)
+    state = DiagramState(job.ledger_path.parent)
+    existing = state.readings()
+    read_count = 0
+    for picture in pictures:
+        if (picture.secret or picture.view is None or picture.state != WAIT_TRANSCRIPTION
+                or picture.transcription is not None or picture.sha256 in existing):
+            continue
+        is_diagram = _classed(picture, _DIAGRAM_CLASSES) or (
+            picture.kind_hint == "diagram" and not _classed(picture, _PHOTOGRAPHS))
+        if _is_table(picture):
+            read = _read_table_picture if has_paddle else None
+        else:
+            wanted = flat_diagrams is True or (flat_mode and is_diagram)
+            read = _read_flat_diagram if wanted else None
+        if read is None:
+            continue
+        raw_bytes = (store.directory / job_id / picture.view).read_bytes()
+        reading = read(picture, raw_bytes, reader)
+        if reading is None:
+            continue
+        state.save_ocr(picture.sha256, reading["texts"], reading["tables"],
+                       converter=reading["converter"] or None)
+        state.add_reading(reading)
+        read_count += 1
+    return read_count
+
+
 def _in_state(elements: Sequence[Mapping[str, object]], state: str) -> dict[str, object]:
     found = [{k: v for k, v in e.items() if k != "text"} for e in elements if e["state"] == state]
     return {**extraction.short(found, "listed"),
@@ -192,7 +345,9 @@ def _in_state(elements: Sequence[Mapping[str, object]], state: str) -> dict[str,
 
 def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
                      paths: Sequence[str] | None = None, *,
-                     reference: str | Path | ReferenceIndex | None = None) -> dict[str, object]:
+                     reference: str | Path | ReferenceIndex | None = None,
+                     reader: DoclingReader | None = None,
+                     flat_diagrams: bool | None = None) -> dict[str, object]:
     """Read the drawings and pictures of a job that are not read yet, and summarise them."""
     ref_index = load_reference(reference)
     with extraction.RUNNING:
@@ -218,7 +373,18 @@ def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
         with store.locked(job_id):
             run.reuse()
             resolved = publish(store, job_id)
-        assert resolved is not None
+            assert resolved is not None
+            clip_counts = classify_pictures(store, job_id, resolved.pictures.values(), reader)
+            if clip_counts["classified"]:
+                resolved = publish(store, job_id)
+                assert resolved is not None
+            machine_read = _machine_read_pictures(
+                store, job_id, list(resolved.pictures.values()), reader,
+                flat_diagrams=flat_diagrams,
+            )
+            if machine_read:
+                resolved = publish(store, job_id)
+                assert resolved is not None
         elements = resolved.ledger
         states = Counter(str(e["state"]) for e in elements)
         rows = [{"path": shown(d["path"]),
@@ -240,6 +406,9 @@ def extract_diagrams(store: JobStore, job_id: str, namespace: str | None = None,
             "pictures": picture_counts(resolved),
             **({"reused_from_reference": run.reused_from_reference}
                if ref_index is not None else {}),
+            **({"clip_classified": clip_counts["classified"]}
+               if clip_counts["classified"] else {}),
+            **({"machine_read": machine_read} if machine_read else {}),
             "documents_waiting": {**extraction.short(waiting, "files"),
                                   "next": "extract_documents, then extract_diagrams again"},
             "records": shown(run.state.directory / RECORDS),

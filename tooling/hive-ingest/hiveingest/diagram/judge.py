@@ -14,6 +14,7 @@ from hivegen.systemone import SystemOne, SystemOnePermanent
 from hiveingest import fingerprints
 from hiveingest.diagram.publish import publish
 from hiveingest.diagram.resolve import (
+    _INFORMATIVE,
     CONTENT_CHOICE,
     DECORATION,
     DECORATION_CHOICE,
@@ -27,8 +28,10 @@ from hiveingest.diagram.resolve import (
     Picture,
     Question,
     _by_code,
+    _classed,
 )
 from hiveingest.diagram.state import DiagramState
+from hiveingest.docling import ConversionError, DoclingReader
 from hiveingest.excerpt import STATE_BYTES, bounded
 from hiveingest.jobs import JobStore
 from hiveingest.ladder import (
@@ -41,6 +44,8 @@ from hiveingest.ladder import (
     RULE_WITHHELD_EDGE,
     RULE_WITHHELD_PICTURE,
     TEXT,
+    UNVERIFIED,
+    WAITING_CLAUDE,
     WRONG,
     Decision,
     LadderStopped,
@@ -64,14 +69,18 @@ _PICTURE_INSTRUCTIONS = (
     "it and the text in it. You do not see the picture.")
 # Questions of one page or picture that go in one request.
 _TOGETHER = 20
+# Top probability at or above which local CLIP settles `content` or `decoration` directly.
+CLIP_THRESHOLD = 0.90
 
 
 class _Run:
     def __init__(self, store: JobStore, job_id: str, jev: Callable[[], SystemOne],
                  floors: Thresholds | None, model: str,
-                 reference: ReferenceIndex | None = None):
+                 reference: ReferenceIndex | None = None,
+                 no_prewriting_llm: bool = False):
         self.store, self.job_id, self.floors, self.model = store, job_id, floors, model
         self.reference = reference
+        self.no_prewriting_llm = no_prewriting_llm
         self._jev = jev
         self.number = last_number(store.load(job_id).decisions)
         self.asked = self.transient = self.reused = 0
@@ -101,6 +110,13 @@ class _Run:
             )
             self.transient += any(s["actor"] == JEV and bool(s.get("transient"))
                                   for s in decision.steps)
+            if (self.no_prewriting_llm and decision.kind == EDGE and decision.claim() is None
+                    and decision.status == WAITING_CLAUDE):
+                if decision.steps[-1].get("transient"):
+                    continue
+                why = f"{decision.escalation}; kept in record as unverified (no pre-writing LLM)"
+                decision.step(CODE, "unverified", answer=UNVERIFIED, why=why)
+                decision.decide(CODE, UNVERIFIED, why)
             self.store.save_decision(self.job_id, decision)
 
     def picture(self, picture: Picture) -> None:
@@ -158,7 +174,73 @@ class _Run:
                         continue
             made.append((decision, question.instructions))
         for start in range(0, len(made), _TOGETHER):
-            self.ask(questions[0].evidence, made[start:start + _TOGETHER], _SILENT_CLAIM)
+            batch = made[start:start + _TOGETHER]
+            self.ask(questions[0].evidence, batch, _SILENT_CLAIM)
+
+
+def classify_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
+                      reader: DoclingReader | None) -> dict[str, int]:
+    """Classify non-code-settled, non-reference-settled, non-credential pictures that Docling does
+    not surely class as informative via local CLIP when the reader advertises `features.clip`. Probabilities >= 0.90 settle directly; unsure
+    pictures settle safely as `content`. Returns counts. The caller holds the lock of the job."""
+    if reader is None or not reader.has_feature("clip"):
+        return {"classified": 0, "errors": 0}
+    job = store.load(job_id)
+    state = DiagramState(job.ledger_path.parent)
+    held = state.reused()
+    answered = (
+        {d.ref for d in job.decisions if d.ref}
+        | {t["sha256"] for t in state.transcriptions()}
+        | set(state.readings())
+    )
+    number = last_number(job.decisions)
+    classified = errors = 0
+    for picture in pictures:
+        if (picture.secret or picture.sha256 in answered or picture.sha256 in held
+                or picture.view is None):
+            continue
+        if _by_code(replace(picture)) or _classed(picture, _INFORMATIVE):
+            continue
+        path = store.directory / job_id / picture.view
+        try:
+            result = reader.classify_picture(path.read_bytes())
+        except (ConversionError, OSError):
+            errors += 1
+            continue
+        top_prob = result.probabilities[result.label]
+        sure = top_prob >= CLIP_THRESHOLD
+        choice = result.label if sure else CONTENT_CHOICE
+        hint_note = f", hint {result.kind_hint}" if result.kind_hint else ""
+        if sure:
+            why = f"local CLIP ({result.model}) classified as {choice} ({top_prob:.2f}{hint_note})"
+        else:
+            why = (f"local CLIP ({result.model}) unsure ({result.label} {top_prob:.2f} < "
+                   f"{CLIP_THRESHOLD:.2f}{hint_note}); safe default content")
+        number += 1
+        decision = Decision.new(f"d-{number:04d}", PICTURE, picture.paths, PICTURE_OPTIONS)
+        decision.ref = picture.sha256
+        decision.about = f"is the picture {picture.id} decoration or content"
+        decision.view = str(path)
+        decision.fingerprints = fingerprints.picture_fingerprints(picture.sha256, picture.dhash)
+        decision.step(
+            CODE,
+            "classified",
+            classifier="clip",
+            model=result.model,
+            label=result.label,
+            probabilities=dict(result.probabilities),
+            kind_hint=result.kind_hint,
+            threshold=CLIP_THRESHOLD,
+            safe_default=not sure,
+            converter=dict(result.converter),
+            answer=choice,
+            why=why,
+        )
+        decision.decide(CODE, choice, why)
+        store.save_decision(job_id, decision)
+        answered.add(picture.sha256)
+        classified += 1
+    return {"classified": classified, "errors": errors}
 
 
 def reuse_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
@@ -209,20 +291,27 @@ def reuse_pictures(store: JobStore, job_id: str, pictures: Iterable[Picture],
 def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
           floors: Thresholds | None = None,
           *, model: str = MODEL,
-          reference: ReferenceIndex | None = None) -> dict[str, int]:
+          reference: ReferenceIndex | None = None,
+          reader: DoclingReader | None = None,
+          no_prewriting_llm: bool = False) -> dict[str, int]:
     """Ask every open diagram question of a job. The caller holds the lock of the job.
 
     Each decision is saved as it is made, so a run that stops resumes where it was.
     """
     resolved = publish(store, job_id)
     if resolved is None:
-        return {"jev_asked": 0, "jev_transient_errors": 0, "reused": 0}
+        return {"jev_asked": 0, "jev_transient_errors": 0, "reused": 0, "clip_classified": 0}
     reused = 0
     if reference is not None:
         reused = reuse_pictures(store, job_id, resolved.pictures.values(), reference)
         resolved = publish(store, job_id)
         assert resolved is not None
-    run = _Run(store, job_id, jev, floors, model, reference=reference)
+    clip_counts = classify_pictures(store, job_id, resolved.pictures.values(), reader)
+    if clip_counts["classified"]:
+        resolved = publish(store, job_id)
+        assert resolved is not None
+    run = _Run(store, job_id, jev, floors, model, reference=reference,
+               no_prewriting_llm=no_prewriting_llm)
     run.reused = reused
     try:
         for picture in resolved.pictures.values():
@@ -235,4 +324,5 @@ def judge(store: JobStore, job_id: str, jev: Callable[[], SystemOne],
             run.claims(list(group))
     finally:
         publish(store, job_id)
-    return {"jev_asked": run.asked, "jev_transient_errors": run.transient, "reused": run.reused}
+    return {"jev_asked": run.asked, "jev_transient_errors": run.transient,
+            "reused": run.reused, "clip_classified": clip_counts["classified"]}
