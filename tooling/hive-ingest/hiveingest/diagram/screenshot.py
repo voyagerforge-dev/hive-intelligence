@@ -189,8 +189,18 @@ def spatial_group_wrapped_identifiers(
 
     Keeps multi-word UI lines and `Key:` / `Value` controls separate. Joins only vertically
     adjacent single-token identifiers broken across two lines (such as `MOD::ALLOCATI` +
-    `ONCONFIG` or `ExportBatch__profile__2025` + `0102030405`), never inside `table` regions.
+    `ONCONFIG` or `ExportBatch__profile__2025` + `0102030405`) when the first line reaches the
+    right edge of its layout region or of the image. Spans inside `table` regions are left out,
+    because that content is read only as a table grid.
     """
+    regions = normalize_layout_regions(layout_regions, width, height)
+
+    def region_of(item: PositionedSpan) -> NormalizedRegion:
+        for region in regions:
+            if region.contains(item.cx, item.cy):
+                return region
+        return NormalizedRegion("", 0.0, 0.0, 1000.0, 1000.0)
+
     items: list[PositionedSpan] = []
     for span in spans:
         if not isinstance(span, Mapping):
@@ -201,17 +211,11 @@ def spatial_group_wrapped_identifiers(
         box = _bbox(span.get("polygon") or ())
         if box is None:
             continue
-        items.append(PositionedSpan(text, *box))
+        item = PositionedSpan(text, *box)
+        if region_of(item).label.casefold() != "table":
+            items.append(item)
     if not items:
         return []
-
-    regions = normalize_layout_regions(layout_regions, width, height)
-
-    def region_label(item: PositionedSpan) -> str:
-        for region in regions:
-            if region.contains(item.cx, item.cy):
-                return region.label
-        return ""
 
     # Reading-order sort: top-to-bottom bands (1.5% height), left-to-right.
     items.sort(key=lambda it: (round(it.y1 / 15.0), it.x1))
@@ -221,8 +225,8 @@ def spatial_group_wrapped_identifiers(
         if used[i]:
             continue
         cur = PositionedSpan(first.text, first.x1, first.y1, first.x2, first.y2)
-        lbl_i = region_label(cur)
-        if lbl_i != "table":
+        home = region_of(cur)
+        if cur.x2 >= home.x2 - 25.0:
             below = [
                 j for j in range(i + 1, len(items))
                 if not used[j]
@@ -239,10 +243,10 @@ def spatial_group_wrapped_identifiers(
                     and not t1.endswith(":") and ":" not in t2
                     and nxt.width <= 1.05 * cur.width
                     and (
-                        lbl_i == "seal"
+                        home.label == "seal"
                         or ("::" in t1 and t1[-1].isalnum() and t2[0].isalnum())
-                        or (":" in t1[:-1] and t1.isupper() and t2.isupper())
-                        or ("__" in t1 and t2.isdigit())
+                        or ("__" in t1 and (t1[-1] == "_" or t1[-1].isdigit())
+                            and t2.isdigit() and len(t2) >= 6)
                     )
                 )
                 if is_wrapped_ident:

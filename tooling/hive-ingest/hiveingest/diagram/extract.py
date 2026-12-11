@@ -29,6 +29,7 @@ from hiveingest.diagram.resolve import (
 )
 from hiveingest.diagram.screenshot import (
     ScreenshotLabel,
+    clean_text,
     has_table_region,
     process_fallback_lines,
     process_positioned_spans,
@@ -37,7 +38,6 @@ from hiveingest.diagram.state import LEDGER, RECORDS, DiagramState, Register
 from hiveingest.diagram.transcribe import (
     _read_ocr,
     _region_texts,
-    normalize_reader_tables,
     read_table_ocr,
 )
 from hiveingest.docling import ConversionError, ConverterUnavailable, DoclingReader
@@ -322,7 +322,9 @@ def _mask_screenshot_outputs(
     placed_cells: list[tuple[int, int, int, dict[str, Any]]] = []
     overflow_cells: list[dict[str, Any]] = []
     for table_idx, table in enumerate(tables):
-        raw_cells = [c for c in table.get("cells") or [] if c.get("text")]
+        for cell in table.get("cells") or []:
+            cell["text"] = clean_text(str(cell.get("text") or ""))
+        raw_cells = [c for c in table.get("cells") or [] if c["text"]]
         coords = [
             (c["row"], c["col"])
             for c in raw_cells
@@ -376,8 +378,9 @@ def _read_screenshot_picture(picture: Picture, raw_bytes: bytes,
                              reader: DoclingReader) -> dict[str, Any] | None:
     """Read a content screenshot locally via `POST /v1/picture/positions` with deterministic
     post-processing, falling back to Docling OCR when `finish_reason != 'stop'` or on errors.
-    Also attaches normalized table grids via `POST /v1/picture/table` when `layout_regions`
-    includes a `table` box. Masks all secrets before returning. None when no text could be read."""
+    When `layout_regions` includes a `table` box, the table content is read only as a grid.
+    Masks all secrets before returning. None when no text, or no grid for a table, could be
+    read."""
     fallback_reason = ""
     labels: list[ScreenshotLabel] = []
     tables: list[dict[str, Any]] = []
@@ -397,20 +400,17 @@ def _read_screenshot_picture(picture: Picture, raw_bytes: bytes,
                 )
                 if has_table_region(pos.layout_regions):
                     try:
-                        tbl = reader.read_picture_table(raw_bytes)
-                    except ConversionError as error:
-                        converter["table_fallback_reason"] = str(error)
-                    else:
-                        if tbl.finish_reason == "stop":
-                            tables = normalize_reader_tables(tbl.tables)
-                            if tables:
-                                converter["table_endpoint"] = "/v1/picture/table"
-                                if tbl.model:
-                                    converter["table_model"] = tbl.model
-                        else:
-                            converter["table_fallback_reason"] = (
-                                f"paddleocr_vl returned finish_reason={tbl.finish_reason!r}"
-                            )
+                        grid = read_table_ocr(raw_bytes, reader)
+                    except (ConversionError, ConverterUnavailable, OSError, ValueError):
+                        return None
+                    if not any(c["text"] for t in grid.tables for c in t["cells"]):
+                        return None
+                    tables = grid.tables
+                    meta = grid.converter or {}
+                    for key, name in (("endpoint", "table_endpoint"), ("model", "table_model"),
+                                      ("fallback_reason", "table_fallback_reason")):
+                        if meta.get(key):
+                            converter[name] = meta[key]
                 if not labels and not tables:
                     fallback_reason = "paddleocr_vl returned no screenshot text"
     if not labels and not tables:

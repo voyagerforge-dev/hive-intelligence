@@ -258,11 +258,13 @@ class TestScreenshotPostProcessor:
             # Trailing-colon field label + value -> NEVER joined
             _span("Status:", 100, 320, 180, 345),
             _span("ACTIVE", 100, 350, 180, 375),
-            # Inside table region -> NEVER joined even with `::`
+            # Inside table region -> read only as a grid, never as labels
             _span("CFG::ITEM", 100, 520, 220, 545),
             _span("VALUE", 100, 550, 200, 575),
         ]
         regions = [
+            {"label": "text", "box": [80, 90, 275, 170]},
+            {"label": "text", "box": [80, 190, 375, 260]},
             {"label": "seal", "box": [580, 90, 700, 170]},
             {"label": "table", "box": [80, 500, 400, 600]},
         ]
@@ -273,22 +275,42 @@ class TestScreenshotPostProcessor:
             "ExportBatch__defaultProfile__20250102030405",
             "Status:",
             "ACTIVE",
-            "CFG::ITEM",
-            "VALUE",
         ]
 
-    @pytest.mark.parametrize("spans", [
-        [_span(f"pkg::module_{c}", 100, 100 + 30 * i, 260, 125 + 30 * i)
-         for i, c in enumerate("abcd")],
-        [_span("HTTP:80", 100, 100, 180, 125), _span("HTTPS:443", 100, 130, 200, 155)],
-        [_span("pkg::module_a", 100, 100, 260, 110),
-         _span("pkg::io", 100, 112, 170, 122),
-         _span("CHANGELOG", 100, 124, 220, 134)],
-        [_span("pkg::io", 100, 100, 170, 125), _span("CHANGELOG", 100, 130, 220, 155)],
-    ], ids=["namespaced-list", "key-value-list", "never-skips-a-line", "wider-next-line"])
-    def test_stacked_complete_identifiers_are_never_joined(self, spans):
-        labels = process_positioned_spans(spans, [], 1000, 1000)
+    @pytest.mark.parametrize(("spans", "right_edge"), [
+        ([_span(f"pkg::module_{c}", 100, 100 + 30 * i, 260, 125 + 30 * i)
+          for i, c in enumerate("abcd")], 270),
+        ([_span("HTTP:80", 100, 100, 180, 125), _span("HTTPS:443", 100, 130, 200, 155)], 205),
+        ([_span("pkg::module_a", 100, 100, 260, 110),
+          _span("pkg::io", 100, 112, 170, 122),
+          _span("CHANGELOG", 100, 124, 220, 134)], 270),
+        ([_span("pkg::io", 100, 100, 170, 125), _span("CHANGELOG", 100, 130, 220, 155)], 175),
+        ([_span("ENV:PROD", 100, 100, 220, 125), _span("ACTIVE", 100, 130, 190, 155)], 225),
+        ([_span("retry__max_attempts", 100, 100, 300, 125), _span("5", 100, 130, 115, 155)], 305),
+        ([_span("job__total_bytes", 100, 100, 300, 125),
+          _span("1048576", 100, 130, 190, 155)], 305),
+        ([_span("logging::level", 100, 100, 260, 125), _span("DEBUG", 100, 130, 180, 155)], None),
+        ([_span("crate::config", 100, 100, 260, 125), _span("utils", 100, 130, 160, 155),
+          _span("main", 100, 160, 150, 185)], None),
+    ], ids=[
+        "namespaced-list", "key-value-list", "never-skips-a-line", "wider-next-line",
+        "key-value-over-value", "setting-over-number", "name-over-long-number",
+        "label-over-value", "short-of-the-edge",
+    ])
+    def test_stacked_complete_identifiers_are_never_joined(self, spans, right_edge):
+        regions = [] if right_edge is None else [
+            {"label": "text", "box": [80, 90, right_edge, 260]},
+        ]
+        labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
+
+    def test_identifier_that_reaches_the_image_edge_is_joined(self):
+        spans = [
+            _span("MOD::ALLOCATI", 830, 100, 995, 125),
+            _span("ONCONFIG", 830, 130, 960, 155),
+        ]
+        labels = process_positioned_spans(spans, [], 1000, 1000)
+        assert [lbl.text for lbl in labels] == ["MOD::ALLOCATIONCONFIG"]
 
     def test_cluster_gated_office_collab_and_api_chrome_strip(self):
         # Fewer than threshold items -> preserved (not stripped by accident!)
@@ -425,7 +447,10 @@ def test_paddleocr_vl_routes_content_screenshots_and_settles_without_self_checks
         classify={"label": "content", "probabilities": {"content": 0.95, "decoration": 0.05},
                   "kind_hint": hint or "", "model": "openclip-vit-b-32-v1"},
         positions={
-            "layout_regions": [{"label": "header", "box": [0, 0, 1200, 100]}],
+            "layout_regions": [
+                {"label": "header", "box": [0, 0, 1200, 100]},
+                {"label": "text", "box": [96, 150, 370, 220]},
+            ],
             "spans": [
                 _span("Allocation Config", 100, 40, 400, 80),
                 _span("?", 950, 40, 980, 80),
@@ -659,34 +684,55 @@ def test_screenshot_with_table_layout_region_attaches_normalized_masked_tables(t
     assert SECRET_TOKEN not in disk and SECRET_PASS not in disk
 
 
-def test_screenshot_with_table_region_keeps_labels_when_table_endpoint_fails(tmp_path):
+@pytest.mark.parametrize("docling_has_grid", [True, False], ids=["docling-grid", "no-grid"])
+def test_screenshot_table_secret_is_never_saved_when_table_endpoint_fails(
+    tmp_path, docling_has_grid,
+):
     store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
     b.write(root / "screen.png", SCREEN_IMG)
+    docling_ocr = Doc()
+    if docling_has_grid:
+        docling_ocr.table([["Service", "Password"], ["Dispatcher", SECRET_PASS]])
     reader = _mock_reader(
+        docs={SCREEN_IMG: docling_ocr.json()},
         clip=False,
         paddleocr_vl=True,
         positions={
             "layout_regions": [{"label": "table", "box": [50, 100, 1100, 700]}],
-            "spans": [_span("Queue Overview", 80, 40, 320, 80)],
+            "spans": [
+                _span("Queue Overview", 80, 40, 320, 80),
+                _span("Password", 400, 200, 520, 240),
+                _span(SECRET_PASS, 400, 260, 540, 300),
+                _span(SECRET_PASS.upper(), 400, 320, 540, 360),
+            ],
             "finish_reason": "stop",
             "model": "paddleocr-vl-1.6",
         },
         table={
-            "tables": [{"num_rows": 1, "num_cols": 1,
-                        "cells": [{"row": 0, "col": 0, "text": "BAD LOOP"}]}],
-            "layout_regions": [],
-            "finish_reason": "repetition",
+            "tables": [], "layout_regions": [], "finish_reason": "repetition",
             "model": "paddleocr-vl-1.6",
         },
     )
     job = scan_folder(root, store)["job"]
     summary = extract_diagrams(store, job, namespace="acme", reader=reader)
+
+    disk = "\n".join(
+        f.read_text(encoding="utf-8", errors="replace")
+        for f in (store.directory / job).rglob("*")
+        if f.is_file() and f.parent.name != "pictures"
+    )
+    assert SECRET_PASS not in disk and SECRET_PASS.upper() not in disk
+    if not docling_has_grid:
+        assert "machine_read" not in summary
+        assert pending_pictures(store, job)["count"] == 1
+        assert _records(store, job) == {}
+        return
     assert summary["machine_read"] == 1
     (rec,) = _records(store, job).values()
-    assert rec["kind"] == "screenshot"
     assert [lbl["text"] for lbl in rec["labels"]] == ["Queue Overview"]
-    assert rec["tables"] == []
-    assert "BAD LOOP" not in json.dumps(rec)
+    assert [row["cells"] for row in rec["rows"]] == [
+        ["Service", "Password"], ["Dispatcher", "[masked]"],
+    ]
     assert "repetition" in rec["converter"]["table_fallback_reason"]
 
 

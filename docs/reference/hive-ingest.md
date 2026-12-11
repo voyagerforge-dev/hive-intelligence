@@ -1171,13 +1171,16 @@ Table pictures and positively identified diagrams keep their own readers.
 Code accepts only `finish_reason == "stop"` from `POST /v1/picture/positions`.
 On `"length"`, `"repetition"`, or an error, code discards the output and falls back to Docling OCR.
 Deterministic post-processing unescapes HTML entities, removes single-glyph icon noise, and joins vertically wrapped identifiers.
+It joins two lines only when the first line reaches the right edge of its layout region or of the image.
 It strips cluster-gated toolbars, right-margin formatting balloons, column-letter bars, `number` regions, timestamps, pagination, and integer gutters.
 It preserves `header` and `footer` regions because screen titles and buttons hold UI content.
 It removes duplicate labels in reading order.
 Span polygons use normalized `[0..1000]` coordinates, so code divides them by `1000.0` and clamps to `[0.0, 1.0]`.
 Layout region boxes use pixel coordinates, so code divides them by image width and height.
 When `layout_regions` includes a `table` box and `finish_reason == "stop"`, code also calls `POST /v1/picture/table`.
-It attaches the normalized table grids alongside the screenshot labels.
+It attaches the normalized table grids, and drops the screenshot labels inside each `table` box.
+If `POST /v1/picture/table` fails, code reads the grid with Docling OCR.
+If code gets no grid, it saves no reading so a later run retries.
 Code masks secrets in every label and table cell before saving.
 Code never sends credential-flagged pictures to the reader.
 The picture settles as a record of kind `screenshot` with derivation `ocr` and `converter` metadata.
