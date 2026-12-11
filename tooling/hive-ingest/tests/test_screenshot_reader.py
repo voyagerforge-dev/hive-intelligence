@@ -252,9 +252,9 @@ class TestScreenshotPostProcessor:
             # Double-underscore + digits wrapped identifier -> joined
             _span("ExportBatch__defaultProfile__2025", 100, 200, 360, 225),
             _span("0102030405", 100, 230, 220, 255),
-            # Seal region wrapped token -> joined
-            _span("WAREHO", 600, 100, 680, 125),
-            _span("USE_01", 600, 130, 680, 155),
+            # Third lines that show how wide each text region is
+            _span("Allocation module list", 100, 60, 270, 85),
+            _span("Saved export batch definitions", 100, 265, 370, 285),
             # Trailing-colon field label + value -> NEVER joined
             _span("Status:", 100, 320, 180, 345),
             _span("ACTIVE", 100, 350, 180, 375),
@@ -263,16 +263,16 @@ class TestScreenshotPostProcessor:
             _span("VALUE", 100, 550, 200, 575),
         ]
         regions = [
-            {"label": "text", "box": [80, 90, 275, 170]},
-            {"label": "text", "box": [80, 190, 375, 260]},
-            {"label": "seal", "box": [580, 90, 700, 170]},
+            {"label": "text", "box": [80, 50, 275, 170]},
+            {"label": "text", "box": [80, 190, 375, 290]},
             {"label": "table", "box": [80, 500, 400, 600]},
         ]
         labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [
+            "Allocation module list",
             "MOD::ALLOCATIONCONFIG",
-            "WAREHOUSE_01",
             "ExportBatch__defaultProfile__20250102030405",
+            "Saved export batch definitions",
             "Status:",
             "ACTIVE",
         ]
@@ -298,9 +298,32 @@ class TestScreenshotPostProcessor:
         "label-over-value", "short-of-the-edge",
     ])
     def test_stacked_complete_identifiers_are_never_joined(self, spans, right_edge):
-        regions = [] if right_edge is None else [
-            {"label": "text", "box": [80, 90, right_edge, 260]},
-        ]
+        regions = []
+        if right_edge is not None:
+            regions = [{"label": "text", "box": [80, 40, right_edge, 260]}]
+            spans = [_span("Routing rule list", 100, 50, right_edge - 5, 75), *spans]
+        labels = process_positioned_spans(spans, regions, 1000, 1000)
+        assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
+
+    @pytest.mark.parametrize(("spans", "boxes"), [
+        ([_span("logging::level", 100, 100, 260, 125), _span("DEBUG", 100, 130, 180, 155)],
+         [("text", [98, 98, 262, 157])]),
+        ([_span("crate::config", 100, 100, 260, 125), _span("utils", 100, 130, 160, 155)],
+         [("text", [98, 98, 262, 127]), ("text", [98, 128, 162, 157])]),
+        ([_span("ExportBatch__2025", 100, 100, 300, 125),
+          _span("20250101", 100, 130, 220, 155)],
+         [("text", [98, 98, 302, 157])]),
+        ([_span("APPROVED", 100, 100, 220, 125), _span("QA", 100, 130, 140, 155)],
+         [("seal", [98, 98, 222, 157])]),
+        ([_span("Routing rule list", 100, 60, 260, 85),
+          _span("crate::config", 100, 100, 260, 125), _span("utils", 100, 130, 160, 155)],
+         [("text", [98, 55, 262, 127]), ("text", [98, 128, 162, 157])]),
+    ], ids=[
+        "one-tight-region", "region-per-line", "stamp-over-date", "stacked-stamp-words",
+        "value-in-another-region",
+    ])
+    def test_tight_layout_region_is_not_evidence_of_a_wrap(self, spans, boxes):
+        regions = [{"label": label, "box": box} for label, box in boxes]
         labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
 
@@ -449,11 +472,12 @@ def test_paddleocr_vl_routes_content_screenshots_and_settles_without_self_checks
         positions={
             "layout_regions": [
                 {"label": "header", "box": [0, 0, 1200, 100]},
-                {"label": "text", "box": [96, 150, 370, 220]},
+                {"label": "text", "box": [96, 130, 370, 220]},
             ],
             "spans": [
                 _span("Allocation Config", 100, 40, 400, 80),
                 _span("?", 950, 40, 980, 80),
+                _span("Allocation module list", 100, 168, 305, 192),
                 _span("MOD::ALLOCATI", 100, 200, 300, 230),
                 _span("ONCONFIG", 100, 235, 250, 265),
             ],
@@ -478,6 +502,7 @@ def test_paddleocr_vl_routes_content_screenshots_and_settles_without_self_checks
     assert rec["converter"]["model"] == "paddleocr-vl-1.6"
     assert [lbl["text"] for lbl in rec["labels"]] == [
         "Allocation Config",
+        "Allocation module list",
         "MOD::ALLOCATIONCONFIG",
     ]
     assert rec["tables"] == []

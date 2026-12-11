@@ -1171,7 +1171,9 @@ Table pictures and positively identified diagrams keep their own readers.
 Code accepts only `finish_reason == "stop"` from `POST /v1/picture/positions`.
 On `"length"`, `"repetition"`, or an error, code discards the output and falls back to Docling OCR.
 Deterministic post-processing unescapes HTML entities, removes single-glyph icon noise, and joins vertically wrapped identifiers.
-It joins two lines only when the first line reaches the right edge of its layout region or of the image.
+It joins two lines only when both lie in the same layout region, or both lie outside every region.
+The first line must reach the right edge of the image.
+Or it must reach the right edge of its region, and a third line must reach that edge too.
 It strips cluster-gated toolbars, right-margin formatting balloons, column-letter bars, `number` regions, timestamps, pagination, and integer gutters.
 It preserves `header` and `footer` regions because screen titles and buttons hold UI content.
 It removes duplicate labels in reading order.

@@ -189,9 +189,10 @@ def spatial_group_wrapped_identifiers(
 
     Keeps multi-word UI lines and `Key:` / `Value` controls separate. Joins only vertically
     adjacent single-token identifiers broken across two lines (such as `MOD::ALLOCATI` +
-    `ONCONFIG` or `ExportBatch__profile__2025` + `0102030405`) when the first line reaches the
-    right edge of its layout region or of the image. Spans inside `table` regions are left out,
-    because that content is read only as a table grid.
+    `ONCONFIG` or `ExportBatch__profile__2025` + `0102030405`) inside one layout region, when
+    the first line reaches the right edge of the image, or the right edge of its region and a
+    third line reaches that edge too. Spans inside `table` regions are left out, because that
+    content is read only as a table grid.
     """
     regions = normalize_layout_regions(layout_regions, width, height)
 
@@ -226,38 +227,43 @@ def spatial_group_wrapped_identifiers(
             continue
         cur = PositionedSpan(first.text, first.x1, first.y1, first.x2, first.y2)
         home = region_of(cur)
-        if cur.x2 >= home.x2 - 25.0:
-            below = [
-                j for j in range(i + 1, len(items))
-                if not used[j]
-                and -4.0 <= items[j].y1 - cur.y2 <= max(28.0, 0.9 * cur.height)
-                and (min(cur.x2, items[j].x2) > max(cur.x1, items[j].x1)
-                     or abs(cur.x1 - items[j].x1) <= 25.0)
-            ]
-            if below:
-                j = min(below, key=lambda k: items[k].y1)
-                nxt = items[j]
-                t1, t2 = cur.text, nxt.text
-                is_wrapped_ident = (
-                    " " not in t1 and " " not in t2 and t1 != t2
-                    and not t1.endswith(":") and ":" not in t2
-                    and nxt.width <= 1.05 * cur.width
-                    and (
-                        home.label == "seal"
-                        or ("::" in t1 and t1[-1].isalnum() and t2[0].isalnum())
-                        or ("__" in t1 and (t1[-1] == "_" or t1[-1].isdigit())
-                            and t2.isdigit() and len(t2) >= 6)
-                    )
+        below = [
+            j for j in range(i + 1, len(items))
+            if not used[j]
+            and -4.0 <= items[j].y1 - cur.y2 <= max(28.0, 0.9 * cur.height)
+            and (min(cur.x2, items[j].x2) > max(cur.x1, items[j].x1)
+                 or abs(cur.x1 - items[j].x1) <= 25.0)
+        ]
+        if below:
+            j = min(below, key=lambda k: items[k].y1)
+            nxt = items[j]
+            t1, t2 = cur.text, nxt.text
+            edge = home.x2 - 25.0
+            at_wrap_boundary = cur.x2 >= 975.0 or (
+                cur.x2 >= edge
+                and any(k not in (i, j) and other.x2 >= edge and region_of(other) == home
+                        for k, other in enumerate(items))
+            )
+            is_wrapped_ident = (
+                at_wrap_boundary and region_of(nxt) == home
+                and " " not in t1 and " " not in t2 and t1 != t2
+                and not t1.endswith(":") and ":" not in t2
+                and nxt.width <= 1.05 * cur.width
+                and (
+                    ("::" in t1 and t1[-1].isalnum() and t2[0].isalnum())
+                    or ("__" in t1 and (t1[-1] == "_" or t1[-1].isdigit())
+                        and t2.isdigit() and len(t2) >= 6)
                 )
-                if is_wrapped_ident:
-                    cur = PositionedSpan(
-                        t1 + t2,
-                        min(cur.x1, nxt.x1),
-                        min(cur.y1, nxt.y1),
-                        max(cur.x2, nxt.x2),
-                        max(cur.y2, nxt.y2),
-                    )
-                    used[j] = True
+            )
+            if is_wrapped_ident:
+                cur = PositionedSpan(
+                    t1 + t2,
+                    min(cur.x1, nxt.x1),
+                    min(cur.y1, nxt.y1),
+                    max(cur.x2, nxt.x2),
+                    max(cur.y2, nxt.y2),
+                )
+                used[j] = True
         out.append(cur)
     return out
 
