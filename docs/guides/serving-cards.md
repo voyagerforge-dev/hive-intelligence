@@ -22,7 +22,9 @@ and editor agents speak directly. Neither starts without `LEDGER_DSN`, unless `T
 `CLIENTS_DIR` is optional: leave it empty to disable client memory and client records entirely.
 `RECORDS_DIR` is optional too: set it to serve shared [records](../reference/hive-serve.md#records)
 through `find_records` and `get_record`; if set, it must name a directory holding at least one
-product record folder or the server refuses to start. `CONCEPTS_DIR` is required and has no
+product record folder or the server refuses to start. `ASSETS_DIR` is optional as well: set it to
+an external image folder to enable [visual assets](../reference/hive-serve.md#visual-assets) via
+`get_asset` and plain-text notices on `get_card`. `CONCEPTS_DIR` is required and has no
 default - see [configuration](../reference/configuration.md#concepts_dir-has-no-default) for why it
 lost the one it had, and [the table](../reference/configuration.md#hive-serve) for the full set.
 
@@ -237,7 +239,7 @@ superseded claim without also seeing the amendment.
 
 ## The MCP door
 
-Seventeen tools in three groups, under the default `full` tool profile. Each one tells a client
+Eighteen tools in three groups, under the default `full` tool profile. Each one tells a client
 whether it is read-only, an additive write or a destructive one;
 [the reference](../reference/hive-serve.md#what-each-tool-declares) has the exact hints.
 
@@ -252,6 +254,7 @@ whether it is read-only, an additive write or a destructive one;
 | `find_db_objects` | search the database-object tier, which is excluded from the index | read-only |
 | `find_records` | keyword search over [records](../reference/hive-serve.md#records): the exact content of source files | read-only |
 | `get_record` | one section, row, mapping row or diagram element by its record id | read-only |
+| `get_asset` | one verified [visual asset](../reference/hive-serve.md#visual-assets) (metadata text plus image block) by asset id | read-only |
 
 **Work ledger**
 
@@ -296,15 +299,15 @@ none of them:
   than a key they all share.
 - **A tool profile chosen on purpose.** The default `full` profile is not read-only: seven of its
   tools write the ledger rows of whoever the identity header names, and one of them, `forget`,
-  deletes a memory. For a connector that must not write, set `TOOL_PROFILE=retrieval`: the seven
+  deletes a memory. For a connector that must not write, set `TOOL_PROFILE=retrieval`: the eight
   retrieval tools, no ledger connection, and no `LEDGER_DSN` to hold. See
   [tool profiles](../reference/hive-serve.md#tool-profiles), including how to check from outside
   which profile a deployment is really serving.
 
 **Retrieval is read-only, not public.** It still hands a client's memory cards, issue cards and
-records to anyone who names that client, so it needs the same authentication in front. Leave
-`CLIENTS_DIR` empty to keep client cards and records off a connector entirely. Never expose
-`hive-serve` without the proxy, in either profile.
+records to anyone who names that client, so it needs the same authentication in front. Never expose
+`hive-serve` without the proxy, in either profile. To keep client content off a connector, see
+[tool profiles](../reference/hive-serve.md#tool-profiles).
 
 ## Client context
 
@@ -322,7 +325,7 @@ Postgres, at `LEDGER_DSN`, holding objectives, their entries, and personal memor
 The [hive-serve reference](../reference/hive-serve.md#the-ledger) has the storage contract; this
 page will not repeat it.
 
-**It is the only state in the system that is not in git.** Cards can be restored from any clone.
+**It is not in git.** Cards can be restored from any clone.
 The ledger cannot be restored from anywhere unless you have backed it up. If you take one
 operational action after reading this page, make it that one - and note that being a database
 someone's platform will back up is precisely why it stopped being a file.

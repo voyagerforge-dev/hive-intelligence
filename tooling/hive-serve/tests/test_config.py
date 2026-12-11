@@ -86,6 +86,7 @@ def test_the_corpus_settings_have_no_default_to_resolve():
     s = Settings(_env_file=None)
     assert s.concepts_dir == ""
     assert s.clients_dir == ""
+    assert s.assets_dir == ""
 
 
 # --------------------------------------------------------------------------
@@ -135,10 +136,12 @@ def test_a_copied_env_example_leaves_the_corpus_settings_required_and_unset(tmp_
     memory is how an eval reports a wrong aggregate."""
     s = _settings_from_env_example(tmp_path)
     pairs = _pairs()
-    for key in ("CONCEPTS_DIR", "CLIENTS_DIR", "EVAL_DIR"):
+    for key in ("CONCEPTS_DIR", "CLIENTS_DIR", "RECORDS_DIR", "ASSETS_DIR", "EVAL_DIR"):
         assert key in pairs, f"{key} is required to run the eval but is not in .env.example"
     assert s.concepts_dir == ""
     assert s.clients_dir == ""
+    assert s.records_dir == ""
+    assert s.assets_dir == ""
     assert s.eval_dir == ""
 
 

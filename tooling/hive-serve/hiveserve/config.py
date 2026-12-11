@@ -70,6 +70,11 @@ class Settings(BaseSettings):
     # value that is not a directory of such records refuses at startup. The records of a client
     # sit under its folder of CLIENTS_DIR and need no setting of their own.
     records_dir: str = ""
+    # External visual asset store (flat diagrams, screenshots, floorplans, photos) outside the
+    # corpus Git repository, for `get_asset` and the optional plain-text availability notice on
+    # `get_card`. Empty disables visual asset serving cleanly; a value that does not name an
+    # existing directory, or that overlaps a corpus directory, refuses at startup.
+    assets_dir: str = ""
     # Labelled eval sets, for the evaluation harness only. No default, deliberately: sets
     # name real card ids, so they ship with a corpus and there is nowhere here they could
     # plausibly be. A bare qa-set name used to resolve inside this package, a directory
@@ -88,7 +93,7 @@ class Settings(BaseSettings):
     transport: str = "stdio"
     # Which MCP tools this server registers. `full`, the default and all there was before this
     # setting, is every tool, including the ledger and memory tools that write. `retrieval` is
-    # the seven read-only corpus retrieval tools and no ledger at all, for a connector that
+    # the eight read-only corpus retrieval tools and no ledger at all, for a connector that
     # must not be able to write. `mcp_app.tool_profile` validates it and refuses anything
     # else, naming TOOL_PROFILE.
     tool_profile: str = "full"

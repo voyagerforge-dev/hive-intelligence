@@ -39,7 +39,7 @@ CORPUS = Path(__file__).parent / "fixtures" / "corpus"
 RECORDS = Path(__file__).parent / "fixtures" / "records"
 
 RETRIEVAL_TOOLS = {"list_concepts", "find_concepts", "get_card", "resolve", "find_db_objects",
-                   "find_records", "get_record"}
+                   "find_records", "get_record", "get_asset"}
 LEDGER_TOOLS = {"start_objective", "list_objectives", "get_objective", "append_entry",
                 "set_status", "record_quiz_result", "remember", "recall", "forget", "promote"}
 
@@ -58,7 +58,7 @@ DESTRUCTIVE = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint":
 EXPECTED_HINTS = {
     "list_concepts": READ_ONLY, "find_concepts": READ_ONLY, "get_card": READ_ONLY,
     "resolve": READ_ONLY, "find_db_objects": READ_ONLY,
-    "find_records": READ_ONLY, "get_record": READ_ONLY,
+    "find_records": READ_ONLY, "get_record": READ_ONLY, "get_asset": READ_ONLY,
     "list_objectives": READ_ONLY, "get_objective": READ_ONLY, "recall": READ_ONLY,
     "start_objective": ADDITIVE, "append_entry": ADDITIVE, "record_quiz_result": ADDITIVE,
     "remember": ADDITIVE,
@@ -434,6 +434,18 @@ def test_a_records_dir_that_leads_to_no_record_refuses_naming_the_setting(tmp_pa
     assert r.returncode == 1, r.stdout + r.stderr
     assert "Traceback" not in r.stderr, r.stderr
     assert "RECORDS_DIR" in r.stderr, r.stderr
+
+
+def test_a_missing_assets_dir_refuses_naming_the_setting(tmp_path):
+    missing = tmp_path / "missing-assets"
+    env = _settings_env(TOOL_PROFILE="retrieval", ASSETS_DIR=str(missing))
+    r = subprocess.run([_hiveserve(), "serve", "--stdio"], env=env, cwd=str(tmp_path),
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       check=False, timeout=60)
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "ASSETS_DIR" in r.stderr, r.stderr
 
 
 # --------------------------------------------------------------------------

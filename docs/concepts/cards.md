@@ -322,6 +322,23 @@ sources:
 
 [`hivegen-citation-lint`](../reference/hive-gen.md#the-citation-lint) checks these ids.
 
+A card can also reference external [visual assets](../reference/hive-serve.md#visual-assets) such
+as diagrams, screenshots or floorplans. Keep the image binaries outside the corpus Git repository,
+and list their asset ids as strings in `assets:`, or as `asset` on a `sources:` entry. An id is
+`shared/<path>` or `clients/<client>/<path>`:
+
+```yaml
+assets:
+  - shared/diagrams/bench-layout.png
+sources:
+  - kind: diagram
+    asset: shared/figures/calibration-flow.webp
+```
+
+Cards stay text-only in git and in `get_card` by default. When `ASSETS_DIR` is set in `hive-serve`,
+`get_card` appends a plain-text list of available, in-scope asset ids. Multimodal assistants can
+then inspect those assets with `get_asset`.
+
 ## The index
 
 Each corpus has a root `index.md` carrying `okf_version`, plus a per-product `index.md`. These are

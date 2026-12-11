@@ -117,7 +117,7 @@ flowchart TB
     corpus[("Corpus repository<br/>concepts/ · clients/ · sources/")]
     subgraph serve["hive-serve · writes no card"]
         rest["REST door<br/>shared cards"]
-        mcp["MCP door<br/>17 tools · records · ledger"]
+        mcp["MCP door<br/>18 tools · records · ledger"]
     end
     ledger[("Postgres ledger<br/>work state")]
     agent(["Assistant or agent"])

@@ -17,9 +17,10 @@ hiveserve serve --stdio     # MCP over stdio, for any client that speaks it
 ```
 
 Both transports refuse to start without `CONCEPTS_DIR`, with an invalid or empty `TOOL_PROFILE`,
-with a `RECORDS_DIR` that is not a directory or holds no shared records, or without `LEDGER_DSN`
-under the default `full` [tool profile](#tool-profiles), naming the setting and exiting 1 without a
-traceback. Neither `CONCEPTS_DIR` nor `LEDGER_DSN` has a default: see [the ledger](#the-ledger) and
+with a `RECORDS_DIR` that is not a directory or holds no shared records, with an `ASSETS_DIR` that
+is not a directory or overlaps the corpus, or without `LEDGER_DSN` under the default `full` [tool profile](#tool-profiles).
+Each startup refusal names the setting and exits 1 without a traceback. Neither `CONCEPTS_DIR` nor
+`LEDGER_DSN` has a default: see [the ledger](#the-ledger) and
 [`CONCEPTS_DIR` has no default](configuration.md#concepts_dir-has-no-default). The `retrieval`
 profile opens no ledger and needs no `LEDGER_DSN`.
 
@@ -44,11 +45,11 @@ MCP accepts a caller-selected client as retrieval context, independently of ledg
 
 ## MCP tools
 
-Seventeen in the default `full` [tool profile](#tool-profiles), in three groups. The `retrieval`
+Eighteen in the default `full` [tool profile](#tool-profiles), in three groups. The `retrieval`
 profile serves the first group alone.
 
 **Retrieval:** `list_concepts`, `find_concepts`, `get_card`, `resolve`, `find_db_objects`,
-`find_records`, `get_record` (see [Records](#records))
+`find_records`, `get_record` (see [Records](#records)), `get_asset` (see [Visual assets](#visual-assets))
 
 **Work ledger:** `start_objective`, `list_objectives`, `get_objective`, `append_entry`,
 `set_status`, `record_quiz_result`
@@ -68,7 +69,7 @@ the tool and to decide when to ask before calling it. `title` is also repeated a
 
 | Declared as | Tools | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
 |---|---|---|---|---|---|
-| Read-only | `list_concepts`, `find_concepts`, `get_card`, `resolve`, `find_db_objects`, `find_records`, `get_record`, `list_objectives`, `get_objective`, `recall` | true | false | true | false, except `find_concepts` when the semantic layer is on with a postured model |
+| Read-only | `list_concepts`, `find_concepts`, `get_card`, `resolve`, `find_db_objects`, `find_records`, `get_record`, `get_asset`, `list_objectives`, `get_objective`, `recall` | true | false | true | false, except `find_concepts` when the semantic layer is on with a postured model |
 | Write, additive | `start_objective`, `append_entry`, `record_quiz_result`, `remember` | false | false | false | false |
 | Write, destructive | `set_status`, `promote`, `forget` | false | true | true | false |
 
@@ -96,8 +97,8 @@ which is exactly as trustworthy as whatever sets the identity header - see
 
 | Profile | Registers | Ledger |
 |---|---|---|
-| `full`, the default | all seventeen tools | `LEDGER_DSN` required; seven of the tools write, one of them deleting |
-| `retrieval` | the seven retrieval tools | none: no connection is opened, and `LEDGER_DSN` is not read |
+| `full`, the default | all eighteen tools | `LEDGER_DSN` required; seven of the tools write, one of them deleting |
+| `retrieval` | the eight retrieval tools | none: no connection is opened, and `LEDGER_DSN` is not read |
 
 `full` is what every deployment ran before the setting existed. It registers every tool.
 
@@ -109,16 +110,17 @@ ledger credential at all; `/metrics` then reports the corpus gauges and no `hive
 samples. The REST door is identical in both profiles, because it has no write route.
 
 **Read-only is not public.** The retrieval tools still serve the whole corpus, including a client's
-memory cards, issue cards and records to any caller who names that client, because the `client` argument is
+memory cards, issue cards, records and [visual assets](#visual-assets) to any caller who names that client, because the `client` argument is
 retrieval context rather than authorization ([the resolver](#the-resolver)). A deployment
 reachable beyond its host needs HTTPS and an authenticating proxy in front in either profile; see
 [a remote connector](../guides/serving-cards.md#a-remote-connector). To keep client-scoped cards
-and records off a connector entirely, leave `CLIENTS_DIR` empty.
+and records off a connector entirely, leave `CLIENTS_DIR` empty. That setting does not cover client
+visual assets: keep `ASSETS_DIR` empty, or keep `clients/` out of it.
 
 Any other value, including an empty one, refuses at startup naming `TOOL_PROFILE`. **An unset one
 is `full`**, so a misspelt variable *name* leaves the full profile running without a word. Check
 what a deployment actually serves from outside it: a `tools/list` through its public address must
-return exactly the seven retrieval tools.
+return exactly the eight retrieval tools.
 
 ## Modules
 
@@ -131,6 +133,7 @@ return exactly the seven retrieval tools.
 | `semantic.py` | optional key-gated System One layer: privacy projection, facet routing, batched relevance reranking, circuit breaker, TTL cache, and consequential-judgment seams |
 | `dbobjects.py` | keyword search over the per-product database-object manifests; backs `find_db_objects` |
 | `records.py` | keyword search over [records](#records) and the read of one element; backs `find_records` and `get_record` |
+| `assets.py` | external [visual asset](#visual-assets) store, held-back deny lists, MIME checks and card notices; backs `get_asset` |
 | `ledger.py` | Postgres objectives, entries and personal memory, with enum validation and owner-scoped access |
 | `identity.py` | resolve the caller's owner id from the trusted header, else the configured default |
 | `app.py` | the REST door |
@@ -307,6 +310,71 @@ file changes. A record file that cannot be read makes the call fail with the nam
 
 [`hivegen-citation-lint`](hive-gen.md#the-citation-lint) checks the record ids that cards cite. It
 uses the same reader as these two tools.
+
+## Visual assets
+
+`hive-serve` serves visual assets in two tiers. Cards stay text-only by default, and multimodal
+assistants fetch images on demand.
+
+- **Tier 1 (`find_concepts`, `get_card`, `resolve`)** returns text only. It never returns raw image
+  blocks. When `ASSETS_DIR` is set and a card links to valid visual assets, `get_card` appends a
+  short plain-text list of those asset ids. When `ASSETS_DIR` is empty, `get_card` returns the
+  exact card markdown unchanged.
+- **Tier 2 (`get_asset`)** returns one verified image on demand. The REST door does not serve
+  visual assets.
+
+### Where visual assets live
+
+Store visual assets outside the corpus Git repository and point `ASSETS_DIR` at that directory.
+Leave `ASSETS_DIR` empty to disable visual asset serving. The server refuses to start if
+`ASSETS_DIR` is not a directory. It also refuses if `ASSETS_DIR` equals, contains or sits inside
+`CONCEPTS_DIR`, `CLIENTS_DIR` or `RECORDS_DIR`. A clone of the corpus does not restore these files,
+so back them up separately.
+
+```text
+<ASSETS_DIR>/held-back.txt                    optional global deny list
+<ASSETS_DIR>/shared/held-back.txt             optional shared deny list
+<ASSETS_DIR>/shared/<relative-path>           shared assets (`shared/<path>`)
+<ASSETS_DIR>/clients/<client>/held-back.txt   optional client deny list
+<ASSETS_DIR>/clients/<client>/<relative-path> client assets (`clients/<client>/<path>`)
+```
+
+Each asset has one id: its path below `ASSETS_DIR`. The server serves nothing outside `shared/`
+and `clients/<client>/`. A card links an asset by that id, as a string in `assets:` or as `asset`
+on a `sources:` entry.
+
+Shared assets resolve with or without `client`. Client assets under `clients/<client>/...` require
+that exact `client` value. Requests without a matching `client` fail before the server checks disk.
+As with cards and records, `client` is retrieval context and not authorization.
+
+### Guardrails and held-back exclusion
+
+Every asset read and every `get_card` notice applies the same checks:
+
+- **Path containment:** Asset ids must be relative POSIX paths. The server rejects absolute paths,
+  `..`, `.`, hidden dot-segments, backslashes, colons, `#` and control bytes. It also rejects symlinks
+  that leave the asset's own scope folder, and symlinked `shared`, `clients` or client folders.
+- **Held-back deny lists:** Put one entry per line in `held-back.txt`. The parser ignores blank
+  lines and `#` comments. An entry is a full asset id, a file name, a stem, a SHA-256 hex digest or
+  a `pic-<12 hex>` content id. Matching ignores letter case and Unicode normalization form.
+  `get_asset` refuses matching assets, and `get_card` omits them. The server fails closed for a
+  `held-back.txt` that it cannot read or parse, including a path entry that is not an asset id.
+- **Magic-byte MIME verification:** The server verifies the file bytes, not the file extension. It
+  allows only `image/png`, `image/jpeg`, `image/webp` and `image/gif`. It refuses SVG, HTML, PDF
+  and other files.
+- **Size cap:** The server refuses files larger than 3.75 MiB (3,932,160 bytes), and `get_card`
+  omits them. Base64 encoding makes such a file at most 5 MiB (5,242,880 bytes), which is the
+  image limit of the Anthropic Messages API.
+
+The server remembers each parsed `held-back.txt`, and for `get_card` notices each image digest,
+until the file's size or timestamps change.
+
+### The `get_asset` tool
+
+`get_asset(asset_id, client?)` is a read-only tool in both `retrieval` and `full` profiles. On
+success, it returns a `TextContent` block and an `ImageContent` block. The text block holds JSON
+metadata (`asset_id`, `mime_type`, `size_bytes`, `sha256`, and optional `client`). The image block
+holds base64 bytes and the verified MIME type.
 
 ## Browse and search explanations (Python)
 
@@ -710,7 +778,7 @@ not back up a file in a volume. Being a database is what makes it get backed up.
 deliberately no dual-engine support: two placeholder styles chosen at runtime is how you get a
 query that is fine against the engine you tested and broken against the one you deployed.
 
-**The only state in the system that is not in git.** Cards restore from any clone. This does not.
+**It is not in git.** Cards restore from any clone. This does not.
 
 ## Identity
 
@@ -965,8 +1033,8 @@ which is a data-mixing bug rather than an error.
 
 ### `app.py`, `mcp_app.py`, `server.py`
 
-`app.py` is the FastAPI REST router. `mcp_app.py` is the FastMCP server: 17 tools under the `full`
-[tool profile](#tool-profiles) and 7 under `retrieval`, each declared with a title and its
+`app.py` is the FastAPI REST router. `mcp_app.py` is the FastMCP server: 18 tools under the `full`
+[tool profile](#tool-profiles) and 8 under `retrieval`, each declared with a title and its
 annotation hints, no prompts, injecting `owner` from the request context so it can never be a tool
 parameter. The ledger and memory tools are defined only in the function the full profile calls,
 so a retrieval server cannot register them by accident. `server.py` is the entrypoint that mounts

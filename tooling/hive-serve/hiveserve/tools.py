@@ -1,10 +1,12 @@
 """Transport-agnostic read tools over the OKF resolver."""
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
 
+from hiveserve.assets import available_card_assets, format_available_assets_notice
 from hiveserve.candidates import (
     build_union,
     optional_day,
@@ -15,6 +17,7 @@ from hiveserve.candidates import (
 from hiveserve.ranking import matching_words, tokenize
 from hiveserve.resolver import (
     browse_metadata,
+    client_of_id,
     clients_base,
     get_card,
     load_index,
@@ -22,6 +25,8 @@ from hiveserve.resolver import (
     parse_frontmatter,
     resolve,
 )
+
+logger = logging.getLogger(__name__)
 
 _LEAN_FIELDS = ("id", "title", "product", "type", "regime", "version",
                 "client", "corrects", "status")
@@ -193,9 +198,21 @@ def list_cards(concepts_dir, clients_dir=None, *, client: str | None = None,
     return {"cards": page, "next_after": ids[limit - 1] if len(ids) > limit else None}
 
 
-def get_card_text(concepts_dir, card_id: str, clients_dir=None) -> str:
+def get_card_text(concepts_dir, card_id: str, clients_dir=None, *, assets_dir=None) -> str:
     text = get_card(concepts_dir, card_id, clients_dir)
-    return text if text is not None else f"No card found with id '{card_id}'."
+    if text is None:
+        return f"No card found with id '{card_id}'."
+    if not assets_dir:
+        return text
+    try:
+        available = available_card_assets(assets_dir, parse_frontmatter(text),
+                                          client=client_of_id(card_id))
+    except Exception:  # the notice is optional and must never cost the caller the card text
+        logger.warning("no visual asset notice for card %r", card_id, exc_info=True)
+        return text
+    if not available:
+        return text
+    return f"{text.rstrip('\r\n')}\n\n{format_available_assets_notice(available)}\n"
 
 
 def resolve_cards(concepts_dir, ids, depth: int = 1, max_cards: int = 8, max_chars: int | None = None,

@@ -8,6 +8,8 @@
 #                disable.
 #   RECORDS_DIR  shared records. Optional, and not mounted below: to serve them, add a read-only
 #                volume and set RECORDS_DIR to its container path in hive-serve.env.
+#   ASSETS_DIR   external visual assets (outside the corpus Git repository). Optional, and not
+#                mounted below: add a read-only volume and set ASSETS_DIR in hive-serve.env.
 #   LEDGER_DSN   Postgres connection string for the objectives and memory ledger. Required by
 #                the default full tool profile, and not read under TOOL_PROFILE=retrieval.
 #                A `ledger-db` service is included below; point this at your own Postgres

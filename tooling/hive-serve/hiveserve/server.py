@@ -47,7 +47,7 @@ def _conn_factory(settings):
         raise SystemExit(
             f"LEDGER_DSN is not set, and the active TOOL_PROFILE is '{FULL}', which registers "
             f"the ledger and memory tools that write. TOOL_PROFILE={RETRIEVAL} registers the "
-            f"seven read-only retrieval tools and needs no ledger. The ledger is Postgres since "
+            f"eight read-only retrieval tools and needs no ledger. The ledger is Postgres since "
             f"2026-08-19; there is no file fallback, because falling back is how an empty "
             f"ledger gets served as if it were the real one."
         )
