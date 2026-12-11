@@ -55,6 +55,12 @@ def _span(text: str, x1: float, y1: float, x2: float, y2: float) -> dict[str, An
     return {"text": text, "polygon": _box(x1, y1, x2, y2)}
 
 
+_PARAGRAPH = [
+    _span("The nightly job writes its rows", 100, 100, 398, 125),
+    _span("to the export table that is named", 100, 130, 400, 155),
+]
+
+
 def _mock_reader(
     *,
     docling: bool = True,
@@ -244,18 +250,11 @@ class TestScreenshotPostProcessor:
         labels = process_positioned_spans(spans, [], 1000, 1000)
         assert [lbl.text for lbl in labels] == ["Settings > Batch", "Status ✓"]
 
-    def test_conservative_wrapped_identifier_joining_and_key_value_preservation(self):
+    def test_wrapped_stamp_at_the_end_of_a_paragraph_is_joined(self):
         spans = [
-            # Double-colon wrapped identifier -> joined
-            _span("MOD::ALLOCATI", 100, 100, 260, 125),
-            _span("ONCONFIG", 100, 130, 230, 155),
-            # Double-underscore + digits wrapped identifier -> joined
-            _span("ExportBatch__defaultProfile__2025", 100, 200, 360, 225),
-            _span("0102030405", 100, 230, 220, 255),
-            # Third lines that show how wide each text region is
-            _span("Allocation module list", 100, 60, 270, 85),
-            _span("Saved export batch definitions", 100, 265, 370, 285),
-            # Trailing-colon field label + value -> NEVER joined
+            *_PARAGRAPH,
+            _span("ExportBatch__defaultProfile__2025", 100, 160, 396, 185),
+            _span("0102030405", 100, 190, 220, 215),
             _span("Status:", 100, 320, 180, 345),
             _span("ACTIVE", 100, 350, 180, 375),
             # Inside table region -> read only as a grid, never as labels
@@ -263,77 +262,81 @@ class TestScreenshotPostProcessor:
             _span("VALUE", 100, 550, 200, 575),
         ]
         regions = [
-            {"label": "text", "box": [80, 50, 275, 170]},
-            {"label": "text", "box": [80, 190, 375, 290]},
+            {"label": "text", "box": [100, 100, 400, 215]},
             {"label": "table", "box": [80, 500, 400, 600]},
         ]
         labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [
-            "Allocation module list",
-            "MOD::ALLOCATIONCONFIG",
+            *(span["text"] for span in _PARAGRAPH),
             "ExportBatch__defaultProfile__20250102030405",
-            "Saved export batch definitions",
             "Status:",
             "ACTIVE",
         ]
 
-    @pytest.mark.parametrize(("spans", "right_edge"), [
-        ([_span(f"pkg::module_{c}", 100, 100 + 30 * i, 260, 125 + 30 * i)
-          for i, c in enumerate("abcd")], 270),
-        ([_span("HTTP:80", 100, 100, 180, 125), _span("HTTPS:443", 100, 130, 200, 155)], 205),
-        ([_span("pkg::module_a", 100, 100, 260, 110),
-          _span("pkg::io", 100, 112, 170, 122),
-          _span("CHANGELOG", 100, 124, 220, 134)], 270),
-        ([_span("pkg::io", 100, 100, 170, 125), _span("CHANGELOG", 100, 130, 220, 155)], 175),
-        ([_span("ENV:PROD", 100, 100, 220, 125), _span("ACTIVE", 100, 130, 190, 155)], 225),
-        ([_span("retry__max_attempts", 100, 100, 300, 125), _span("5", 100, 130, 115, 155)], 305),
-        ([_span("job__total_bytes", 100, 100, 300, 125),
-          _span("1048576", 100, 130, 190, 155)], 305),
-        ([_span("logging::level", 100, 100, 260, 125), _span("DEBUG", 100, 130, 180, 155)], None),
-        ([_span("crate::config", 100, 100, 260, 125), _span("utils", 100, 130, 160, 155),
-          _span("main", 100, 160, 150, 185)], None),
-    ], ids=[
-        "namespaced-list", "key-value-list", "never-skips-a-line", "wider-next-line",
-        "key-value-over-value", "setting-over-number", "name-over-long-number",
-        "label-over-value", "short-of-the-edge",
-    ])
-    def test_stacked_complete_identifiers_are_never_joined(self, spans, right_edge):
-        regions = []
-        if right_edge is not None:
-            regions = [{"label": "text", "box": [80, 40, right_edge, 260]}]
-            spans = [_span("Routing rule list", 100, 50, right_edge - 5, 75), *spans]
-        labels = process_positioned_spans(spans, regions, 1000, 1000)
-        assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
-
     @pytest.mark.parametrize(("spans", "boxes"), [
-        ([_span("logging::level", 100, 100, 260, 125), _span("DEBUG", 100, 130, 180, 155)],
-         [("text", [98, 98, 262, 157])]),
-        ([_span("crate::config", 100, 100, 260, 125), _span("utils", 100, 130, 160, 155)],
-         [("text", [98, 98, 262, 127]), ("text", [98, 128, 162, 157])]),
-        ([_span("ExportBatch__2025", 100, 100, 300, 125),
-          _span("20250101", 100, 130, 220, 155)],
-         [("text", [98, 98, 302, 157])]),
+        ([_span("crate::config", 10, 100, 990, 125), _span("utils", 10, 130, 390, 155)], []),
+        ([_span("logging::level", 100, 110, 400, 135), _span("DEBUG", 100, 140, 180, 165),
+          _span("network::proxy", 100, 180, 395, 205), _span("direct", 100, 210, 180, 235),
+          _span("ExportBatch__2025", 100, 250, 398, 275),
+          _span("20250101", 100, 280, 250, 305)],
+         [("text", [100, 100, 400, 400])]),
+        ([_span("Archive__policy__default", 100, 130, 400, 155),
+          _span("ExportBatch__2025", 100, 160, 398, 185), _span("20250101", 100, 190, 250, 215)],
+         [("text", [100, 100, 400, 300])]),
+        ([*_PARAGRAPH, _span("ExportBatch__2025", 100, 160, 300, 185),
+          _span("20250101", 100, 190, 250, 215)],
+         [("text", [100, 100, 400, 300])]),
+        ([*_PARAGRAPH, _span("retry__max_attempts_3", 100, 160, 398, 185),
+          _span("5", 100, 190, 115, 215)],
+         [("text", [100, 100, 400, 300])]),
+        ([*_PARAGRAPH, _span("job__total_bytes", 100, 160, 398, 185),
+          _span("1048576", 100, 190, 200, 215)],
+         [("text", [100, 100, 400, 300])]),
+        ([*_PARAGRAPH, _span("ExportBatch__2025", 100, 160, 398, 185),
+          _span("20250101", 100, 195, 250, 220)],
+         [("text", [100, 100, 400, 185]), ("text", [100, 200, 400, 300])]),
+        ([*_PARAGRAPH, _span("ExportBatch__2025", 100, 160, 398, 185),
+          _span("20250101", 100, 190, 250, 215)], []),
         ([_span("APPROVED", 100, 100, 220, 125), _span("QA", 100, 130, 140, 155)],
          [("seal", [98, 98, 222, 157])]),
-        ([_span("Routing rule list", 100, 60, 260, 85),
-          _span("crate::config", 100, 100, 260, 125), _span("utils", 100, 130, 160, 155)],
-         [("text", [98, 55, 262, 127]), ("text", [98, 128, 162, 157])]),
+        ([_span(f"pkg::module_{c}", 100, 100 + 30 * i, 260, 125 + 30 * i)
+          for i, c in enumerate("abcd")], [("text", [98, 98, 262, 217])]),
+        ([_span("HTTP:80", 100, 100, 180, 125), _span("HTTPS:443", 100, 130, 200, 155)], []),
+        ([_span("ENV:PROD", 100, 100, 220, 125), _span("ACTIVE", 100, 130, 190, 155)],
+         [("text", [98, 98, 222, 157])]),
     ], ids=[
-        "one-tight-region", "region-per-line", "stamp-over-date", "stacked-stamp-words",
-        "value-in-another-region",
+        "crop-edge-without-regions", "form-with-sibling-labels", "one-line-above",
+        "head-short-of-edge", "tail-too-short", "head-ends-in-a-word", "tail-in-another-region",
+        "paragraph-without-a-region", "stacked-stamp-words", "namespaced-list",
+        "key-value-list", "key-value-over-value",
     ])
-    def test_tight_layout_region_is_not_evidence_of_a_wrap(self, spans, boxes):
+    def test_complete_lines_are_never_joined(self, spans, boxes):
         regions = [{"label": label, "box": box} for label, box in boxes]
         labels = process_positioned_spans(spans, regions, 1000, 1000)
         assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
 
-    def test_identifier_that_reaches_the_image_edge_is_joined(self):
+    def test_dates_times_and_counts_in_a_form_body_are_kept(self):
         spans = [
-            _span("MOD::ALLOCATI", 830, 100, 995, 125),
-            _span("ONCONFIG", 830, 130, 960, 155),
+            _span("Start date", 300, 300, 420, 325),
+            _span("2025-01-01", 300, 330, 420, 355),
+            _span("14:22:09", 300, 360, 400, 385),
+            _span("Quantity", 300, 400, 400, 425),
+            *(_span(str(n), 300, 400 + 40 * n, 320, 425 + 40 * n) for n in range(1, 5)),
+            # Left-margin numbers that are not a consecutive run are values, not line numbers
+            _span("10", 20, 700, 45, 725),
+            _span("20", 20, 740, 45, 765),
+            _span("30", 20, 780, 45, 805),
+            _span("40", 20, 820, 45, 845),
         ]
         labels = process_positioned_spans(spans, [], 1000, 1000)
-        assert [lbl.text for lbl in labels] == ["MOD::ALLOCATIONCONFIG"]
+        assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
+
+    @pytest.mark.parametrize("lines", [
+        ["Start date", "2025-01-01", "Quantity", "1", "2", "3", "4"],
+        ["Customer Code", "Code", "Settings", "Save", "None", "Body"],
+    ], ids=["values", "field-labels"])
+    def test_fallback_lines_without_positions_keep_values_and_field_labels(self, lines):
+        assert [lbl.text for lbl in process_fallback_lines(lines)] == lines
 
     def test_cluster_gated_office_collab_and_api_chrome_strip(self):
         # Fewer than threshold items -> preserved (not stripped by accident!)
@@ -397,8 +400,8 @@ class TestScreenshotPostProcessor:
             _span("Formatted: Font: Bold", 720, 150, 960, 180),
             _span("Formatted: Indent: Left", 720, 260, 960, 290),
             _span("Margin Comment Note", 730, 380, 950, 410),
-            # Timestamps and pagination bars -> stripped
-            _span("2025-11-04 14:22:09", 50, 400, 260, 425),
+            # Bottom-band clock and pagination bar -> stripped
+            _span("2025-11-04 14:22:09", 700, 965, 960, 990),
             _span("Showing 1 - 25 of 140", 50, 450, 260, 475),
             # Sequential integer gutter (>=4 distinct in 1..50) -> stripped
             _span("1", 10, 500, 30, 520),
@@ -419,7 +422,7 @@ class TestScreenshotPostProcessor:
             "Confirm Allocation",
         ]
 
-    def test_fallback_lines_strip_positionless_chrome_and_dedup(self):
+    def test_fallback_lines_drop_noise_and_pagination_and_dedup(self):
         raw = [
             "AutoSave", "File", "Home", "Insert", "Formulas",
             "?", "X", "2025-10-01 09:00:00", "Page 1 of 4",
@@ -427,7 +430,10 @@ class TestScreenshotPostProcessor:
             "Active ✓",
         ]
         labels = process_fallback_lines(raw)
-        assert [lbl.text for lbl in labels] == ["Routing > Queue", "Active ✓"]
+        assert [lbl.text for lbl in labels] == [
+            "AutoSave", "File", "Home", "Insert", "Formulas", "2025-10-01 09:00:00",
+            "Routing > Queue", "Active ✓",
+        ]
         assert all(lbl.x is None and lbl.y is None for lbl in labels)
         assert has_table_region([{"label": "table", "box": [0, 0, 10, 10]}]) is True
         assert has_table_region([{"label": "header", "box": [0, 0, 10, 10]}]) is False
@@ -470,16 +476,11 @@ def test_paddleocr_vl_routes_content_screenshots_and_settles_without_self_checks
         classify={"label": "content", "probabilities": {"content": 0.95, "decoration": 0.05},
                   "kind_hint": hint or "", "model": "openclip-vit-b-32-v1"},
         positions={
-            "layout_regions": [
-                {"label": "header", "box": [0, 0, 1200, 100]},
-                {"label": "text", "box": [96, 130, 370, 220]},
-            ],
+            "layout_regions": [{"label": "header", "box": [0, 0, 1200, 100]}],
             "spans": [
                 _span("Allocation Config", 100, 40, 400, 80),
                 _span("?", 950, 40, 980, 80),
-                _span("Allocation module list", 100, 168, 305, 192),
-                _span("MOD::ALLOCATI", 100, 200, 300, 230),
-                _span("ONCONFIG", 100, 235, 250, 265),
+                _span("Routing &amp; Rules", 100, 200, 300, 230),
             ],
             "finish_reason": "stop",
             "model": "paddleocr-vl-1.6",
@@ -502,8 +503,7 @@ def test_paddleocr_vl_routes_content_screenshots_and_settles_without_self_checks
     assert rec["converter"]["model"] == "paddleocr-vl-1.6"
     assert [lbl["text"] for lbl in rec["labels"]] == [
         "Allocation Config",
-        "Allocation module list",
-        "MOD::ALLOCATIONCONFIG",
+        "Routing & Rules",
     ]
     assert rec["tables"] == []
     assert rec["rows"] == []
@@ -521,6 +521,47 @@ def test_paddleocr_vl_routes_content_screenshots_and_settles_without_self_checks
         doc_elems = list_elements(store, job, "acme/doc/guide@v1.0")["elements"]
         (figure,) = [e for e in doc_elems if e["kind"] == "figure"]
         assert figure["state"] == "recorded" and figure["diagram"] == rec["cite"]
+
+
+@pytest.mark.parametrize(("docling_class", "hint", "kind"), [
+    (None, "screenshot", "screenshot"),
+    (None, "form", "screenshot"),
+    (("screenshot_from_computer", 0.95), None, "screenshot"),
+    (("screenshot_from_manual", 0.94), None, "screenshot"),
+    (None, "", "labels"),
+], ids=["clip-screenshot", "clip-form", "docling-computer", "docling-manual", "unclassified"])
+def test_flat_diagrams_flag_leaves_identified_screenshots_to_the_screenshot_reader(
+    tmp_path, docling_class, hint, kind,
+):
+    store, root = JobStore(tmp_path / "jobs"), tmp_path / "in"
+    docs = {}
+    if docling_class is not None:
+        data, doc = _word(
+            root / "Guide v1.0.docx", {"rId1": SCREEN_IMG}, classes={"rId1": docling_class})
+        docs[data] = doc
+    else:
+        b.write(root / "screen.png", SCREEN_IMG)
+    reader = _mock_reader(
+        docs=docs,
+        clip=hint is not None,
+        paddleocr_vl=True,
+        classify={"label": "content", "probabilities": {"content": 0.95, "decoration": 0.05},
+                  "kind_hint": hint or "", "model": "openclip-vit-b-32-v1"},
+        positions={
+            "layout_regions": [],
+            "spans": [_span("Allocation Config", 100, 100, 400, 140)],
+            "finish_reason": "stop",
+            "model": "paddleocr-vl-1.6",
+        },
+    )
+    job = scan_folder(root, store)["job"]
+    extract_documents(store, job, reader, namespace="acme")
+    extract_diagrams(store, job, namespace="acme", reader=reader, flat_diagrams=True)
+
+    (rec,) = _records(store, job).values()
+    assert rec["kind"] == kind
+    gaps = list_diagram_elements(store, job, state="gap")["elements"]
+    assert bool(gaps) == (kind == "labels")
 
 
 def test_screenshot_reader_never_steals_tables_or_positively_identified_diagrams(tmp_path):
@@ -612,7 +653,9 @@ def test_screenshot_non_stop_finish_reason_falls_back_to_docling_and_skips_table
     (rec,) = _records(store, job).values()
     assert rec["kind"] == "screenshot"
     assert rec["derivation"] == "ocr"
-    assert [lbl["text"] for lbl in rec["labels"]] == ["Batch Rules > Priority"]
+    assert [lbl["text"] for lbl in rec["labels"]] == [
+        "AutoSave", "File", "Home", "Insert", "Formulas", "Batch Rules > Priority",
+    ]
     assert "LOOP" not in json.dumps(rec)
     assert f"finish_reason={bad_reason!r}" in rec["converter"]["fallback_reason"]
     assert rec["converter"]["endpoint"] == "/v1/read/file"

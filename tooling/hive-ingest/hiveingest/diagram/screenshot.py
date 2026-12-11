@@ -36,8 +36,8 @@ _PAGINATION = re.compile(
 )
 
 # Cluster-gated application chrome vocabularies. Items are stripped only when at least the
-# cluster threshold of matching tokens appear in the same screenshot (and within the top band
-# when positions are available).
+# cluster threshold of matching tokens appear in the same screenshot, and only within the top
+# band.
 _OFFICE_RIBBON = frozenset({
     "autosave", "autosave off", "autosave on", "file", "home", "insert", "draw",
     "page layout", "formulas", "data", "review", "view", "automate", "help",
@@ -185,22 +185,18 @@ def spatial_group_wrapped_identifiers(
     width: int,
     height: int,
 ) -> list[PositionedSpan]:
-    """Conservatively join vertically wrapped single-token identifiers in `[0..1000]` space.
+    """Conservatively join vertically wrapped identifiers in `[0..1000]` space.
 
-    Keeps multi-word UI lines and `Key:` / `Value` controls separate. Joins only vertically
-    adjacent single-token identifiers broken across two lines (such as `MOD::ALLOCATI` +
-    `ONCONFIG` or `ExportBatch__profile__2025` + `0102030405`) inside one layout region, when
-    the first line reaches the right edge of the image, or the right edge of its region and a
-    third line reaches that edge too. Spans inside `table` regions are left out, because that
-    content is read only as a table grid.
+    Joins one case only: an identifier with `__` whose digit run continues on the next line (such
+    as `ExportBatch__profile__2025` + `0102030405`) at the end of a wrapped paragraph. Both lines
+    lie in the same layout region, and the first line and at least two lines above it all reach
+    that region's right edge. Every other line stays separate. Spans inside `table` regions are
+    left out, because that content is read only as a table grid.
     """
     regions = normalize_layout_regions(layout_regions, width, height)
 
-    def region_of(item: PositionedSpan) -> NormalizedRegion:
-        for region in regions:
-            if region.contains(item.cx, item.cy):
-                return region
-        return NormalizedRegion("", 0.0, 0.0, 1000.0, 1000.0)
+    def region_of(item: PositionedSpan) -> NormalizedRegion | None:
+        return next((r for r in regions if r.contains(item.cx, item.cy)), None)
 
     items: list[PositionedSpan] = []
     for span in spans:
@@ -213,7 +209,8 @@ def spatial_group_wrapped_identifiers(
         if box is None:
             continue
         item = PositionedSpan(text, *box)
-        if region_of(item).label.casefold() != "table":
+        home = region_of(item)
+        if home is None or home.label.casefold() != "table":
             items.append(item)
     if not items:
         return []
@@ -234,26 +231,19 @@ def spatial_group_wrapped_identifiers(
             and (min(cur.x2, items[j].x2) > max(cur.x1, items[j].x1)
                  or abs(cur.x1 - items[j].x1) <= 25.0)
         ]
-        if below:
+        if home and below:
             j = min(below, key=lambda k: items[k].y1)
             nxt = items[j]
             t1, t2 = cur.text, nxt.text
-            edge = home.x2 - 25.0
-            at_wrap_boundary = cur.x2 >= 975.0 or (
-                cur.x2 >= edge
-                and any(k not in (i, j) and other.x2 >= edge and region_of(other) == home
-                        for k, other in enumerate(items))
-            )
+            prior = [it for it in items if it.cy < cur.y1 and region_of(it) == home]
             is_wrapped_ident = (
-                at_wrap_boundary and region_of(nxt) == home
-                and " " not in t1 and " " not in t2 and t1 != t2
-                and not t1.endswith(":") and ":" not in t2
+                region_of(nxt) == home
+                and len(prior) >= 2
+                and all(it.x2 >= home.x2 - 25.0 for it in (*prior, cur))
                 and nxt.width <= 1.05 * cur.width
-                and (
-                    ("::" in t1 and t1[-1].isalnum() and t2[0].isalnum())
-                    or ("__" in t1 and (t1[-1] == "_" or t1[-1].isdigit())
-                        and t2.isdigit() and len(t2) >= 6)
-                )
+                and " " not in t1
+                and "__" in t1 and (t1[-1] == "_" or t1[-1].isdigit())
+                and t2.isdigit() and len(t2) >= 6
             )
             if is_wrapped_ident:
                 cur = PositionedSpan(
@@ -273,14 +263,12 @@ def strip_chrome(
     layout_regions: Sequence[Mapping[str, Any]],
     width: int,
     height: int,
-    *,
-    has_positions: bool = True,
 ) -> list[PositionedSpan]:
     """Strip client-agnostic UI chrome while preserving `header` and `footer` content regions."""
     if not items:
         return []
 
-    regions = normalize_layout_regions(layout_regions, width, height) if has_positions else []
+    regions = normalize_layout_regions(layout_regions, width, height)
     lowers = [it.text.casefold() for it in items]
 
     has_office_ribbon = sum(1 for t in lowers if t in _OFFICE_RIBBON) >= 4
@@ -290,32 +278,35 @@ def strip_chrome(
     ) >= 3
 
     tracked_balloon_x: float | None = None
-    if has_positions:
-        balloon_xs = [
-            it.x1 for it in items
-            if _TRACKED_BALLOON.match(it.text) and it.x1 >= 600.0
-        ]
-        if len(balloon_xs) >= 2:
-            tracked_balloon_x = min(balloon_xs) - 15.0
+    balloon_xs = [
+        it.x1 for it in items
+        if _TRACKED_BALLOON.match(it.text) and it.x1 >= 600.0
+    ]
+    if len(balloon_xs) >= 2:
+        tracked_balloon_x = min(balloon_xs) - 15.0
 
-    bare_int_values: set[int] = set()
-    for it in items:
-        if _BARE_INT.match(it.text):
-            val = int(re.sub(r"\D", "", it.text))
-            if 1 <= val <= 50:
-                bare_int_values.add(val)
-    drop_bare_ints = len(bare_int_values) >= 4
+    margin_ints = sorted(
+        (i for i, it in enumerate(items) if it.x2 <= 80.0 and _BARE_INT.match(it.text)),
+        key=lambda i: items[i].cy,
+    )
+    values = [int(items[i].text.rstrip(".,")) for i in margin_ints]
+    rights = [items[i].x2 for i in margin_ints]
+    is_gutter = (
+        len(values) >= 4
+        and values == list(range(values[0], values[0] + len(values)))
+        and max(rights) - min(rights) <= 20.0
+    )
+    gutter_idxs = set(margin_ints) if is_gutter else set()
 
     col_letter_idxs: set[int] = set()
-    if has_positions:
-        by_band: dict[int, list[tuple[int, str]]] = {}
-        for idx, it in enumerate(items):
-            if it.cy <= 250.0 and _BARE_COL_LETTER.match(it.text):
-                by_band.setdefault(int(it.cy // 25.0), []).append((idx, it.text))
-        for band_items in by_band.values():
-            letters = {ch for _, ch in band_items}
-            if len(letters) >= 4 and len(letters & _TOP_COL_LETTERS) >= 3:
-                col_letter_idxs.update(idx for idx, _ in band_items)
+    by_band: dict[int, list[tuple[int, str]]] = {}
+    for idx, it in enumerate(items):
+        if it.cy <= 250.0 and _BARE_COL_LETTER.match(it.text):
+            by_band.setdefault(int(it.cy // 25.0), []).append((idx, it.text))
+    for band_items in by_band.values():
+        letters = {ch for _, ch in band_items}
+        if len(letters) >= 4 and len(letters & _TOP_COL_LETTERS) >= 3:
+            col_letter_idxs.update(idx for idx, _ in band_items)
 
     # Strip `number` regions only; preserve `header` and `footer` regions (titles and buttons).
     number_regions = [r for r in regions if r.label == "number"]
@@ -326,25 +317,22 @@ def strip_chrome(
         low = txt.casefold()
         if is_icon_noise(txt):
             continue
-        if _TIMESTAMP.match(txt) or _PAGINATION.match(txt):
+        if _PAGINATION.match(txt):
             continue
-        if idx in col_letter_idxs:
+        if _TIMESTAMP.match(txt) and (it.cy <= 80.0 or it.cy >= 920.0):
             continue
-        if drop_bare_ints and _BARE_INT.match(txt):
-            val = int(re.sub(r"\D", "", txt))
-            if 1 <= val <= 50:
-                continue
-        if (has_positions and number_regions
-                and any(region.contains(it.cx, it.cy) for region in number_regions)):
+        if idx in col_letter_idxs or idx in gutter_idxs:
+            continue
+        if any(region.contains(it.cx, it.cy) for region in number_regions):
             continue
         if tracked_balloon_x is not None and it.x1 >= tracked_balloon_x:
             continue
-        if has_office_ribbon and low in _OFFICE_RIBBON and (not has_positions or it.cy <= 260.0):
+        if has_office_ribbon and low in _OFFICE_RIBBON and it.cy <= 260.0:
             continue
-        if has_collab_bar and low in _COLLAB_TOOLBAR and (not has_positions or it.cy <= 160.0):
+        if has_collab_bar and low in _COLLAB_TOOLBAR and it.cy <= 160.0:
             continue
         if (has_api_bar and (low in _API_CLIENT_CHROME or _API_HEADERS_TAB.match(low))
-                and (not has_positions or it.cy <= 230.0)):
+                and it.cy <= 230.0):
             continue
         kept.append(it)
     return kept
@@ -375,7 +363,7 @@ def process_positioned_spans(
 ) -> list[ScreenshotLabel]:
     """Clean, join wrapped identifiers, strip UI chrome, and deduplicate positioned spans."""
     grouped = spatial_group_wrapped_identifiers(spans, layout_regions, width, height)
-    cleaned = strip_chrome(grouped, layout_regions, width, height, has_positions=True)
+    cleaned = strip_chrome(grouped, layout_regions, width, height)
     labels = [
         ScreenshotLabel(text=it.text, x=_clamp_norm(it.cx), y=_clamp_norm(it.cy))
         for it in cleaned
@@ -384,11 +372,13 @@ def process_positioned_spans(
 
 
 def process_fallback_lines(lines: Sequence[str]) -> list[ScreenshotLabel]:
-    """Clean, strip positionless UI chrome, and deduplicate Docling OCR fallback lines."""
-    items = [
-        PositionedSpan(cleaned, 0.0, 0.0, 0.0, 0.0)
+    """Clean and deduplicate Docling OCR fallback lines, dropping icon noise and pagination bars.
+
+    These lines have no positions, so no other chrome can be told apart from content.
+    """
+    return dedup_ordered([
+        ScreenshotLabel(text=cleaned)
         for raw in lines
-        if (cleaned := clean_text(str(raw))) and not is_icon_noise(cleaned)
-    ]
-    cleaned_items = strip_chrome(items, (), 0, 0, has_positions=False)
-    return dedup_ordered([ScreenshotLabel(text=it.text) for it in cleaned_items])
+        if (cleaned := clean_text(str(raw)))
+        and not is_icon_noise(cleaned) and not _PAGINATION.match(cleaned)
+    ])

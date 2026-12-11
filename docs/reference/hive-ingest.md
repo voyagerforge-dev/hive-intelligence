@@ -1157,6 +1157,8 @@ A picture is identified by a Docling chart or diagram class, or by the CLIP hint
 The CLIP hint does not count for a picture that Docling classes as a screenshot or a photograph.
 A Docling class counts only with a confidence of 0.9 or more, also the class `table`.
 `hiveingest diagrams --flat-diagrams` reads every waiting picture that is not a table.
+When the reader advertises `features.paddleocr_vl`, the flag does not make a screenshot a flat diagram.
+A CLIP `screenshot` or `form` hint, or a Docling screenshot class, keeps the screenshot reader below.
 A table picture is never saved as a flat diagram.
 Code reads text spans via `POST /v1/picture/positions` when `paddleocr_vl` is enabled.
 When `paddleocr_vl` is off or fails, code falls back to Docling OCR.
@@ -1170,11 +1172,14 @@ This path covers CLIP `screenshot` and `form` hints, Docling screenshot classes,
 Table pictures and positively identified diagrams keep their own readers.
 Code accepts only `finish_reason == "stop"` from `POST /v1/picture/positions`.
 On `"length"`, `"repetition"`, or an error, code discards the output and falls back to Docling OCR.
-Deterministic post-processing unescapes HTML entities, removes single-glyph icon noise, and joins vertically wrapped identifiers.
-It joins two lines only when both lie in the same layout region, or both lie outside every region.
-The first line must reach the right edge of the image.
-Or it must reach the right edge of its region, and a third line must reach that edge too.
-It strips cluster-gated toolbars, right-margin formatting balloons, column-letter bars, `number` regions, timestamps, pagination, and integer gutters.
+Deterministic post-processing unescapes HTML entities and removes single-glyph icon noise.
+It joins two lines in one case only: an identifier with `__` whose digits continue on the next line.
+The next line holds six digits or more, and both lines lie in the same layout region.
+The first line and at least two lines above it must all reach the right edge of that region.
+It strips cluster-gated toolbars, right-margin formatting balloons, column-letter bars, `number` regions, and pagination.
+It strips a bare date or time only in the top or bottom 8% of the picture.
+It strips line numbers only as four or more consecutive integers in one narrow column at the left edge.
+Docling OCR lines have no positions, so there code strips only icon noise and pagination.
 It preserves `header` and `footer` regions because screen titles and buttons hold UI content.
 It removes duplicate labels in reading order.
 Span polygons use normalized `[0..1000]` coordinates, so code divides them by `1000.0` and clamps to `[0.0, 1.0]`.

@@ -344,6 +344,7 @@ def build_server(store: JobStore, reader: DoclingReader,
         flat_diagrams: optional boolean; machine-read flat raster diagrams save as labels-only
         records with #edges marked as a gap. By default a unified reader reads only pictures
         identified as diagrams; true reads every picture that is not a table; false reads none.
+        With paddleocr_vl, true still reads an identified screenshot as a screenshot record.
         """
         absolute("reference path", reference, ReferenceError)
         return await anyio.to_thread.run_sync(

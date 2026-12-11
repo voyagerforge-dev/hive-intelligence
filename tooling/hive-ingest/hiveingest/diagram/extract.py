@@ -466,12 +466,16 @@ def _machine_read_pictures(store: JobStore, job_id: str, pictures: Sequence[Pict
         is_diagram = _classed(picture, _DIAGRAM_CLASSES) or (
             picture.kind_hint == "diagram"
             and not _classed(picture, _PHOTOGRAPHS | _SCREENSHOT_CLASSES))
+        is_screenshot = (picture.kind_hint in ("screenshot", "form")
+                         or _classed(picture, _SCREENSHOT_CLASSES))
         if _is_table(picture):
             read = _read_table_picture if has_paddle else None
-        elif flat_diagrams is True or (flat_mode and is_diagram):
+        elif flat_mode and is_diagram:
             read = _read_flat_diagram
-        elif has_paddle and flat_mode:
+        elif has_paddle and flat_mode and (is_screenshot or flat_diagrams is not True):
             read = _read_screenshot_picture
+        elif flat_diagrams is True:
+            read = _read_flat_diagram
         else:
             read = None
         if read is None:
