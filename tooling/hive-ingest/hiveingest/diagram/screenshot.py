@@ -223,26 +223,27 @@ def spatial_group_wrapped_identifiers(
         cur = PositionedSpan(first.text, first.x1, first.y1, first.x2, first.y2)
         lbl_i = region_label(cur)
         if lbl_i != "table":
-            for j in range(i + 1, len(items)):
-                if used[j]:
-                    continue
+            below = [
+                j for j in range(i + 1, len(items))
+                if not used[j]
+                and -4.0 <= items[j].y1 - cur.y2 <= max(28.0, 0.9 * cur.height)
+                and (min(cur.x2, items[j].x2) > max(cur.x1, items[j].x1)
+                     or abs(cur.x1 - items[j].x1) <= 25.0)
+            ]
+            if below:
+                j = min(below, key=lambda k: items[k].y1)
                 nxt = items[j]
-                dy = nxt.y1 - cur.y2
-                if dy < -4.0 or dy > max(28.0, 0.9 * cur.height):
-                    continue
-                x_overlap = min(cur.x2, nxt.x2) - max(cur.x1, nxt.x1)
-                if x_overlap <= 0 and abs(cur.x1 - nxt.x1) > 25.0:
-                    continue
                 t1, t2 = cur.text, nxt.text
-                if " " in t1 or " " in t2 or t1 == t2:
-                    continue
-                if t1.endswith(":") or t2.endswith(":"):
-                    continue
                 is_wrapped_ident = (
-                    (lbl_i == "seal")
-                    or ("::" in t1 and t1[-1].isalnum() and t2[0].isalnum())
-                    or (":" in t1[:-1] and t1.isupper() and t2.isupper())
-                    or ("__" in t1 and t2.isdigit())
+                    " " not in t1 and " " not in t2 and t1 != t2
+                    and not t1.endswith(":") and ":" not in t2
+                    and nxt.width <= 1.05 * cur.width
+                    and (
+                        lbl_i == "seal"
+                        or ("::" in t1 and t1[-1].isalnum() and t2[0].isalnum())
+                        or (":" in t1[:-1] and t1.isupper() and t2.isupper())
+                        or ("__" in t1 and t2.isdigit())
+                    )
                 )
                 if is_wrapped_ident:
                     cur = PositionedSpan(
@@ -253,7 +254,6 @@ def spatial_group_wrapped_identifiers(
                         max(cur.y2, nxt.y2),
                     )
                     used[j] = True
-                    break
         out.append(cur)
     return out
 

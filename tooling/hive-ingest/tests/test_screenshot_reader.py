@@ -277,6 +277,19 @@ class TestScreenshotPostProcessor:
             "VALUE",
         ]
 
+    @pytest.mark.parametrize("spans", [
+        [_span(f"pkg::module_{c}", 100, 100 + 30 * i, 260, 125 + 30 * i)
+         for i, c in enumerate("abcd")],
+        [_span("HTTP:80", 100, 100, 180, 125), _span("HTTPS:443", 100, 130, 200, 155)],
+        [_span("pkg::module_a", 100, 100, 260, 110),
+         _span("pkg::io", 100, 112, 170, 122),
+         _span("CHANGELOG", 100, 124, 220, 134)],
+        [_span("pkg::io", 100, 100, 170, 125), _span("CHANGELOG", 100, 130, 220, 155)],
+    ], ids=["namespaced-list", "key-value-list", "never-skips-a-line", "wider-next-line"])
+    def test_stacked_complete_identifiers_are_never_joined(self, spans):
+        labels = process_positioned_spans(spans, [], 1000, 1000)
+        assert [lbl.text for lbl in labels] == [span["text"] for span in spans]
+
     def test_cluster_gated_office_collab_and_api_chrome_strip(self):
         # Fewer than threshold items -> preserved (not stripped by accident!)
         small_form = [
