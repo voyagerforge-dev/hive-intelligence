@@ -235,15 +235,15 @@ def spatial_group_wrapped_identifiers(
             j = min(below, key=lambda k: items[k].y1)
             nxt = items[j]
             t1, t2 = cur.text, nxt.text
-            prior = [it for it in items if it.cy < cur.y1 and region_of(it) == home]
             is_wrapped_ident = (
-                region_of(nxt) == home
-                and len(prior) >= 2
-                and all(it.x2 >= home.x2 - 25.0 for it in (*prior, cur))
-                and nxt.width <= 1.05 * cur.width
-                and " " not in t1
+                " " not in t1
                 and "__" in t1 and (t1[-1] == "_" or t1[-1].isdigit())
                 and t2.isdigit() and len(t2) >= 6
+                and nxt.width <= 1.05 * cur.width
+                and region_of(nxt) == home
+                and len(prior := [it for it in items
+                                  if it.cy < cur.y1 and region_of(it) == home]) >= 2
+                and all(it.x2 >= home.x2 - 25.0 for it in (*prior, cur))
             )
             if is_wrapped_ident:
                 cur = PositionedSpan(
