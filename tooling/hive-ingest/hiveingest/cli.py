@@ -111,7 +111,8 @@ def _parser() -> argparse.ArgumentParser:
         "--flat-diagrams", action=argparse.BooleanOptionalAction, default=None,
         help="save machine-read flat raster diagrams as labels-only records with #edges as a gap "
              "(default: with a unified reader, only pictures identified as diagrams; the flag "
-             "reads every picture that is not a table)")
+             "reads every picture that is not a table; with paddleocr_vl, an identified "
+             "screenshot is still read as a screenshot)")
     shapes = commands.add_parser("diagram-elements", help="a page of the shapes and pictures")
     shapes.add_argument("job")
     shapes.add_argument("--state", help="'recorded', 'left out' or 'gap'")

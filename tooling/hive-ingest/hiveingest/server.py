@@ -336,14 +336,18 @@ def build_server(store: JobStore, reader: DoclingReader,
 
         Make the document records first: the summary lists the documents that have none. A
         second call reads only what is new. When the configured reader advertises local CLIP or
-        PaddleOCR-VL, pictures are triaged and table or flat-diagram pictures are read locally.
+        PaddleOCR-VL, pictures are triaged and table, screenshot or flat-diagram pictures are read
+        locally.
         namespace: the client or product that owns the records. One job keeps one namespace.
         paths: optional ledger paths. Without it, every file that is not read yet.
         reference: optional absolute path of a compiled reference index, a published
         decisions.jsonl file, or a corpus directory holding ingest-runs/.
         flat_diagrams: optional boolean; machine-read flat raster diagrams save as labels-only
-        records with #edges marked as a gap. By default a unified reader reads only pictures
-        identified as diagrams; true reads every picture that is not a table; false reads none.
+        records with #edges marked as a gap. By default a unified reader saves as flat diagrams
+        only pictures identified as diagrams, and with paddleocr_vl reads every other picture
+        that is not a table as a screenshot record. true saves every picture that is not a table
+        as a flat diagram, but with paddleocr_vl an identified screenshot is still read as a
+        screenshot record. false reads no picture that is not a table.
         """
         absolute("reference path", reference, ReferenceError)
         return await anyio.to_thread.run_sync(
