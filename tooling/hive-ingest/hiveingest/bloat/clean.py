@@ -169,6 +169,7 @@ def _passage_rules(record: Loaded) -> tuple[dict[str, Removal], dict[str, dict[i
     """({element: removal}, {element: {line number: rule}}) of the rules that read text."""
     whole: dict[str, Removal] = {}
     cut: dict[str, dict[int, str]] = {}
+    fmt = str(record.header["source"]["format"])
     for block in record.blocks:
         entry = record.by_id[block["element"]]
         plain = str(block["plain"])
@@ -180,7 +181,7 @@ def _passage_rules(record: Loaded) -> tuple[dict[str, Removal], dict[str, dict[i
                                      rules.REASONS[rules.CONTENTS_ENTRY])
             continue
         lines = plain.split("\n")
-        hits = {n: rule for n, line in enumerate(lines) if (rule := rules.line_rule(line))}
+        hits = {n: rule for n, line in enumerate(lines) if (rule := rules.line_rule(line, fmt))}
         if not hits:
             continue
         if all(n in hits for n, line in enumerate(lines) if line.strip()):

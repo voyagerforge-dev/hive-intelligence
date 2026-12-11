@@ -50,7 +50,7 @@ reason over.
   route; [`hive-author` is deprecated](docs/reference/hive-author.md).
 - **Client isolation.** Shared knowledge over REST; client-scoped memory cards, issue cards and
   records through the MCP door, which carries an identity.
-- **Deterministic extensions.** Database DDL (`hive-dbparse`) and API specifications
+- **Deterministic extensions.** Database schemas (`hive-dbparse`) and API specifications
   ([`hive-apispec`](docs/reference/hive-apispec.md)) to `dbobject` cards, with no model involved.
   For tool-derived notes, see the [replacement workflow for deprecated
   `hive-zendesk`](docs/reference/hive-zendesk.md).
@@ -111,7 +111,7 @@ flowchart TB
     subgraph ingest["Ingest and exact records"]
         direction LR
         hing["hive-ingest<br/>local MCP · records,<br/>gaps and placement"]
-        dbp["hive-dbparse<br/>schema DDL to cards<br/>no model"]
+        dbp["hive-dbparse<br/>schemas to cards<br/>no model"]
         api["hive-apispec<br/>API specs to cards<br/>no model"]
     end
     corpus[("Corpus repository<br/>concepts/ · clients/ · sources/")]

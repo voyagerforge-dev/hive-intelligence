@@ -16,13 +16,16 @@ two correctness hazards called out in the design are handled explicitly:
 
 from __future__ import annotations
 
+import re
+
 import yaml
 
 from hivedbparse.model import Column, PlsqlObject, Table
 
 # Canonical dialect order for `platform:` frontmatter and derived source paths.
-_DIALECT_ORDER = ("oracle", "db2")
+_DIALECT_ORDER = ("oracle", "db2", "mysql")
 _DIALECT_DIR = {"oracle": "Oracle", "db2": "DB2"}
+_UNSAFE_SEGMENT = re.compile(r"[^\w.-]+")
 
 _MISSING_TYPE = "n/a"  # column absent from that dialect
 
@@ -30,13 +33,27 @@ _MISSING_TYPE = "n/a"  # column absent from that dialect
 DEFAULT_PRODUCT = "db"
 
 
+def safe_path_segment(name: str) -> str:
+    """Turn a schema or table identifier into a safe single path segment."""
+    cleaned = _UNSAFE_SEGMENT.sub("_", name.strip()).strip(".")
+    if not cleaned or cleaned in {".", ".."}:
+        raise ValueError(f"hivedbparse: unsafe path segment {name!r}")
+    return cleaned
+
+
 def card_id(obj: Table | PlsqlObject, product: str = DEFAULT_PRODUCT) -> str:
-    """`<product>/db/tables/<NAME>` for a `Table`, `<product>/db/plsql/<NAME>` otherwise.
+    """`<product>/db/tables/<NAME>` (or `<product>/db/tables/<SCHEMA>/<NAME>` when schema-scoped)
+    for a `Table`, `<product>/db/plsql/<NAME>` otherwise.
 
     The product names the corpus this schema belongs to. It is a run-level constant, so it
     is passed rather than inferred: a schema does not know which product it implements.
     """
     if isinstance(obj, Table):
+        if obj.schema:
+            return (
+                f"{product}/db/tables/{safe_path_segment(obj.schema)}/"
+                f"{safe_path_segment(obj.name)}"
+            )
         return f"{product}/db/tables/{obj.name}"
     if isinstance(obj, PlsqlObject):
         return f"{product}/db/plsql/{obj.name}"
@@ -53,8 +70,12 @@ def _frontmatter(fields: dict) -> str:
 
 
 def _esc_cell(text: str) -> str:
-    """Escape `|` so a comment can't be mistaken for a markdown table column break."""
-    return text.replace("|", "\\|")
+    """Escape `|` and newlines so a cell value cannot break a markdown table row."""
+    return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+
+
+def _is_mysql_only(t: Table) -> bool:
+    return t.dialects == {"mysql"}
 
 
 # ---------------------------------------------------------------------------
@@ -63,10 +84,25 @@ def _esc_cell(text: str) -> str:
 
 
 def _table_title(t: Table) -> str:
+    if t.schema:
+        base = f"{t.schema}.{t.name}"
+        if t.snapshot:
+            base = f"{base} ({t.snapshot})"
+        return f"{base}: {t.comment}" if t.comment else base
     return f"{t.name}: {t.comment}" if t.comment else t.name
 
 
 def _table_tags(t: Table) -> list[str]:
+    if t.schema or _is_mysql_only(t):
+        tags = ["table"]
+        for tag in (t.module, "mysql"):
+            if tag and tag not in tags:
+                tags.append(tag)
+        if t.snapshot:
+            snap_tag = f"snapshot:{t.snapshot}"
+            if snap_tag not in tags:
+                tags.append(snap_tag)
+        return tags
     return ["table", t.module]
 
 
@@ -80,7 +116,7 @@ def _table_sources(t: Table) -> list[str]:
     return [
         f"{_DIALECT_DIR[d]}/DBScripts/Product/{t.module}.sql"
         for d in _DIALECT_ORDER
-        if d in t.dialects
+        if d in t.dialects and d in _DIALECT_DIR
     ]
 
 
@@ -94,18 +130,24 @@ def _table_related(t: Table, product: str) -> list[str]:
 
 
 def _table_frontmatter(t: Table, product: str) -> dict:
-    return {
+    fm: dict = {
         "type": "dbobject",
         "kind": "table",
         "title": _table_title(t),
         "description": t.comment,
         "product": product,
         "module": t.module,
-        "platform": _platform(t.dialects),
-        "tags": _table_tags(t),
-        "related": _table_related(t, product),
-        "sources": _table_sources(t),
     }
+    if t.schema:
+        fm["schema"] = t.schema
+        fm["table"] = t.name
+    if t.snapshot:
+        fm["snapshot"] = t.snapshot
+    fm["platform"] = _platform(t.dialects)
+    fm["tags"] = _table_tags(t)
+    fm["related"] = _table_related(t, product)
+    fm["sources"] = _table_sources(t)
+    return fm
 
 
 def _type_cell(type_text: str | None) -> str:
@@ -121,7 +163,24 @@ def _column_row(c: Column, pk: list[str]) -> str:
     )
 
 
+def _mysql_column_row(c: Column, pk: list[str]) -> str:
+    null = {True: "NOT NULL", False: "NULL", None: ""}[c.not_null]
+    key = c.key or ("PRI" if c.name in pk else "")
+    return (
+        f"| {_esc_cell(c.name)} | {_esc_cell(_type_cell(c.type_mysql))} | {null} | "
+        f"{_esc_cell(key)} | {_esc_cell(c.default)} | {_esc_cell(c.extra)} | "
+        f"{_esc_cell(c.comment)} |"
+    )
+
+
 def _columns_table(t: Table) -> str:
+    if _is_mysql_only(t):
+        lines = [
+            "| Column | Type | Null | Key | Default | Extra | Comment |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        lines.extend(_mysql_column_row(c, t.pk) for c in t.columns)
+        return "\n".join(lines)
     lines = [
         "| Column | Oracle type | DB2 type | Null | Key | Description |",
         "|---|---|---|---|---|---|",
@@ -131,7 +190,9 @@ def _columns_table(t: Table) -> str:
 
 
 def _pk_section(t: Table) -> str:
-    return ", ".join(t.pk) if t.pk else "none"
+    if t.pk:
+        return ", ".join(t.pk)
+    return "unknown" if any(c.key is None for c in t.columns) else "none"
 
 
 def _fks_section(t: Table, product: str) -> str:
@@ -165,6 +226,29 @@ def _triggers_section(t: Table, product: str) -> str:
 
 def table_card(t: Table, product: str = DEFAULT_PRODUCT) -> str:
     """Render `t` as an OKF `dbobject`/`table` markdown card (design Sec. 4.1)."""
+    if _is_mysql_only(t):
+        heading_name = f"{t.schema}.{t.name}" if t.schema else t.name
+        meta_parts = ["table"]
+        if t.schema:
+            meta_parts.append(f"schema {t.schema}")
+        elif t.module:
+            meta_parts.append(f"module {t.module}")
+        if t.snapshot:
+            meta_parts.append(f"snapshot {t.snapshot}")
+        body_lines = [f"# {heading_name}  ({' · '.join(meta_parts)})", ""]
+        if t.comment:
+            body_lines.append(t.comment)
+            body_lines.append("")
+        body_lines += [
+            "## Columns",
+            _columns_table(t),
+            "",
+            "## Primary key",
+            _pk_section(t),
+            "",
+        ]
+        return _frontmatter(_table_frontmatter(t, product)) + "\n" + "\n".join(body_lines)
+
     body_lines = [f"# {t.name}  (table · module {t.module})", ""]
     if t.comment:
         body_lines.append(t.comment)
@@ -282,7 +366,7 @@ def plsql_card(o: PlsqlObject, product: str = DEFAULT_PRODUCT) -> str:
 def manifest_line(obj: Table | PlsqlObject, product: str = DEFAULT_PRODUCT) -> dict:
     """`{id, kind, module, product, title, description, tags}` for the manifest index."""
     if isinstance(obj, Table):
-        return {
+        row: dict = {
             "id": card_id(obj, product),
             "kind": "table",
             "module": obj.module,
@@ -291,6 +375,11 @@ def manifest_line(obj: Table | PlsqlObject, product: str = DEFAULT_PRODUCT) -> d
             "description": obj.comment,
             "tags": _table_tags(obj),
         }
+        if obj.schema:
+            row["schema"] = obj.schema
+        if obj.snapshot:
+            row["snapshot"] = obj.snapshot
+        return row
     if isinstance(obj, PlsqlObject):
         return {
             "id": card_id(obj, product),

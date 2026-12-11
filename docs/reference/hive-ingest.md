@@ -658,16 +658,40 @@ Code makes these removals at the end of each extraction:
 | `copyright` | a standalone notice that starts with `©` or `Copyright` and holds a year, or that starts with `(c)` directly before a year |
 | `all-rights-reserved` | a standalone notice with `All Rights Reserved` |
 | `dot-leader` | a line of dots and a page number |
+| `attachment-preview` | in a PDF only: an attachment preview card timestamp beside an ellipsis or an attachment file name, such as `... 24 Oct 2025, 07:16 pm 5.pptx` |
+| `video-controls` | in a PDF only: timecodes with a playback speed or a player control, such as `0:00 / 2:24 1x`, or a playback-speed bar |
+| `glyph-artifact` | in a PDF only: a standalone `/g0` missing-glyph line |
 | `contents-entry` | a paragraph that a Word file styles as an entry or as the title of its table of contents |
 | `repeated-picture` | a figure whose SHA-256 is that of an earlier figure of the record, or of a header or footer picture of any record of the job |
 
 The first four rules after `furniture` start from the default rules of `hive-prep`. `contents-entry`
-is the form that a contents dot leader takes in a Word file. A rule takes whole lines only. It never
-takes a line of a code block. If only some lines of a paragraph match, only those lines go, and each
-one gets an entry of kind `line`. The first place of a repeated picture stays. The entry of a later
-place names that first element in `same_as`, also if the [diagram run](#diagram-records) leaves that
-first place out as decoration. The caption of a repeated picture, and the text in the picture, stay
-in the record text.
+is the form that a contents dot leader takes in a Word file. `attachment-preview`, `video-controls`
+and `glyph-artifact` target unmistakable browser-PDF export chrome only. A rule takes whole lines
+only. It never takes a line of a code block. If only some lines of a paragraph match, only those
+lines go, and each one gets an entry of kind `line`. The first place of a repeated picture stays.
+The entry of a later place names that first element in `same_as`, also if the
+[diagram run](#diagram-records) leaves that first place out as decoration. The caption of a repeated
+picture, and the text in the picture, stay in the record text.
+
+#### Browser-PDF export cleanup
+
+Browser-printed PDFs often merge line numbers into syntax-highlighted code blocks and emit `/g0`
+glyph tokens between tag pills. When building a PDF document record, code runs two deterministic
+cleaners before masking:
+
+- **Code-block gutter numbers:** Docling joins the lines of a PDF block with a space, so code reads the lines of the PDF text layer.
+  It removes the numbers from the Docling text, and starts a new line where each number was.
+  If the text layer holds the numbers as a column of their own, code removes them from the front of the block and adds no line breaks.
+  Docling does not keep the indentation of the code.
+  Code detects three or more consecutive incrementing integers (`k`, `k+1`, `k+2`, ...) before code, SQL, JSON or brace-delimited lines.
+  At least two lines of the run must read as code, also inside a code block.
+  A line that starts like an English sentence, such as `Open Settings -> Users`, does not read as code.
+  A typed declaration such as `String sql = "x";` does.
+  It strips only the gutter number and separator space.
+  It keeps numbered prose lists (`1. Step one`), dates, quantities and Markdown tables unchanged.
+- **Tag pill `/g0` separators:** Code replaces standalone `/g0` tokens between labels with `, ` and removes leading or trailing `/g0` tokens.
+  URLs and file paths stay unchanged.
+  The bloat pass removes standalone `/g0` lines and records them under `glyph-artifact`.
 
 A notice is standalone when its line holds, beside `Copyright`, `(c)` and `All Rights Reserved`,
 only an owner name, years and punctuation. Code reads an owner name as words that start with a
@@ -1331,7 +1355,7 @@ The content decides. The extension only breaks a tie between text formats.
 | Evidence | Formats |
 |---|---|
 | magic bytes | PDF, pictures, EMF, WMF, video, audio, OneNote, SQLite, ELF executables, other archives |
-| ZIP with `[Content_Types].xml` | DOCX, XLSX, XLSB, PPTX, VSDX |
+| ZIP with `[Content_Types].xml` | DOCX, XLSX, MySQL `information_schema.COLUMNS` XLSX (`information-schema-xlsx`), XLSB, PPTX, VSDX |
 | ZIP without it | ODF files, and plain ZIP |
 | OLE compound file streams | DOC, XLS, PPT, VSD, MSG, MS Project, encrypted Office |
 | XML root element and namespace | XSD, WSDL, BPMN, draw.io, SVG, HTML, other XML |
@@ -1375,7 +1399,7 @@ Each handler answers `certain`, `probable` or `no` for a file.
 | `diagram` | VSDX, VSD, PPTX, BPMN, draw.io, EMF, WMF, PNG, JPEG, GIF, BMP, TIFF, WEBP | SVG, HEIF |
 | `api` | OpenAPI 3, JSON Schema, XSD, WSDL, Postman collection or environment | none |
 | `xml-schema` | none | other XML |
-| `dbobject` | SQL DDL | other `.sql` and `.ddl` files |
+| `dbobject` | SQL DDL, `information-schema-xlsx` | other `.sql` and `.ddl` files |
 | `template` | Velocity, ZPL | none |
 | `archive` | ZIP | none |
 | `media` | video and audio | none |
@@ -1393,9 +1417,12 @@ The result follows these rules, in this order:
 An `unhandled` entry has the handler `catch-all` and a reason. No handler claims a Swagger 2.0 file.
 Its reason is `Swagger 2.0: hive-apispec reads OpenAPI 3 only`.
 
-A spreadsheet is `ambiguous` after the scan, because the scan does not read its rows. The
-[ladder](#the-escalation-ladder) settles which handler takes it. Then
-[`extract-sheets`](#mapping-and-table-records) reads it.
+An ordinary spreadsheet is `ambiguous` after the scan, because the scan does not read its data rows.
+During detection, code reads only the first worksheet header rows of `.xlsx` workbooks with bounded streaming reads that refuse `<!DOCTYPE`.
+When a worksheet header holds `TABLE_SCHEMA`, `TABLE_NAME`, `COLUMN_NAME` and `DATA_TYPE`, detection names it `information-schema-xlsx`.
+The `dbobject` handler then claims it with `certain`.
+An encrypted workbook that opens with Excel's default password stays `xlsx`, because `hivedbparse` cannot decrypt it.
+The [ladder](#the-escalation-ladder) settles ordinary spreadsheets, and [`extract-sheets`](#mapping-and-table-records) reads them.
 
 An archive has one entry. The scan opens it only for the
 [credential check](#archives-and-office-packages), and the entry counts the checked members.
@@ -2202,7 +2229,7 @@ creates each job directory with access for its owner only.
 | `selection.py` | which files each extraction takes |
 | `extraction.py` | what the extractions share: record identities, the checked read, failures and the element pages |
 | `records.py` | the document, mapping and table records of a job on disk |
-| `document/` | the source count, the tracked-change marks, the document record, its check, the lost pictures and its extraction run |
+| `document/` | the source count, the tracked-change marks, browser-PDF cleanup (`pdf_clean.py`), the document record, its check, the lost pictures and its extraction run |
 | `sheets/` | the native reader, the header rows, the sheet questions, the mapping and table records, their check and their extraction run |
 | `diagram/` | the Visio, PowerPoint and metafile readers and their content check, the picture collection, the judgments, the transcription and its label check, and the diagram records |
 | `opc.py`, `images.py` | read an Office package part by part, and read the pixels of a picture |

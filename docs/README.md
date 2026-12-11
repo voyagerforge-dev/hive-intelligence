@@ -44,7 +44,7 @@ Look things up here.
 | [Diagram style](reference/diagram-style.md) | the house style every Mermaid block follows, and the checks that enforce it |
 | [hive-ingest](reference/hive-ingest.md) · [hive-apispec](reference/hive-apispec.md) | local ingest (file ledger, credential/secret checks, Docling/sheet/diagram/API records, bloat removal, gap map and placement) and API specification records |
 | [hive-app](reference/hive-app.md) · [hive-serve](reference/hive-serve.md) | review and publication (Hive App web UI and MCP connector) and serving cards and records |
-| [hive-prep](reference/hive-prep.md) · [hive-gen](reference/hive-gen.md) · [hive-dbparse](reference/hive-dbparse.md) | scripted document preparation, card model / post-promote passes / citation lint (`hive-gen` model stages deprecated), and schema DDL to cards |
+| [hive-prep](reference/hive-prep.md) · [hive-gen](reference/hive-gen.md) · [hive-dbparse](reference/hive-dbparse.md) | scripted document preparation, card model / post-promote passes / citation lint (`hive-gen` model stages deprecated), and database schemas to cards |
 | [hive-author](reference/hive-author.md) *(deprecated)* · [hive-zendesk](reference/hive-zendesk.md) *(deprecated)* | deprecated extensions kept for existing consumers |
 
 `hive-author` is deprecated and planned for removal in a later release. The only supported write

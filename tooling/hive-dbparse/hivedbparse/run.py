@@ -1,5 +1,8 @@
 """End-to-end runner: an Oracle and DB2 DDL tree -> OKF `dbobject` cards + manifest.
 
+`run_info_schema` is the separate path for a MySQL `information_schema.COLUMNS`
+workbook. The rest of this docstring describes the DDL path (`run`).
+
 Walks three locations per dialect: `DBScripts/Product/*.sql` (module files,
 non-recursive), the `DBScripts/Seed/Product/<module>/` base-schema catalogs
 (whose tables are disjoint from the module files; see `_dialect_table_files`),
@@ -54,9 +57,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from hivedbparse.emit import DEFAULT_PRODUCT, manifest_line, plsql_card, table_card
+from hivedbparse.emit import (
+    DEFAULT_PRODUCT,
+    manifest_line,
+    plsql_card,
+    safe_path_segment,
+    table_card,
+)
 from hivedbparse.model import PlsqlObject, Table
 from hivedbparse.parse_aux import _SEQUENCE_DECL, _attach_sequence, apply_aux
+from hivedbparse.parse_info_schema import InfoSchemaError, parse_info_schema
 from hivedbparse.parse_plsql import parse_plsql
 from hivedbparse.parse_tables import parse_tables
 from hivedbparse.reconcile import (
@@ -100,6 +110,23 @@ class RunReport:
     # reported (`unattached.log`) and non-fatal, unlike `unparsed`.
     unattached: list[str] = field(default_factory=list)
     files_read: int = 0
+
+
+@dataclass
+class InfoSchemaRunReport:
+    """Run summary for a MySQL `information_schema.COLUMNS` spreadsheet import."""
+
+    counts: dict[str, dict[str, int]] = field(
+        default_factory=lambda: {"table": {"parsed": 0, "emitted": 0}}
+    )
+    sheets_scanned: int = 0
+    catalog_sheets: list[str] = field(default_factory=list)
+    skipped_sheets: list[str] = field(default_factory=list)
+    rows_read: int = 0
+    rows_skipped_system: int = 0
+    skipped_system_schemas: list[str] = field(default_factory=list)
+    duplicates: list[str] = field(default_factory=list)
+    snapshot: str = ""
 
 
 @contextmanager
@@ -584,6 +611,128 @@ def _generate(src_root: Path, out_dir: Path, limit_modules: int | None, product:
             )
 
 
+def _write_info_schema_record(
+    src_path: Path,
+    out_dir: Path,
+    product: str,
+    snapshot: str,
+    started_at: datetime,
+    report: InfoSchemaRunReport,
+    reason: str | None = None,
+) -> None:
+    record = {
+        "schema_version": 1,
+        "job": "database_schema",
+        "started_at": started_at.isoformat(),
+        "finished_at": datetime.now(UTC).isoformat(),
+        "input": {
+            "source": str(src_path.resolve()),
+            "mode": "information_schema",
+            "item_count": report.sheets_scanned,
+            "product": product,
+            "snapshot": snapshot or None,
+        },
+        "cards_written": report.counts["table"]["emitted"],
+        "outcome": "failed" if reason else "ok",
+        "failures": {reason: 1} if reason else {},
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out_dir) as temp:
+        pending = Path(temp) / ".hive-schema.run.json"
+        pending.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        pending.replace(out_dir / pending.name)
+
+
+def run_info_schema(
+    src_path: Path,
+    out_dir: Path,
+    *,
+    product: str = DEFAULT_PRODUCT,
+    snapshot: str = "",
+) -> InfoSchemaRunReport:
+    """Import a MySQL `information_schema.COLUMNS` `.xlsx` workbook into
+    per-table `dbobject` cards under `out_dir/tables/<schema>/` plus `manifest.jsonl`.
+    """
+    if not src_path.is_file():
+        raise RunError(f"--info-schema must name an existing file: {src_path}")
+    started_at = datetime.now(UTC)
+    clean_snapshot = snapshot.strip()
+    report = InfoSchemaRunReport(snapshot=clean_snapshot)
+    try:
+        try:
+            parsed = parse_info_schema(src_path, snapshot=clean_snapshot)
+        except InfoSchemaError as exc:
+            raise RunError(f"hivedbparse: {exc}") from exc
+
+        report.sheets_scanned = parsed.sheets_scanned
+        report.catalog_sheets = parsed.catalog_sheets
+        report.skipped_sheets = parsed.skipped_sheets
+        report.rows_read = parsed.rows_read
+        report.rows_skipped_system = parsed.rows_skipped_system
+        report.skipped_system_schemas = parsed.skipped_system_schemas
+        report.duplicates = parsed.duplicates
+        report.counts["table"]["parsed"] = len(parsed.tables)
+
+        targets: list[tuple[Path, Table]] = []
+        seen_paths: dict[Path, str] = {}
+        for table in parsed.tables:
+            try:
+                rel_card = (
+                    Path("tables")
+                    / safe_path_segment(table.schema)
+                    / f"{safe_path_segment(table.name)}.md"
+                )
+            except ValueError as exc:
+                raise RunError(str(exc)) from exc
+            qualified = f"{table.schema}.{table.name}"
+            if rel_card in seen_paths:
+                raise RunError(
+                    f"hivedbparse: output path collision for {qualified!r} and "
+                    f"{seen_paths[rel_card]!r}: {rel_card.as_posix()}"
+                )
+            seen_paths[rel_card] = qualified
+            targets.append((out_dir / rel_card, table))
+
+        (out_dir / "tables").mkdir(parents=True, exist_ok=True)
+        manifest_lines: list[dict] = []
+        for dest, table in targets:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(table_card(table, product), encoding="utf-8")
+            report.counts["table"]["emitted"] += 1
+            manifest_lines.append(manifest_line(table, product))
+
+        with (out_dir / "manifest.jsonl").open("w", encoding="utf-8") as fh:
+            for record in manifest_lines:
+                fh.write(json.dumps(record) + "\n")
+
+        if report.duplicates:
+            with (out_dir / "conflicts.log").open("w", encoding="utf-8") as fh:
+                for line in report.duplicates:
+                    fh.write(line + "\n")
+
+        if report.counts["table"]["parsed"] != report.counts["table"]["emitted"]:
+            raise RunError(
+                f"hivedbparse: emitted count != parsed count for 'table': "
+                f"{report.counts['table']}"
+            )
+    except Exception:
+        try:
+            _write_info_schema_record(
+                src_path, out_dir, product, clean_snapshot, started_at, report, "run_failed"
+            )
+        except OSError:
+            logger.exception("Could not write schema run record")
+        raise
+
+    try:
+        _write_info_schema_record(
+            src_path, out_dir, product, clean_snapshot, started_at, report
+        )
+    except OSError:
+        logger.warning("Could not write schema run record", exc_info=True)
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     # sqlglot logs a WARNING for every statement it degrades to a `Command`
     # (PL/SQL bodies, EXECUTE IMMEDIATE, `CREATE OR REPLACE SYNONYM ... FOR &1..x`,
@@ -595,9 +744,18 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="hivedbparse",
-        description="Parse Oracle and DB2 DDL into OKF dbobject cards plus a manifest.",
+        description=(
+            "Parse Oracle/DB2 DDL trees or MySQL information_schema.COLUMNS workbooks "
+            "into OKF dbobject cards plus a manifest."
+        ),
     )
-    parser.add_argument("--src", required=True, type=Path, help="DDL tree root")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--src", type=Path, help="Oracle/DB2 DDL tree root")
+    source.add_argument(
+        "--info-schema",
+        type=Path,
+        help="MySQL information_schema.COLUMNS .xlsx workbook",
+    )
     parser.add_argument("--out", required=True, type=Path, help="cards + manifest output dir")
     parser.add_argument(
         "--product",
@@ -609,9 +767,45 @@ def main(argv: list[str] | None = None) -> int:
         "--limit-modules",
         type=int,
         default=None,
-        help="cap the number of source files processed per dialect/kind (for smoke runs)",
+        help="cap the number of source files processed per dialect/kind (DDL mode only)",
+    )
+    parser.add_argument(
+        "--snapshot",
+        default="",
+        metavar="LABEL",
+        help="optional snapshot label to tag imported information_schema cards",
     )
     args = parser.parse_args(argv)
+
+    if args.info_schema is not None:
+        if args.limit_modules is not None:
+            parser.error("--limit-modules is only valid with --src")
+        info_report = run_info_schema(
+            args.info_schema,
+            args.out,
+            product=args.product,
+            snapshot=args.snapshot,
+        )
+        print(
+            json.dumps(
+                {
+                    "counts": info_report.counts,
+                    "sheets_scanned": info_report.sheets_scanned,
+                    "catalog_sheets": info_report.catalog_sheets,
+                    "skipped_sheets": info_report.skipped_sheets,
+                    "rows_read": info_report.rows_read,
+                    "rows_skipped_system": info_report.rows_skipped_system,
+                    "skipped_system_schemas": info_report.skipped_system_schemas,
+                    "duplicates": info_report.duplicates,
+                    "snapshot": info_report.snapshot,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.snapshot:
+        parser.error("--snapshot is only valid with --info-schema")
 
     report = run(args.src, args.out, limit_modules=args.limit_modules,
                  product=args.product)

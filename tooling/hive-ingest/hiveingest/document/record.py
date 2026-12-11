@@ -34,6 +34,7 @@ from hiveapispec import mask
 
 from hiveingest.document import render
 from hiveingest.document.check import check
+from hiveingest.document.pdf_clean import PdfGutter, clean_glyph_artifacts
 from hiveingest.document.probe import Probe
 from hiveingest.document.text import SYMBOL, collapse, found, slug, squash
 from hiveingest.document.tracked import KIND, Change, Tracked, written
@@ -135,6 +136,7 @@ class Builder:
     def __init__(self, document: dict, base: str, fmt: str, probe: Probe | None,
                  tracked: Tracked):
         self.document, self.fmt, self.probe = document, fmt, probe
+        self._gutter = PdfGutter(probe.lines if probe else ())
         # The marks that the texts of the reader carry. `read`, `grids` and `blocks` keep them.
         self.tracked = tracked
         self.record = Record(base)
@@ -361,6 +363,13 @@ class Builder:
         entry = self.element(self._anchor("p"), kind, RECORDED)
         if not text.strip():
             return
+        if self.fmt == "pdf" and layer == "body" and label == "list_item":
+            text = self._gutter.strip(text)
+        if self.fmt == "pdf" and layer == "body" and label in ("code", "text"):
+            cleaned = self._gutter.strip(text, is_code_block=(label == "code"))
+            glyph_cleaned = clean_glyph_artifacts(cleaned)
+            # Keep standalone `/g0` paragraphs for the bloat pass so the ledger audits their removal.
+            text = glyph_cleaned if glyph_cleaned.strip() else cleaned
         def shown(held: str) -> str:
             if layer == "notes":
                 return render.note(kind, held)

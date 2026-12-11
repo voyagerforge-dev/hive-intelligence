@@ -10,10 +10,12 @@ import posixpath
 import re
 import zipfile
 from collections.abc import Iterator
+from typing import IO
 from xml.etree import ElementTree
 
 # A part of a real document is far smaller. A larger one is a decompression bomb.
 _PART_BYTES = 256 * 1024 * 1024
+_DOCTYPE_MARKER = b"<!doctype"
 
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _RELATION = "{http://schemas.openxmlformats.org/package/2006/relationships}Relationship"
@@ -32,6 +34,51 @@ _STRICT = tuple(
 
 class PackageError(ValueError):
     """A part of the package cannot be read safely."""
+
+
+class SafeXmlStream:
+    """Bounded binary stream over an OPC XML member that refuses oversized reads and `<!DOCTYPE`."""
+
+    def __init__(self, raw: IO[bytes], name: str, max_bytes: int = _PART_BYTES):
+        self._raw = raw
+        self._name = name
+        self._max_bytes = max_bytes
+        self._read = 0
+        self._tail = b""
+
+    def read(self, size: int = -1) -> bytes:
+        chunk_size = 65536 if size is None or size < 0 else size
+        data = self._raw.read(chunk_size)
+        if not data:
+            return data
+        self._read += len(data)
+        if self._read > self._max_bytes:
+            raise PackageError(f"part {self._name} is larger than {self._max_bytes} bytes")
+        window = (self._tail + data).lower()
+        if _DOCTYPE_MARKER in window:
+            raise PackageError(f"part {self._name} declares a document type")
+        self._tail = data[-(len(_DOCTYPE_MARKER) - 1):]
+        return data
+
+
+def open_xml_stream(archive: zipfile.ZipFile, name: str,
+                    max_bytes: int = _PART_BYTES) -> tuple[IO[bytes], SafeXmlStream]:
+    """Open an XML zip member with a streaming byte cap and `<!DOCTYPE` check."""
+    info = archive.getinfo(name)
+    raw = archive.open(info, "r")
+    return raw, SafeXmlStream(raw, name, max_bytes)
+
+
+def resolve_part(base_part: str, target: str) -> str:
+    """Resolve an internal OPC relationship target without allowing traversal outside the package."""
+    if target.startswith("/"):
+        resolved = posixpath.normpath(target.lstrip("/"))
+    else:
+        directory = posixpath.dirname(base_part)
+        resolved = posixpath.normpath(posixpath.join(directory, target))
+    if resolved.startswith(("..", "/")):
+        raise PackageError(f"part target {target!r} escapes the package")
+    return resolved
 
 
 class Package:

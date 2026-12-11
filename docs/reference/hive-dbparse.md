@@ -1,6 +1,6 @@
 # hive-dbparse
 
-Schema DDL to cards. Package `hivedbparse`, CLI `hivedbparse`. Deterministic and model-free.
+Schema DDL and MySQL catalog exports to cards. Package `hivedbparse`, CLI `hivedbparse`. Deterministic and model-free.
 
 Narrative version: [database objects](../guides/database-objects.md).
 
@@ -8,14 +8,17 @@ Narrative version: [database objects](../guides/database-objects.md).
 
 ```bash
 hivedbparse --src <ddl-tree> --out <output-dir> [--product NAME] [--limit-modules N]
+hivedbparse --info-schema <export.xlsx> --out <output-dir> [--product NAME] [--snapshot LABEL]
 ```
 
 | Option | Does |
 |---|---|
-| `--src` | root of the DDL tree |
+| `--src` | root of the Oracle and DB2 DDL tree (mutually exclusive with `--info-schema`) |
+| `--info-schema` | MySQL `information_schema.COLUMNS` `.xlsx` workbook |
 | `--out` | where cards and the manifest go |
 | `--product` | card id prefix and `product` facet, default `db`. Set it - see [naming the product](#naming-the-product) |
-| `--limit-modules` | cap files per dialect and kind, for a smoke run |
+| `--limit-modules` | cap files per dialect and kind, for a DDL smoke run |
+| `--snapshot` | label an `information_schema.COLUMNS` import in card frontmatter, title and tags |
 
 ## The flow
 
@@ -85,6 +88,32 @@ someone believes.
 
 An unparsed construct is a parser bug to fix, not a file to exclude.
 
+## MySQL information_schema.COLUMNS imports
+
+`hivedbparse --info-schema` converts MySQL `information_schema.COLUMNS` spreadsheets (`.xlsx`) into per-table `dbobject` cards.
+
+The importer uses only the Python standard library (`zipfile` and streaming `xml.etree.ElementTree.iterparse`).
+It refuses any XML member that declares `<!DOCTYPE` or exceeds its byte limit.
+
+- **Catalog sheets:** Code scans each worksheet for a header row with `TABLE_SCHEMA`, `TABLE_NAME`, `COLUMN_NAME` and `DATA_TYPE` (case-insensitive).
+  Code skips scratch sheets without those columns and lists them in the run summary.
+  A workbook with no catalog sheet fails the run.
+- **Schema filtering:** Code skips built-in MySQL system schemas (`information_schema`, `mysql`, `performance_schema`, `sys`).
+- **Grouping and order:** Code groups columns by `(TABLE_SCHEMA, TABLE_NAME)` and sorts them by `ORDINAL_POSITION`.
+  Rows without a numeric `ORDINAL_POSITION` keep their source order.
+  Code ignores a row with no schema, table or column name.
+  If a column repeats, code keeps the first row and logs the repeat in `conflicts.log`.
+- **Metadata:** Cards keep `COLUMN_TYPE`, `IS_NULLABLE`, `COLUMN_KEY`, `COLUMN_DEFAULT`, `EXTRA` and `COLUMN_COMMENT`.
+  Without `COLUMN_TYPE`, code uses `DATA_TYPE`. It adds the length for `char` and `binary` types, and the precision for `decimal` and `bit`.
+  Columns with `COLUMN_KEY` set to `PRI` populate `## Primary key`.
+  Without `IS_NULLABLE`, the Null cell is empty. Without `COLUMN_KEY`, the primary key reads `unknown`.
+- **Output and snapshots:** Cards land under `<out>/tables/<schema>/<table>.md` with id `<product>/db/tables/<schema>/<table>`.
+  Frontmatter includes `type: dbobject`, `kind: table`, `product`, `schema`, `table`, `platform: [mysql]` and `sources`.
+  Pass `--snapshot LABEL` to tag the snapshot in the title, frontmatter, tags and `manifest.jsonl`.
+- **One snapshot per corpus:** A corpus holds one active catalog snapshot per table. The label is not part of the card id or path.
+  If you import a newer snapshot into the same `--out`, it replaces the cards of the previous snapshot in place. Card ids stay stable across catalog upgrades.
+  The importer does not delete the card of a table that the newer export no longer holds.
+
 ## Modules
 
 | Module | Purpose |
@@ -93,6 +122,7 @@ An unparsed construct is a parser bug to fix, not a file to exclude.
 | `parse_tables.py` | `CREATE TABLE` to `Table` via AST, with token-level fallbacks for storage and constraint noise |
 | `parse_aux.py` | attach comments, foreign keys, indexes and sequences onto existing tables |
 | `parse_plsql.py` | slice routine units by tokenizer boundary detection; bodies captured verbatim |
+| `parse_info_schema.py` | stream MySQL `information_schema.COLUMNS` `.xlsx` workbooks into `Table` models |
 | `reconcile.py` | union the two dialect runs into one dialect-tagged model per object |
 | `emit.py` | render cards and manifest lines |
 | `run.py` | walk, parse, reconcile, write, gate |
@@ -189,7 +219,7 @@ safe YAML.
 
 ## Tests
 
-Fakes and DDL fixtures only. No database is needed, because the parser reads SQL text. Use
+Fakes, DDL fixtures and generated workbooks only. No database is needed, because the parsers read files. Use
 `uv run pytest --collect-only -q` in `tooling/hive-dbparse/` for the current inventory rather
 than a count written down here.
 
@@ -207,10 +237,13 @@ Foreign keys render as links to the referenced table's card, so the schema graph
 rather than a flat listing.
 
 The job atomically replaces `.hive-schema.run.json` in the output directory. The version 1
-record names `database_schema`, gives UTC start and finish times, the DDL root, product, module
-limit and count of files read, and counts actual card writes. A failed verification gate still
-writes a `failed` record, with reason counts but no SQL snippets, and raises the original error.
-A record that cannot be written is logged as a warning and skipped; it never fails the job.
+record names `database_schema`, gives UTC start and finish times and the product, and counts actual
+card writes. For `--src`, `input` also holds the DDL root, the module limit and, as `item_count`,
+the number of files read. For `--info-schema`, `input` holds the workbook path,
+`mode: information_schema`, the snapshot label or null and, as `item_count`, the number of sheets
+scanned. A failed verification gate or a failed import still writes a `failed` record, with reason
+counts but no SQL snippets, and raises the original error. A record that cannot be written is logged
+as a warning and skipped; it never fails the job.
 
 ## Re-running
 
