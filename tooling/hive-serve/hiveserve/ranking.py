@@ -1,22 +1,23 @@
 """BM25F + exact-identifier ranking for `find_concepts`, the LLM-free concept-search door.
 
-Scores candidate concept cards with per-field saturated BM25F across metadata (`title`,
-`id`, `tags`/`facets`, `description`) and cached body term frequencies, combined with an
-in-memory `ExactIdentifierIndex` over both card-own technical identifiers and identifiers
-propagated from cited source records.
+Scores candidate concept cards with BM25F across metadata (`title`, `id`, `tags`/`facets`,
+`description`) and cached body term frequencies, combined with exact-identifier matching over
+both card-own technical identifiers and identifiers propagated from cited source records.
 
 Still deliberately absent: embeddings, a network call, any ML dependency, and any
 persistent state. Document frequencies are computed per call from the scoped candidate
 cards the caller passes in, so a product- or client-filtered search weights terms against
 that exact collection.
 
-Per-field saturation guarantees that repeating a word in a long card body can never
-outweigh a metadata match, and corpus-wide document frequency prevents a word common in
-metadata from gaining inflated IDF by being rare in bodies. Exact technical identifiers
-(for example `ERR::1010`, `service.buffered.scan.depth`, `SVC_EXPORT_PRINT`,
+Each field saturates term frequency and normalizes by its own length, and a field with a
+higher weight contributes more per match. Saturation bounds what repetition inside one field
+can add, but length normalization applies to every field, so a long description can score
+below a short body that repeats the word: metadata is weighted above the body, not guaranteed
+to outrank it. Document frequency is counted once per card across all fields. Exact technical
+identifiers (for example `ERR::1010`, `service.buffered.scan.depth`, `SVC_EXPORT_PRINT`,
 `CLEAROBSORTLOCATION`, `/api/v1/params/save`, `OrderDocumentPreProcessor`, and
-colon-delimited hook paths) are matched by strict normalized equality via
-`hivegen.exact_index.ExactIdentifierIndex`.
+colon-delimited hook paths) are matched by strict equality of identifiers normalized by
+`hivegen.exact_index.extract_exact_identifiers`.
 
 `find_db_objects` is not on this scorer: its rows are schema object names rather than
 prose, so reaching one by a fragment of a half-remembered name (`alloc` finding
@@ -29,7 +30,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping
 
-from hivegen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
+from hivegen.exact_index import extract_exact_identifiers
 
 # Any letter or digit, in any script: `[^\W_]` is `\w` without the underscore, so an
 # underscore keeps separating words (`SALES_ALLOC` is two terms) while CJK, Cyrillic, Greek
@@ -37,9 +38,9 @@ from hivegen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
 # return nothing at all for a corpus not written in the Latin alphabet.
 _WORD = re.compile(r"[^\W_]+")
 
-# BM25F field weights and length-normalization parameters. Per-field saturation bounds a
-# body match below `W_BODY * (BM25_K1 + 1)` (= 1.10), so even massive body repetition
-# cannot displace a single metadata match (`description` >= 1.5, `title` >= 3.0).
+# BM25F field weights and length-normalization parameters. Saturation bounds a body match
+# below `W_BODY * (BM25_K1 + 1)` (= 1.10) before idf; a long metadata field is length-normalized
+# down, so metadata outranks the body by weight and not by an absolute guarantee.
 BM25_K1 = 1.2
 W_TITLE = 3.0
 W_ID = 2.5
@@ -113,11 +114,8 @@ def _card_tokens(card: dict) -> list[str]:
 
 
 def _body_counter(card: dict) -> tuple[Mapping[str, int], int]:
-    """Return `(term_counts, total_length)` for a card's body, supporting cached tuples or sets."""
+    """Return `(term_counts, total_length)` for a card's cached body term frequencies."""
     body_tf = card.get("_body_tf")
-    if isinstance(body_tf, tuple):
-        counts = dict(body_tf)
-        return counts, int(card.get("_body_len", sum(counts.values())))
     if isinstance(body_tf, Mapping):
         return body_tf, int(card.get("_body_len", sum(body_tf.values())))
     body_terms = card.get("_body_terms")
@@ -167,10 +165,9 @@ def score_cards(query: str, cards: list[dict]) -> list[tuple[float, dict]]:
     """Every card that matches `query`, with its BM25F + exact-ID score, in the order given.
 
     Metadata uses `title`, `id`, `tags`/`facets` and `description` with distinct BM25F
-    field weights. Cached body term frequencies contribute with per-field saturation so
-    prose repetition cannot outweigh metadata. Exact technical identifiers (on the card
-    itself or propagated from cited source records) are scored through an in-memory
-    `ExactIdentifierIndex`.
+    field weights. Cached body term frequencies contribute with the lowest field weight.
+    Exact technical identifiers (on the card itself or propagated from cited source records)
+    add a boost per matched identifier, weighted by its smoothed idf over the scoped cards.
 
     The caller orders the result: `hiveserve.candidates.rank_search` sorts by score and
     breaks ties deterministically.
@@ -228,31 +225,25 @@ def score_cards(query: str, cards: list[dict]) -> list[tuple[float, dict]]:
     # gaining an artificially high body IDF.
     idf = {t: math.log((1.0 + total) / (1.0 + doc_freq[t])) + 1.0 for t in terms}
 
-    # Build lightweight exact-identifier inverted indexes only when the query actually
-    # contains exact technical identifiers, keeping pure natural-language queries fast.
+    # Exact identifiers are already normalized at extraction, so matching the query against
+    # a card's own and propagated sets is plain set intersection: O(query identifiers) per
+    # card, with no per-query re-normalization of the corpus.
     own_matches: dict[str, frozenset[str]] = {}
     prop_matches: dict[str, frozenset[str]] = {}
     exact_idf: dict[str, float] = {}
     if exact_query:
-        own_idx = ExactIdentifierIndex()
-        prop_idx = ExactIdentifierIndex()
         exact_df: Counter[str] = Counter()
         for card in cards:
             cid = str(card.get("id") or "")
-            own = _own_exact_ids(card)
-            prop = _propagated_exact_ids(card)
-            own_idx.add(cid, own)
+            own = exact_query & _own_exact_ids(card)
+            prop = exact_query & _propagated_exact_ids(card)
+            if own:
+                own_matches[cid] = own
             if prop:
-                prop_idx.add(cid, prop)
-            combined = own | prop
-            exact_df.update(tok for tok in exact_query if tok in combined)
+                prop_matches[cid] = prop
+            exact_df.update(own | prop)
         for tok in exact_query:
             exact_idf[tok] = math.log((1.0 + total) / (1.0 + exact_df[tok])) + 1.0
-        for tok in exact_query:
-            for cid in own_idx.lookup(tok):
-                own_matches[cid] = own_matches.get(cid, frozenset()) | {tok}
-            for cid in prop_idx.lookup(tok):
-                prop_matches[cid] = prop_matches.get(cid, frozenset()) | {tok}
 
     hits: list[tuple[float, dict]] = []
     for card, t_tf, t_len, i_tf, i_len, g_tf, g_len, d_tf, d_len, b_tf, b_len in fields:

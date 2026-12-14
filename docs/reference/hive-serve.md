@@ -429,7 +429,7 @@ a model or changes any existing connector reply.
 
 `find_concepts` scopes its candidates with `candidates.py` and scores them with `ranking.py` using
 BM25F field weights (`title`, `id`, `tags`/`facets`, `description` and cached body term
-frequencies) plus exact-identifier matches via `hivegen.exact_index.ExactIdentifierIndex`. When
+frequencies) plus exact-identifier matches over identifiers normalized by `hivegen.exact_index`. When
 `RECORDS_DIR` (or client records under `CLIENTS_DIR`) is configured, exact identifiers from cited
 source records propagate onto their owning cards under strict `client_of_id` isolation (shared
 cards never receive client record identifiers). It stays pure CPU with no embeddings, no network,
@@ -487,9 +487,10 @@ alphabetical order.
 
 **Matching is whole-token,** not substring: `at` no longer matches inside "catalogue".
 
-**Ranking is inverse document frequency with sublinear term frequency.** A term that occurs in few
-cards is worth more than one that occurs in most, and a card that uses the term repeatedly outranks
-one that mentions it once without repetition dominating. Document frequencies are computed on each
+**Ranking is BM25F.** Each field (`title`, `id`, `tags`/`facets`, `description`, body) has its own
+weight and its own length normalization, and a term's frequency in a field saturates. A term that
+occurs in few cards is worth more than one that occurs in most, and a card that uses the term
+repeatedly outranks one that mentions it once, with diminishing returns. Document frequencies are computed on each
 call from the candidate cards that call is ranking - the ones left after the type, product and
 client-scope and date filters - so a scoped search weights terms against its own subset. Cards
 are ordered by keyword score first. Between equal scores, a project note with a newer `since`
@@ -501,20 +502,20 @@ to value or values). These supply authored synonyms even when the title and desc
 use the query's word. The `regime` / `version` frontmatter fields are not searchable unless their
 terms also appear in searchable metadata or the body.
 
-**Body words supplement metadata locally.** A query word found only in a card's body adds half
-the smaller of its metadata and body inverse-document-frequency weights, once, regardless of
-repetition. A word already matched in that card's metadata gets no body boost. A word common in
-metadata cannot become a stronger signal just because it is rare in bodies: one metadata
-occurrence always outweighs the same word's body contribution. Body document frequencies are
-computed separately over the same scoped candidates, so adding body text never changes the
-metadata component of a score. This can bring body-detail answers into the limited result window;
-it is lexical matching, not a claim that a card answers a question. Long bodies can match more distinct
-words, but repeating a word does not increase its contribution.
+**Body words are the lowest-weighted field.** A query word found in a card's body adds a BM25F
+contribution at the body field weight, which is the smallest of the five. Every field is
+length-normalized, so a word in a very long description can score below the same word repeated
+in a short body: metadata is weighted above the body, not guaranteed to outrank it. Document
+frequency counts a card once if the word appears in any field, over the same scoped candidates.
+This can bring body-detail answers into the limited result window; it is lexical matching, not a
+claim that a card answers a question.
 
-The index caches distinct body terms, not full body strings. Cold loading adds tokenization and
-memory proportional to distinct body vocabulary; warm searches intersect query terms with those
-sets and retain the existing stat freshness check. No model, network call or new dependency is
-involved. Search responses stay lean; `resolve` still fetches the actual answer. The optional
+The index caches each card's body term frequencies and body length as a read-only mapping, plus its
+exact-identifier set, not full body strings. Cold loading adds tokenization and memory proportional
+to distinct body vocabulary; a warm search looks up only the query terms in those mappings and
+retains the existing stat freshness check. Exact identifiers are matched by intersecting the
+query's identifiers with each card's own and propagated sets. No model, network call or new
+dependency is involved. Search responses stay lean; `resolve` still fetches the actual answer. The optional
 semantic layer still receives only its existing attested title/description projection, never
 body terms or client-note text.
 
@@ -919,7 +920,7 @@ escape its directory.
 it. Both doors, the metrics collector and the eval all funnel through here, so none of them can
 disagree about what "unset" means.
 
-**`load_index`** builds the index from frontmatter and distinct, immutable body-token sets.
+**`load_index`** builds the index from frontmatter, read-only body term-frequency mappings with body lengths, and exact-identifier sets.
 It retains no full body strings and exposes no body field through search or listings.
 It populates `related` from the unique union of typed `links` targets and legacy `related` targets.
 Candidate-union graph expansion in `candidates.py` therefore works on typed-link cards without extra reads.

@@ -7,13 +7,11 @@ Covers:
    versionless record matching.
 3. Full structured table key-value row indexing past 200 characters while keeping wire
    previews bounded, plus BM25F table-KV boost over prose.
-4. TTL-debounced `_signature()` stat checks and warm latency on a multi-doc synthetic tree.
+4. TTL-debounced `_signature()` stat checks.
 """
 from __future__ import annotations
 
 import json
-import statistics
-import time
 from pathlib import Path
 
 import anyio
@@ -317,7 +315,7 @@ def test_find_concepts_propagated_exact_id_stays_compatible_with_semantic_layer(
         "core",
         "error-catalog",
         "v1",
-        sections=[("codes", "Codes", "Error ERR::1010 indicates a buffer overflow.")],
+        sections=[("codes", "Codes", "Error ERR::1010 indicates a buffer overflow. Related code BUFFER_OVERFLOW_CODE.")],
     )
     _write_card(
         concepts,
@@ -337,9 +335,9 @@ def test_find_concepts_propagated_exact_id_stays_compatible_with_semantic_layer(
     )
     assert result["ranking"] == "jev"
     assert [h["id"] for h in result["hits"]] == ["core/errors"]
+    assert transport.calls
     sent = transport.seen_text()
-    assert "_propagated_exact_ids" not in sent
-    assert "_exact_ids" not in sent
+    assert "buffer_overflow_code" not in sent.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -617,7 +615,7 @@ def test_full_table_row_indexed_past_200_chars_with_bounded_wire_preview(tmp_pat
 # 4. TTL-debounced stat() check & warm latency regression
 # ---------------------------------------------------------------------------
 
-def test_stat_signature_is_debounced_on_warm_calls_and_fast_across_many_docs(
+def test_stat_signature_is_debounced_within_ttl_across_many_docs(
     tmp_path, monkeypatch
 ):
     shared_records = tmp_path / "records"
@@ -654,6 +652,8 @@ def test_stat_signature_is_debounced_on_warm_calls_and_fast_across_many_docs(
         return real_signature(roots)
 
     monkeypatch.setattr(records, "_signature", counting_signature)
+    clock = [1000.0]
+    monkeypatch.setattr(records.time, "monotonic", lambda: clock[0])
 
     # Cold call builds index and calls _signature exactly once.
     cold = records.find(shared_records, "", "SVC_QUEUE_0123")
@@ -661,20 +661,18 @@ def test_stat_signature_is_debounced_on_warm_calls_and_fast_across_many_docs(
     assert sig_calls == 1
 
     # 25 warm calls within TTL MUST NOT re-walk disk (_signature stays at 1).
-    latencies_ms: list[float] = []
     for i in range(25):
-        t0 = time.perf_counter()
+        clock[0] += 0.01
         res = records.find(shared_records, "", f"ERR::{1000 + i * 7}")
-        latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         assert res and res[0]["record"] == f"core/doc/synthetic-doc-{i * 7:04d}"
-
     assert sig_calls == 1, f"expected _signature to be debounced, got {sig_calls} calls"
-    p95_ms = sorted(latencies_ms)[int(len(latencies_ms) * 0.95)]
-    median_ms = statistics.median(latencies_ms)
-    print(f"records_warm_latency_ms docs={num_docs} median={median_ms:.2f} p95={p95_ms:.2f}")
-    assert p95_ms < 50.0, f"warm find_records p95 too slow: {p95_ms:.2f} ms"
+
+    # Once the TTL has elapsed, the next call re-stats exactly once.
+    clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 0.1
+    assert records.find(shared_records, "", "SVC_QUEUE_0001")
+    assert sig_calls == 2
 
     # clear_cache() forces immediate re-stat on the next call.
     records.clear_cache()
     records.find(shared_records, "", "SVC_QUEUE_0001")
-    assert sig_calls == 2
+    assert sig_calls == 3

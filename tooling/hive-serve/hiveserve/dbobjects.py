@@ -173,7 +173,6 @@ def _slug(row_id: str) -> str:
 
 class Index:
     """Rows and an inverted index over them, built once per manifest set. `rank` searches one.
-    `hiveserve.records` builds the same index over the corpus records.
 
     Postings are `array('I')` of row numbers per word and field, not tuples or sets, because
     a manifest can be large and the index must stay a small fraction of the file it came

@@ -6,6 +6,7 @@ import os
 import re
 from collections import Counter
 from pathlib import Path
+from types import MappingProxyType
 
 import yaml
 from hivegen.exact_index import extract_exact_identifiers
@@ -243,7 +244,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
         body_counts = Counter(body_tokens)
         out.append({"id": cid, "title": fm.get("title", cid),
                     "_body_terms": frozenset(body_counts),
-                    "_body_tf": tuple(body_counts.items()),
+                    "_body_tf": MappingProxyType(body_counts),
                     "_body_len": len(body_tokens),
                     "_exact_ids": _card_exact_ids(fm, body),
                     "description": fm.get("description", ""),
@@ -281,7 +282,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
             body_counts = Counter(body_tokens)
             out.append({"id": "clients/" + rel.as_posix(),
                         "_body_terms": frozenset(body_counts),
-                        "_body_tf": tuple(body_counts.items()),
+                        "_body_tf": MappingProxyType(body_counts),
                         "_body_len": len(body_tokens),
                         "_exact_ids": _card_exact_ids(fm, body),
                         "title": fm.get("title", rel.as_posix()),
