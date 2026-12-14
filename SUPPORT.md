@@ -70,7 +70,7 @@ lives, and that is where fixes end up regardless.
   [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant); see the
   [deprecation notice](docs/reference/hive-author.md).
 - **New features for `vf-hive-prep`.** Use [`hive-ingest`](docs/reference/hive-ingest.md), which
-  does not yet extract DOC and has no route for a scripted run without an assistant session; see
+  does not yet extract legacy `.doc`, `.xls` and `.ppt` files and has no route for a scripted run without an assistant session; see
   the [deprecation notice](docs/reference/hive-prep.md).
 - **New features for `hive-gen`'s model stages.** Taxonomy, assignment and distillation are
   deprecated; see

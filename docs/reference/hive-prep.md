@@ -5,7 +5,9 @@
 > should use [`hive-ingest`](hive-ingest.md#use-it-from-an-assistant).
 >
 > `hive-ingest` does not yet cover every use: it
-> [does not yet extract DOC](hive-ingest.md#document-records) and it replaces no `hive-prep`
+> does not yet extract the legacy `.doc` ([document records](hive-ingest.md#document-records)),
+> `.xls` ([mapping and table records](hive-ingest.md#mapping-and-table-records)) and `.ppt` formats,
+> and it replaces no `hive-prep`
 > command in a scripted run without an assistant session. Keep using `hive-prep` for those until
 > it does.
 >
@@ -30,7 +32,7 @@ replaces no `hive-prep` command in a scripted run without an assistant session.
 | existing scripted runs | every command; `normalize`, `route`, `transform` and `stamp` take the curation plan as `--plan` | existing scripted pipelines continue to run until migrated |
 | the release smoke test, `tools/smoke-installed.py` | `validate-atomic`, and `stamp` with a plan | proves the published wheel while it remains in the released set |
 | `hive-gen` | reads atomic markdown in the re-topic pass, the product facet stamp and the [deprecated model stages](hive-gen.md#deprecated-model-stages) | existing consumers still migrating off atomic markdown |
-| legacy Office sources | `normalize` converts `.doc`, `.ppt` and `.xls` with LibreOffice | [`hive-ingest` does not yet extract DOC](hive-ingest.md#document-records) |
+| legacy Office sources | `normalize` converts `.doc`, `.ppt` and `.xls` with LibreOffice | `hive-ingest` does not yet extract [DOC](hive-ingest.md#document-records), [XLS](hive-ingest.md#mapping-and-table-records) or PPT |
 
 No released package imports `hiveprep`. `hive-ingest` carries its own copy of the
 [boilerplate rules](hive-ingest.md#bloat-removal) it started from.

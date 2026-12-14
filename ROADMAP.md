@@ -87,8 +87,8 @@ Done when `tooling/hive-author` and its entries in `tools/released-packages.sh`,
 
 `hive-prep` is deprecated in favour of
 [`hive-ingest`](docs/reference/hive-ingest.md#use-it-from-an-assistant). See the
-[deprecation notice](docs/reference/hive-prep.md). `hive-ingest` does not yet extract DOC and
-replaces no `hive-prep` command in a scripted run, so removal waits for both.
+[deprecation notice](docs/reference/hive-prep.md). `hive-ingest` does not yet extract legacy `.doc`, `.xls`
+and `.ppt` files and replaces no `hive-prep` command in a scripted run, so removal waits for both.
 Done when `tooling/hive-prep` and its entries in `tools/released-packages.sh`,
 `.github/workflows/release.yml`, and `tools/smoke-installed.py` are removed in a subsequent release.
 
