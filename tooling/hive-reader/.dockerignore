@@ -1,0 +1,4 @@
+# The build copies hive_reader only; keep the key and the address out of the build context.
+.env
+secrets
+**/__pycache__

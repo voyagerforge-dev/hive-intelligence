@@ -34,7 +34,7 @@ Nine distributions, from `tooling/`, as **one engine at one version**:
 | package | distribution |
 |---|---|
 | `hive-gen` | `vf-hive-gen` |
-| `hive-prep` | `vf-hive-prep` |
+| `hive-prep` *(deprecated)* | `vf-hive-prep` |
 | `hive-serve` | `vf-hive-serve` |
 | `hive-dbparse` | `vf-hive-dbparse` |
 | `hive-zendesk` *(deprecated)* | `vf-hive-zendesk` |
@@ -47,6 +47,9 @@ One version across all of them, because that is how they are consumed: a corpus 
 against a specific distiller *and* a specific serving behaviour, so `v0.7.0` has to mean the same
 released distributions every time. `tools/set-release-version.sh` writes it in one place and
 `tools/build-release.sh` refuses to build a set that disagrees with itself.
+[`tooling/hive-reader/`](../../tooling/hive-reader/README.md) is a standalone self-hosted GPU
+container service (built from its `Dockerfile`, not a PyPI wheel) and is deliberately outside the
+released PyPI set.
 
 ```mermaid
 ---
@@ -74,7 +77,7 @@ flowchart TB
     accDescr: The nine distribution sources under tooling are stamped with one version by set-release-version.sh, built and verified by build-release.sh and verify-clean-install.sh, published to PyPI over Trusted Publishing, and pinned by a consumer as one engine.
     subgraph tooling["tooling/ · nine distribution sources"]
         direction LR
-        prep["hive-prep"] ~~~ gen["hive-gen"] ~~~ serve["hive-serve"]
+        prep["hive-prep<br/>deprecated"] ~~~ gen["hive-gen"] ~~~ serve["hive-serve"]
         ingest["hive-ingest"] ~~~ api["hive-apispec"] ~~~ app["hive-app"]
         dbp["hive-dbparse"] ~~~ zen["hive-zendesk<br/>deprecated"] ~~~ author["hive-author<br/>deprecated"]
     end
@@ -178,7 +181,7 @@ not exist yet that is a **pending publisher**, registered once per distribution 
 | PyPI project name | GitHub environment |
 |---|---|
 | `vf-hive-gen` | `pypi-vf-hive-gen` |
-| `vf-hive-prep` | `pypi-vf-hive-prep` |
+| `vf-hive-prep` *(deprecated)* | `pypi-vf-hive-prep` |
 | `vf-hive-serve` | `pypi-vf-hive-serve` |
 | `vf-hive-dbparse` | `pypi-vf-hive-dbparse` |
 | `vf-hive-zendesk` *(deprecated)* | `pypi-vf-hive-zendesk` |

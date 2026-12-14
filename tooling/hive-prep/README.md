@@ -1,7 +1,12 @@
 # hive-prep
 
-Raw documents to atomic markdown. Kept for scripted runs and legacy Office files (`.doc`, `.xls`,
-`.ppt`); assistant-driven ingest uses [`hive-ingest`](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md).
+> **Deprecated.** `hive-prep` (`vf-hive-prep`) is deprecated and planned for removal in a
+> later release. It remains in the published engine group for existing consumers; new setups
+> should use [`hive-ingest`](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md).
+> Starting `hiveprep` emits a `DeprecationWarning`. The instructions below are for existing
+> consumers.
+
+Raw documents to atomic markdown.
 
 [![PyPI](https://img.shields.io/pypi/v/vf-hive-prep.svg)](https://pypi.org/project/vf-hive-prep/)
 [![Licence: Apache 2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/LICENSE)

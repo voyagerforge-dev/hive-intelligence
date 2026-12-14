@@ -11,8 +11,11 @@ The engine (latest tag `0.9.0`, with the ingest, API specification, record servi
 work below on `main` ahead of the next release):
 
 - **One engine, one version**: [the released distributions](docs/architecture/engine-distribution.md#what-is-released)
-  are published to PyPI from a pushed `v*` tag only. Nine packages live in `tooling/` and ship
-  together (`hive-apispec` and `hive-ingest` join PyPI with their first release).
+  are published to PyPI from a pushed `v*` tag only. Nine PyPI packages live in `tooling/` and
+  ship together (`hive-apispec` and `hive-ingest` join PyPI with their first release). A standalone
+  self-hosted GPU container service, [`hive-reader`](tooling/hive-reader/README.md), also lives
+  under `tooling/hive-reader/` so self-hosted ingest deployments are self-contained without pulling
+  GPU wheels into the Python packages.
 - **Local assistant ingest and exact records**: [`hive-ingest`](docs/reference/hive-ingest.md)
   accounts for every file of a folder in a ledger, excludes credential files (including inside
   archives and Office packages), masks secrets inside text, settles open routing and judgment
@@ -26,9 +29,8 @@ work below on `main` ahead of the next release):
   privacy projection, hard constraints and writes all live in code and remain authoritative.
 - **One supported write and review route**: the
   [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant) handles drafts,
-  review, email digests, encrypted backups and publication. `hive-author`, `hive-zendesk` and
-  `hive-gen`'s model stages (taxonomy, assignment, distillation) are deprecated; `hive-prep` stays
-  for scripted runs and legacy Office files (`.doc`, `.xls`, `.ppt`).
+  review, email digests, encrypted backups and publication. `hive-author`, `hive-zendesk`,
+  `hive-prep` and `hive-gen`'s model stages (taxonomy, assignment, distillation) are deprecated.
 - **An optional, off-by-default System One layer** behind a model-neutral judgment contract, with a
   built-in compatibility posture and a calibration gate for any other model. It reorders a
   deterministic candidate union on reads; client-scoped card text is refused structurally and
@@ -81,13 +83,19 @@ drafts, corrections and contributions through it, and reviewers approve them. Se
 Done when `tooling/hive-author` and its entries in `tools/released-packages.sh`,
 `.github/workflows/release.yml`, and `tools/smoke-installed.py` are removed in a subsequent release.
 
+### Remove `hive-prep` in a later release
+
+`hive-prep` is deprecated in favour of
+[`hive-ingest`](docs/reference/hive-ingest.md#use-it-from-an-assistant). See the
+[deprecation notice](docs/reference/hive-prep.md).
+Done when `tooling/hive-prep` and its entries in `tools/released-packages.sh`,
+`.github/workflows/release.yml`, and `tools/smoke-installed.py` are removed in a subsequent release.
+
 ### Remove `hive-gen`'s model stages in a later release
 
 Taxonomy, assignment and distillation are deprecated: ingest goes through
 [`hive-ingest` on the assistant route](docs/reference/hive-ingest.md#use-it-from-an-assistant) and
 publishes through the [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant).
-`hive-prep` is not deprecated yet and stays as the tool library for scripted runs and legacy Office
-files (`.doc`, `.xls`, `.ppt`) until `hive-ingest` reads them.
 Done when the [deprecated entry points](docs/reference/hive-gen.md#deprecated-model-stages) are
 removed in a subsequent release, with the facet, conformance, citation-lint and index passes still
 shipping.

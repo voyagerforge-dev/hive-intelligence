@@ -39,7 +39,7 @@ Issues = "https://github.com/voyagerforge-dev/hive-intelligence/issues"
 dev = ["pytest>=8.3", "respx>=0.21", "ruff>=0.7"]
 
 [project.scripts]
-hiveprep = "hiveprep.cli:cli"
+hiveprep = "hiveprep.cli:main"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

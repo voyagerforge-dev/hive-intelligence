@@ -65,6 +65,10 @@ SCANNED_MD = sorted(
 _LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]*)\)")
 _VERSION_PIN_RE = re.compile(r"vf-hive-[a-z]+==(\d+\.\d+\.\d+)")
 _RELEASED_RE = re.compile(r"^RELEASED_PACKAGES=\((.*)\)$", re.MULTILINE)
+# Standalone self-hosted container services under tooling/ that run from a Docker image
+# rather than shipping as PyPI wheels. Each must live under tooling/, carry a Dockerfile
+# and a test/lint-only pyproject.toml (no [project] table), and be listed in README.md.
+STANDALONE_SERVICES = frozenset({"hive-reader"})
 _CODE_FENCE_RE = re.compile(r"^```.*$", re.MULTILINE)
 _ATX_HEADING_RE = re.compile(r"^(#+)\s+(.+?)\s*#*\s*$")
 
@@ -242,12 +246,28 @@ def check_released_set(packages: list[str], version: str) -> list[str]:
     if problems:
         return problems
 
-    # The set the release path builds and what lives under tooling/ must match.
+    # The set the release path builds and the PyPI packages under tooling/ must match.
+    # Standalone container services (STANDALONE_SERVICES) are accounted for separately.
     discovered = sorted(d.parent.name for d in (ROOT / "tooling").glob("*/pyproject.toml"))
-    if discovered != sorted(packages):
+    standalone = sorted(STANDALONE_SERVICES & set(discovered))
+    for svc in standalone:
+        svc_dir = ROOT / "tooling" / svc
+        if not (svc_dir / "Dockerfile").is_file():
+            problems.append(f"standalone service {svc} has no tooling/{svc}/Dockerfile")
+        pyproject = tomllib.loads((svc_dir / "pyproject.toml").read_text())
+        if "project" in pyproject:
+            problems.append(
+                f"standalone service {svc} declares [project] in pyproject.toml; "
+                "add it to tools/released-packages.sh instead of STANDALONE_SERVICES"
+            )
+        if f"tooling/{svc}" not in readme:
+            problems.append(f"README does not list standalone service `tooling/{svc}`")
+
+    pypi_discovered = [name for name in discovered if name not in STANDALONE_SERVICES]
+    if pypi_discovered != sorted(packages):
         problems.append(
             "tooling/ holds packages the release set does not (, and vice versa): "
-            f"released={sorted(packages)} tooling={discovered}"
+            f"released={sorted(packages)} tooling={pypi_discovered}"
         )
     return problems
 

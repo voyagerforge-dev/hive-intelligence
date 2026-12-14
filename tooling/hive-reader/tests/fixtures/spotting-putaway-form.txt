@@ -1,0 +1,14 @@
+Inventory Console Dashboard Receiving<|LOC_24|><|LOC_22|><|LOC_431|><|LOC_22|><|LOC_431|><|LOC_57|><|LOC_24|><|LOC_57|>
+Putaway.<|LOC_450|><|LOC_25|><|LOC_530|><|LOC_25|><|LOC_530|><|LOC_57|><|LOC_450|><|LOC_57|>
+Reports<|LOC_550|><|LOC_24|><|LOC_623|><|LOC_24|><|LOC_623|><|LOC_56|><|LOC_550|><|LOC_56|>
+Create putaway task<|LOC_24|><|LOC_121|><|LOC_254|><|LOC_121|><|LOC_254|><|LOC_162|><|LOC_24|><|LOC_162|>
+Pallet ID<|LOC_47|><|LOC_243|><|LOC_114|><|LOC_243|><|LOC_114|><|LOC_269|><|LOC_47|><|LOC_269|>
+PLT-0042817<|LOC_137|><|LOC_243|><|LOC_242|><|LOC_243|><|LOC_242|><|LOC_269|><|LOC_137|><|LOC_269|>
+Source location<|LOC_47|><|LOC_290|><|LOC_169|><|LOC_290|><|LOC_169|><|LOC_315|><|LOC_47|><|LOC_315|>
+DOCK-03<|LOC_192|><|LOC_289|><|LOC_269|><|LOC_289|><|LOC_269|><|LOC_314|><|LOC_192|><|LOC_314|>
+Destination zone<|LOC_47|><|LOC_336|><|LOC_179|><|LOC_336|><|LOC_179|><|LOC_361|><|LOC_47|><|LOC_361|>
+Aisle 14-High bay<|LOC_201|><|LOC_335|><|LOC_350|><|LOC_335|><|LOC_350|><|LOC_366|><|LOC_201|><|LOC_366|>
+Priority<|LOC_47|><|LOC_382|><|LOC_103|><|LOC_382|><|LOC_103|><|LOC_411|><|LOC_47|><|LOC_411|>
+Normal<|LOC_125|><|LOC_382|><|LOC_183|><|LOC_382|><|LOC_183|><|LOC_407|><|LOC_125|><|LOC_407|>
+Save task<|LOC_68|><|LOC_443|><|LOC_146|><|LOC_443|><|LOC_146|><|LOC_469|><|LOC_68|><|LOC_469|>
+Cancel<|LOC_201|><|LOC_443|><|LOC_256|><|LOC_443|><|LOC_256|><|LOC_468|><|LOC_201|><|LOC_468|>

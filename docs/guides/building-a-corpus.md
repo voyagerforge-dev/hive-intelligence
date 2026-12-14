@@ -111,11 +111,11 @@ See [hive-ingest](../reference/hive-ingest.md#use-it-from-an-assistant) for MCP 
 every tool, and [hive-apispec](../reference/hive-apispec.md) for standalone API specification
 builds.
 
-## Scripted preparation route (`hive-prep`)
+## Scripted preparation route (`hive-prep`, deprecated)
 
-`hive-prep` is **not deprecated**: it stays for scripted runs without an assistant session, and for
-legacy Office files (`.doc`, `.xls`, `.ppt`) via LibreOffice until `hive-ingest` reads them. See
-[what still uses hive-prep](../reference/hive-prep.md#what-still-uses-hive-prep).
+> **Deprecated.** `hive-prep` is deprecated and planned for removal in a later release; new setups
+> should use `hive-ingest` above. It remains published for existing scripted runs. See
+> [what still uses hive-prep](../reference/hive-prep.md#what-still-uses-hive-prep).
 
 A scripted run also needs a model gateway for the curation pass and any vision pages. Any
 OpenAI-compatible endpoint works. See [configuration](../reference/configuration.md).

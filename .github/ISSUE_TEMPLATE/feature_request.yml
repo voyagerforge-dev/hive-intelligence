@@ -19,13 +19,15 @@ body:
           [support policy](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/SUPPORT.md#what-is-not-supported-from-this-repository).
         - **New features for `vf-hive-author`**: see the
           [support policy](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/SUPPORT.md#what-is-not-supported-from-this-repository).
+        - **New features for `vf-hive-prep`**: see the
+          [support policy](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/SUPPORT.md#what-is-not-supported-from-this-repository).
 
   - type: dropdown
     id: package
     attributes:
       label: Which distribution
       options:
-        - vf-hive-prep
+        - vf-hive-prep (deprecated)
         - vf-hive-gen
         - vf-hive-serve
         - vf-hive-dbparse
@@ -34,6 +36,7 @@ body:
         - vf-hive-app
         - vf-hive-apispec
         - vf-hive-ingest
+        - hive-reader (self-hosted service)
         - the documentation
         - across several
     validations:

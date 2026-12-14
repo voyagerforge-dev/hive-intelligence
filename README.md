@@ -76,10 +76,11 @@ model involved. [`hive-gen`](docs/reference/hive-gen.md) supplies the card model
 passes (facets, conformance, index) and record citation lint; its
 [model stages are deprecated](docs/reference/hive-gen.md#deprecated-model-stages).
 [`hive-serve`](docs/reference/hive-serve.md) only reads the corpus and by default makes no model
-call at serving time. The diagram omits the legacy scripted path
-([`hive-prep`](docs/reference/hive-prep.md), kept for scripted runs and legacy Office files,
-feeding `hive-gen`'s deprecated model stages), the
-[deprecated `hive-zendesk`](docs/reference/hive-zendesk.md), and the
+call at serving time. Self-hosted ingest deployments can run
+[`hive-reader`](tooling/hive-reader/README.md) beside `docling-serve` as the unified document and
+picture reader for `hive-ingest --reader-url`. The diagram omits the legacy scripted path
+([deprecated `hive-prep`](docs/reference/hive-prep.md), feeding `hive-gen`'s deprecated model
+stages), the [deprecated `hive-zendesk`](docs/reference/hive-zendesk.md), and the
 [deprecated `hive-author`](docs/reference/hive-author.md).
 A model is drawn dashed and lilac wherever one runs, so a path with no lilac on it calls none
 ([how to read the diagrams](docs/README.md#how-to-read-the-diagrams)):
@@ -157,12 +158,13 @@ Hive, the web interface (`hive-app`), ships at the same engine version.
 | Package | Install | Does |
 |---|---|---|
 | `hive-ingest` | `pip install vf-hive-ingest` (after its first release) | [local ingest tools](docs/reference/hive-ingest.md): file ledger, credential/archive checks, secret masking, Jev escalation ladder, Docling document records (with DOCX tracked changes and bloat removal), spreadsheet mapping/table records, diagram records, API records via `hive-apispec`, corpus gap map and element placement |
+| `hive-reader` | self-hosted container (`tooling/hive-reader/`) | [self-hosted reading service](tooling/hive-reader/README.md) for `hive-ingest --reader-url`: unified v1 HTTP API in front of `docling-serve`, CLIP picture triage, PP-DocLayoutV3 layout detection, and PaddleOCR-VL-1.6 table and text-position reading (not a PyPI wheel) |
 | `hive-apispec` | `pip install vf-hive-apispec` (after its first release) | [API specifications to records](docs/reference/hive-apispec.md), with secret redaction, a round-trip check and no model involved |
 | `hive-app` | `pip install vf-hive-app` | [Hive](docs/reference/hive-app.md): web interface and MCP connector for filing drafts, reviewing cards, read-only Notes/Overview/Contributors pages, daily email digests, encrypted backups and publishing approved cards |
 | `hive-serve` | `pip install vf-hive-serve` | serves cards and [records](docs/reference/hive-serve.md#records) over REST (shared cards) and MCP (cards, records, db objects, per-person work ledger) |
 | `hive-gen` | `pip install vf-hive-gen` | the card model, facet/conformance/index passes and [record citation lint](docs/reference/hive-gen.md#the-citation-lint); its model stages from atomic markdown to cards are [deprecated](docs/reference/hive-gen.md#deprecated-model-stages) |
-| `hive-prep` | `pip install vf-hive-prep` | raw documents to clean atomic markdown; kept for scripted runs and legacy Office files (`.doc`, `.xls`, `.ppt`) |
 | `hive-dbparse` | `pip install vf-hive-dbparse` | database schema to cards, deterministically, with no model involved |
+| `hive-prep` | `pip install vf-hive-prep` | **Deprecated**: raw documents to clean atomic markdown; use [`hive-ingest`](docs/reference/hive-ingest.md) ([notice](docs/reference/hive-prep.md)) |
 | `hive-zendesk` | `pip install vf-hive-zendesk` | **Deprecated**: closed support tickets to client-scoped issue cards; see the [replacement workflow](docs/reference/hive-zendesk.md) |
 | `hive-author` | `pip install vf-hive-author` | **Deprecated**: files corrections and memory as issues; use the Hive App connector ([notice](docs/reference/hive-author.md)) |
 
@@ -459,7 +461,7 @@ so what changed in a version lives where that version was actually cut:
 - **[Tags](https://github.com/voyagerforge-dev/hive-intelligence/tags)** on GitHub, which has no
   GitHub Releases for Hive. Every version is an annotated tag, and its message says what changed
   and what it breaks. `git show v0.7.0` reads the same thing offline.
-- **PyPI** for what is installable: [vf-hive-prep](https://pypi.org/project/vf-hive-prep/),
+- **PyPI** for what is installable: [vf-hive-prep](https://pypi.org/project/vf-hive-prep/) (deprecated),
   [vf-hive-gen](https://pypi.org/project/vf-hive-gen/),
   [vf-hive-serve](https://pypi.org/project/vf-hive-serve/),
   [vf-hive-dbparse](https://pypi.org/project/vf-hive-dbparse/),

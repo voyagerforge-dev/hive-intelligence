@@ -26,7 +26,7 @@ Task-shaped. Each one is something you actually want to do.
 |---|---|
 | [Getting started](guides/getting-started.md) | serve the fixture corpus and query it |
 | [Alongside an existing RAG system](guides/alongside-rag.md) | use Hive as an ingestion stage, and measure whether your problem is recall or ranking |
-| [Building a corpus](guides/building-a-corpus.md) | ingesting files with `hive-ingest` and publishing through Hive App, plus the scripted `hive-prep` route |
+| [Building a corpus](guides/building-a-corpus.md) | ingesting files with `hive-ingest` and publishing through Hive App, plus the deprecated scripted `hive-prep` route |
 | [Serving cards](guides/serving-cards.md) | running `hive-serve`, identity, client isolation, a remote connector |
 | [Calibrating the semantic layer](guides/calibrating-the-semantic-layer.md) | measure the relevance floor on your own questions before claiming the model helps |
 | [Corrections and memory](guides/corrections-and-memory.md) | keeping a corpus true over time |
@@ -42,10 +42,10 @@ Look things up here.
 | [Configuration](reference/configuration.md) | every setting, per package, with defaults |
 | [Metrics](reference/metrics.md) | everything on `/metrics`, and what to alert on |
 | [Diagram style](reference/diagram-style.md) | the house style every Mermaid block follows, and the checks that enforce it |
-| [hive-ingest](reference/hive-ingest.md) · [hive-apispec](reference/hive-apispec.md) | local ingest (file ledger, credential/secret checks, Docling/sheet/diagram/API records, bloat removal, gap map and placement) and API specification records |
+| [hive-ingest](reference/hive-ingest.md) · [hive-apispec](reference/hive-apispec.md) · [hive-reader](../tooling/hive-reader/README.md) | local ingest (file ledger, credential/secret checks, Docling/sheet/diagram/API records, bloat removal, gap map and placement), API specification records, and the self-hosted reading service |
 | [hive-app](reference/hive-app.md) · [hive-serve](reference/hive-serve.md) | review and publication (Hive App web UI and MCP connector) and serving cards and records |
-| [hive-prep](reference/hive-prep.md) · [hive-gen](reference/hive-gen.md) · [hive-dbparse](reference/hive-dbparse.md) | scripted document preparation, card model / post-promote passes / citation lint (`hive-gen` model stages deprecated), and database schemas to cards |
-| [hive-author](reference/hive-author.md) *(deprecated)* · [hive-zendesk](reference/hive-zendesk.md) *(deprecated)* | deprecated extensions kept for existing consumers |
+| [hive-gen](reference/hive-gen.md) · [hive-dbparse](reference/hive-dbparse.md) | card model / post-promote passes / citation lint (`hive-gen` model stages deprecated) and database schemas to cards |
+| [hive-prep](reference/hive-prep.md) *(deprecated)* · [hive-author](reference/hive-author.md) *(deprecated)* · [hive-zendesk](reference/hive-zendesk.md) *(deprecated)* | deprecated packages kept for existing consumers |
 
 `hive-author` is deprecated and planned for removal in a later release. The only supported write
 route is the [Hive App connector](reference/hive-app.md#file-notes-through-an-assistant):

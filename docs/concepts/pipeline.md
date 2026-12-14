@@ -36,8 +36,8 @@ belong. An assistant drafts cards and corrections through the
 [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant), reviewers approve
 them before publication, and [`hive-serve`](../reference/hive-serve.md) serves the corpus.
 
-The older three-stage scripted pipeline - [`hive-prep`](../reference/hive-prep.md) (kept for scripted
-runs and legacy Office files) feeding [`hive-gen`](../reference/hive-gen.md)'s
+The older three-stage scripted pipeline - [`hive-prep`](../reference/hive-prep.md) (deprecated,
+kept for existing scripted runs) feeding [`hive-gen`](../reference/hive-gen.md)'s
 [deprecated model stages](../reference/hive-gen.md#deprecated-model-stages) - remains documented in
 [Stage 1](#stage-1-document-preparation) and [Stage 2](#stage-2-card-creation) below for existing
 consumers. `hive-gen`'s card model, post-promote passes (facets, conformance, index) and
@@ -165,9 +165,9 @@ Module-level detail: [hive-ingest reference](../reference/hive-ingest.md) and
 
 ## Stage 1: document preparation
 
-> **Scripted path.** `hive-prep` is **not** deprecated; it stays for scripted runs without an
-> assistant session and for legacy Office files (`.doc`, `.xls`, `.ppt`) via LibreOffice. For
-> assistant-driven ingest, use [hive-ingest](#assistant-ingest-and-records-hive-ingest).
+> **Deprecated.** `hive-prep` is deprecated and planned for removal in a later release; it remains
+> published for existing scripted runs. For new setups, use
+> [hive-ingest](#assistant-ingest-and-records-hive-ingest).
 
 **Goal:** take a folder of raw, messy vendor documents and produce **atomic markdown**, one clean
 single-topic file per source, labelled with metadata, for scripted runs.
