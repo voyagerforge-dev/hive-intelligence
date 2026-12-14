@@ -250,7 +250,7 @@ def _signature(roots: list[Root]) -> tuple:
 
 
 class _Failed(NamedTuple):
-    error: Exception
+    message: str
 
 
 def _cached(cache: dict, roots: list[Root], build: Callable[[list[Root]], Any]) -> Any:
@@ -258,8 +258,10 @@ def _cached(cache: dict, roots: list[Root], build: Callable[[list[Root]], Any]) 
 
     The files are stat-ed at most once in `DEFAULT_STAT_TTL_SECONDS`, so a warm call does not walk
     the disk; `clear_cache()` drops everything at once. A record that cannot be read fails the
-    build, and that failure is kept like a result: it is raised again until a record file changes,
-    so a broken record costs one parse and not one for each call."""
+    build with a `RecordError`, which follows the content of the files, so that failure is kept like
+    a result and raised again, as a new error, until a record file changes: a broken record costs
+    one parse and not one for each call. An `OSError` is not kept, because a change of permissions
+    does not change the signature."""
     key = tuple((str(root.path), root.client) for root in roots)
     now = time.monotonic()
     with _cache_lock:                       # single flight: one parse, however many callers
@@ -273,11 +275,11 @@ def _cached(cache: dict, roots: list[Root], build: Callable[[list[Root]], Any]) 
             else:
                 try:
                     built = build(roots)
-                except (RecordError, OSError) as error:
-                    built = _Failed(error)
+                except RecordError as error:
+                    built = _Failed(str(error))
             cache[key] = (now, signature, built)
     if isinstance(built, _Failed):
-        raise built.error
+        raise RecordError(built.message) from None
     return built
 
 
