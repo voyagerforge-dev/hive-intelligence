@@ -32,7 +32,9 @@ def ledger(store, summary):
 
 
 def test_a_routing_file_in_the_folder_pins_by_path_and_by_hash(store, folder):
-    digest = hashlib.sha256(b.ONENOTE).hexdigest()
+    payload = b'{"service": "export", "retries": 3}\n'
+    b.write(folder / "service-config.json", payload)
+    digest = hashlib.sha256(payload).hexdigest()
     b.write(folder / ROUTING_FILE,
             f'[[pin]]\npath = "maps/*"\nhandler = "mapping"\n'
             f'[[pin]]\nsha256 = "{digest.upper()}"\nhandler = "document"\n')
@@ -42,8 +44,8 @@ def test_a_routing_file_in_the_folder_pins_by_path_and_by_hash(store, folder):
     source = str(folder.resolve() / ROUTING_FILE)
     assert entries["maps/item.xlsx"]["pin"] == {
         "path": "maps/*", "handler": "mapping", "source": source}
-    assert entries["notes.one"]["handler"] == "document"
-    assert entries["notes.one"]["pin"] == {
+    assert entries["service-config.json"]["handler"] == "document"
+    assert entries["service-config.json"]["pin"] == {
         "sha256": digest, "handler": "document", "source": source}
     assert entries["tests.xlsx"]["state"] == "ambiguous"
     assert entries["tests.xlsx"]["pin"] is None
@@ -91,10 +93,42 @@ def test_a_job_routing_file_inside_the_folder_is_excluded_too(store, folder):
         ROUTING_FILE, "config/job.toml"}
 
 
-def test_a_catch_everything_pin_does_not_take_the_routing_file(store, folder):
-    b.write(folder / ROUTING_FILE, '[[pin]]\npath = "*"\nhandler = "document"\n')
-    entry = ledger(store, scan_folder(folder, store))[ROUTING_FILE]
+def test_a_catch_everything_pin_does_not_take_the_routing_file(store, tmp_path):
+    root = tmp_path / "docs"
+    b.write(root / "notes.txt", "Dispatch workflow notes.\n")
+    b.write(root / "config.json", '{"mode": "batch"}\n')
+    b.write(root / ROUTING_FILE, '[[pin]]\npath = "*"\nhandler = "document"\n')
+    entry = ledger(store, scan_folder(root, store))[ROUTING_FILE]
     assert (entry["state"], entry["pin"]) == ("excluded", None)
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "handler", "fmt"),
+    [
+        ("notes.one", b.ONENOTE, "document", "onenote"),
+        ("saved.mht", "MIME-Version: 1.0\nContent-Type: multipart/related\n\nx\n", "document", "mhtml"),
+        ("clip.mp4", b.MP4, "document", "mp4"),
+        ("notes.txt", "Plain notes.\n", "table", "text"),
+        ("notes.one", b.ONENOTE, "api", "onenote"),
+    ],
+)
+def test_an_explicit_pin_to_an_unsupported_format_fails_loudly_at_scan(
+        store, tmp_path, filename, content, handler, fmt):
+    root = tmp_path / "bad-pin"
+    b.write(root / filename, content)
+    b.write(root / ROUTING_FILE, f'[[pin]]\npath = "{filename}"\nhandler = "{handler}"\n')
+    with pytest.raises(RoutingError, match=fmt) as stop:
+        scan_folder(root, store)
+    assert filename in str(stop.value)
+    assert handler in str(stop.value)
+    assert store.job_ids() == []
+
+
+def test_an_explicit_pin_of_xlsx_to_document_fails_loudly_at_scan(store, folder):
+    b.write(folder / ROUTING_FILE, '[[pin]]\npath = "maps/*"\nhandler = "document"\n')
+    with pytest.raises(RoutingError, match="xlsx"):
+        scan_folder(folder, store)
+    assert store.job_ids() == []
 
 
 def test_a_refusal_about_a_name_that_is_not_utf8_is_valid_text(store, tmp_path):
@@ -157,7 +191,7 @@ def test_a_pin_that_matches_nothing_is_reported(store, folder):
         ('[[pin]]\npath = "*"\n', "handler"),
         ('[[pin]]\npath = "*"\nhandler = "table"\nwhy = "x"\n', "why"),
         ('[[pins]]\npath = "*"\nhandler = "table"\n', "pins"),
-        (('[[pin]]\npath = "*"\nhandler = "table"\n'
+        (('[[pin]]\npath = "*.xlsx"\nhandler = "table"\n'
           '[[pin]]\npath = "tests*"\nhandler = "mapping"\n'), "disagree"),
     ],
 )

@@ -14,8 +14,12 @@ class DocumentHandler(FormatHandler):
     # A deck belongs to the diagram handler; its text and tables are still a document.
     extracts = MappingProxyType({
         "docx": ("document",), "pdf": ("document",), "html": ("document",),
-        "markdown": ("document",), "text": ("document",), "pptx": ("document", "diagram"),
+        "markdown": ("document",), "text": ("document",), "json": ("document",),
+        "pptx": ("document", "diagram"),
     })
+
+    def supports_pin(self, fmt: str) -> bool:
+        return self.name in self.extracts.get(fmt, ())
 
     def claim(self, file: FileContext) -> Claim:
         if file.detection.format != "text":

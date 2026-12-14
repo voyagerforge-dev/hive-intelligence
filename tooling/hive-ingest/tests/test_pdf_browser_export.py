@@ -27,10 +27,10 @@ def _markdown(name: str, fmt: str = "pdf") -> str:
 @pytest.mark.parametrize(
     "lines",
     [
-        # SQL. Line 4 ends in the number of line 5.
-        ["SELECT o.order _ id, o.status", "FROM orders o",
-         "INNER JOIN waves w ON w.id = o.wave _ id", "WHERE o.priority = 5",
-         "AND o.status = 'OPEN'", "ORDER BY o.created _ at DESC;"],
+        # SQL. Line 4 ends in the number of line 5; spaced underscores repair on PDF.
+        ["SELECT o.order_id, o.status", "FROM orders o",
+         "INNER JOIN waves w ON w.id = o.wave_id", "WHERE o.priority = 5",
+         "AND o.status = 'OPEN'", "ORDER BY o.created_at DESC;"],
         # JSON.
         ["{", '"orderId": "ORD-100"', '"lines": 4,', '"priority": "HIGH"', "}"],
         # Java.

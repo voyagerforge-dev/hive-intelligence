@@ -1216,3 +1216,112 @@ def test_deferred_placement_over_stdio_picks_target_and_writes_in_one_call(store
     assert written["written"] == 1
     assert written["outcomes"] == {EXTEND: 1}
     assert written["changes_waiting"] == 0
+    assert written["placement_complete"] is True
+    assert written["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
+    assert written["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+
+
+def test_clean_placement_reports_zero_unplaced_documents_and_records(store, tmp_path, root):
+    job = job_of(store, tmp_path, c.VENDOR)
+    before = coverage(store, job)["placements"]
+    assert before["extracted_records"] == 1
+    assert before["placed_records"] == 0
+    assert before["placement_complete"] is False
+    assert before["unplaced_documents"] == {"count": 1, "listed": [c.DOCUMENT], "not_listed": 0}
+    assert before["unplaced_records"] == {"count": 1, "listed": [c.DOCUMENT], "not_listed": 0}
+
+    summary = place(store, job, root, sure(), c.row(1))
+    assert summary["extracted_records"] == 1
+    assert summary["placed_records"] == 1
+    assert summary["placement_complete"] is True
+    assert summary["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
+    assert summary["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+
+    covered = coverage(store, job)["placements"]
+    assert covered["placement_complete"] is True
+    assert covered["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
+    assert covered["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+
+
+def test_partial_placement_surfaces_unplaced_documents_and_records(
+        store, tmp_path, root, capsys):
+    from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
+    from hiveingest.document.extract import extract_documents
+    from hiveingest.scan import scan_folder
+    from hiveingest.sheets.extract import extract_sheets
+    from tests.doclingjson import Doc
+    from tests.fake_docling import FakeServe, serving
+
+    folder = tmp_path / "multi"
+    folder.mkdir()
+    doc_a = Doc()
+    doc_a.page(1)
+    doc_a.heading("Vendor queue", page=1)
+    doc_a.table([c.COLUMNS, c.VENDOR], page=1)
+    doc_b = Doc()
+    doc_b.page(1)
+    doc_b.heading("Duplicate topic", page=1)
+    doc_b.table([c.COLUMNS, FULL], page=1)
+    doc_c = Doc()
+    doc_c.page(1)
+    doc_c.heading("Sensitive export", page=1)
+    doc_c.table([c.COLUMNS, ["Auth", "AUTH_Q", "AuthMsg", "AuthSvc", "Password: secret-value-99"]],
+                page=1)
+
+    pdf_a = b.titled_pdf(folder / "acme-doc-a v1.0.pdf", "Doc A").read_bytes()
+    pdf_b = b.titled_pdf(folder / "acme-doc-b v1.0.pdf", "Doc B").read_bytes()
+    pdf_c = b.titled_pdf(folder / "acme-doc-c v1.0.pdf", "Doc C").read_bytes()
+    b.write(folder / "specs.csv", "Code,Description\nAPP::1010,Export retry limit\n")
+    b.write(folder / "hive-ingest-routing.toml", '[[pin]]\npath = "specs.csv"\nhandler = "table"\n')
+
+    by_bytes = {pdf_a: doc_a.json(), pdf_b: doc_b.json(), pdf_c: doc_c.json()}
+    with serving(FakeServe(lambda data: by_bytes[data], pending_polls=0)) as server:
+        reader = DoclingReader(DoclingServe(server.url), LocalDocling(version=lambda: None))
+        job = scan_folder(folder, store)["job"]
+        assert extract_documents(store, job, reader, namespace="acme")["extracted"] == 3
+    sheets = extract_sheets(store, job, namespace="acme")
+    assert sheets["extracted"] == 1
+    table_cite = sheets["records"]["listed"][0]["record"]
+
+    doc_a_id = "acme/doc/acme-doc-a@v1.0"
+    doc_b_id = "acme/doc/acme-doc-b@v1.0"
+    doc_c_id = "acme/doc/acme-doc-c@v1.0"
+
+    # Place only doc-a: doc-b, doc-c, and specs.csv must surface explicitly as unplaced.
+    partial = place(store, job, root, sure(), f"{doc_a_id}#t1.r1")
+    assert partial["extracted_records"] == 4
+    assert partial["placed_records"] == 1
+    assert partial["placement_complete"] is False
+    assert partial["unplaced_documents"] == {
+        "count": 2, "listed": [doc_b_id, doc_c_id], "not_listed": 0}
+    assert partial["unplaced_records"] == {
+        "count": 3, "listed": sorted([doc_b_id, doc_c_id, table_cite]), "not_listed": 0}
+
+    # Finishing doc-a's change does not make the job look complete while other records are unplaced.
+    (waiting,) = pending_changes(store, job)["changes"]
+    written = write_changes(store, job, [{
+        "id": waiting["id"], "change": EXTEND, "text": "Adds ALL_LoadVendors.", "reason": "ok"}])
+    assert written["changes_waiting"] == 0
+    assert written["placement_complete"] is False
+    assert written["unplaced_documents"]["count"] == 2
+    assert written["unplaced_records"]["count"] == 3
+
+    # CLI coverage output reports the exact same unplaced counts and IDs.
+    assert main(["--jobs-dir", str(store.directory), "coverage", job]) == 0
+    cli_summary = json.loads(capsys.readouterr().out)["placements"]
+    assert cli_summary["placement_complete"] is False
+    assert cli_summary["unplaced_documents"] == partial["unplaced_documents"]
+    assert cli_summary["unplaced_records"] == partial["unplaced_records"]
+
+    # Settle doc-b as duplicate, doc-c as excluded, and place the table record -> 0 unplaced.
+    place(store, job, root, b.FakeJev(lambda s: (DUPLICATE, 0.99)), f"{doc_b_id}#t1.r1")
+    place(store, job, root, b.no_jev, f"{doc_c_id}#t1.r1")
+    cred_decision = decision_of(store, job, f"{doc_c_id}#t1.r1")
+    queues.settle(store, job, cred_decision.id, "exclude", "contains credential-like field")
+    final = place(store, job, root, b.FakeJev(lambda s: (NEW, 0.99)), f"{table_cite}#csv")
+    assert final["extracted_records"] == 4
+    assert final["placed_records"] == 4
+    assert final["placement_complete"] is True
+    assert final["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
+    assert final["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+    assert coverage(store, job)["placements"]["placement_complete"] is True

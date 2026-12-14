@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from hiveingest.names import shown
+from hiveingest.pins import RoutingError
 
 if TYPE_CHECKING:
     from hiveingest.handlers.base import FileContext, Handler
@@ -68,6 +69,7 @@ class Registry:
             raise ValueError(f"{CATCH_ALL} is the router's own answer, not a handler name")
         self.handlers = tuple(handlers)
         self.names = tuple(names)
+        self._by_name = {h.name: h for h in self.handlers}
 
     def route(self, file: FileContext, pinned: str | None = None) -> Route:
         """Route one file. A pin settles which handler takes it, never a defect or a failure."""
@@ -88,6 +90,12 @@ class Registry:
         if failures:
             return unhandled("; ".join(failures), made)
         if pinned is not None:
+            target = self._by_name.get(pinned)
+            if target is not None and not target.supports_pin(file.detection.format):
+                raise RoutingError(
+                    f"{shown(file.relative)}: pinned to handler {pinned!r}, which cannot "
+                    f"extract or handle format {file.detection.format!r}"
+                )
             return Route(CLAIMED, pinned, claims=made)
         certain = [c.handler for c in made if c.strength == "certain"]
         if len(certain) > 1:

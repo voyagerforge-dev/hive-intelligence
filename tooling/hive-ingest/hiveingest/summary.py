@@ -10,6 +10,7 @@ from collections.abc import Sequence
 
 from hiveingest import ladder, ledger
 from hiveingest.bloat.clean import counts as bloat_counts
+from hiveingest.dedup import DEFAULT_THRESHOLD
 from hiveingest.diagram.publish import current
 from hiveingest.diagram.resolve import edge_counts, picture_counts
 from hiveingest.jobs import Job, JobStore
@@ -156,6 +157,28 @@ def _sheets(job: Job) -> dict[str, object]:
             "masked": dict(sorted(masked.items())), "counts": dict(counts), "checked": checked}
 
 
+def _near_duplicates(job: Job) -> dict[str, object]:
+    """Bounded near-duplicate summary from the scan's SimHash + Jaccard check."""
+    held = job.record.get("near_duplicates")
+    if not isinstance(held, dict):
+        return {
+            "threshold": DEFAULT_THRESHOLD,
+            "checked": 0,
+            "count": 0,
+            "pairs": [],
+            "not_listed": 0,
+        }
+    raw_pairs = held.get("pairs")
+    pairs = list(raw_pairs) if isinstance(raw_pairs, list) else []
+    return {
+        "threshold": held.get("threshold", DEFAULT_THRESHOLD),
+        "checked": int(held.get("checked", 0)),
+        "count": int(held.get("count", len(pairs))),
+        "pairs": pairs[:LIST_LIMIT],
+        "not_listed": max(0, len(pairs) - LIST_LIMIT),
+    }
+
+
 def _placements(job: Job) -> dict[str, object]:
     """Where the placements of elements stand."""
     found = placement.placements(job.decisions)
@@ -164,6 +187,7 @@ def _placements(job: Job) -> dict[str, object]:
         **placement.counts(found),
         "changes_waiting": sum(1 for d in found if placement.waits_for_change(d)),
         "waiting_for_card_writer": sum(1 for d in found if placement.needs_target(d)),
+        **placement.unplaced_summary(job, limit=LIST_LIMIT),
     }
 
 
@@ -212,6 +236,7 @@ def summarise(job: Job) -> dict[str, object]:
             "count": len(families),
             "with_several_files": sum(1 for n in families.values() if n > 1),
         },
+        "near_duplicates": _near_duplicates(job),
         "documents": _documents(job),
         "diagrams": _diagrams(job),
         "bloat": _bloat(job),

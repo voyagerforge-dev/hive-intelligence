@@ -1,6 +1,6 @@
 """Deterministic cleaners for browser-printed HTML-to-PDF export artifacts.
 
-Two targeted cleanups run on PDF document text:
+Three targeted cleanups run on PDF document text:
 
 1. `PdfGutter` removes consecutive incrementing gutter line numbers (`k, k+1, k+2, ...`)
    merged into code, SQL, JSON, XML or Java blocks during HTML-to-PDF export, while preserving
@@ -8,6 +8,10 @@ Two targeted cleanups run on PDF document text:
    lines of a PDF block with a space, so the lines of the text layer say where each one starts.
 2. `clean_glyph_artifacts` cleans standalone `/g0` missing-glyph separator tokens rendered between
    wiki tag pills during browser PDF export without altering URLs or filesystem paths.
+3. `normalize_spaced_identifiers` repairs spurious horizontal spaces inserted around underscores
+   and double colons inside technical identifiers (for example `SVC _ EXPORT _ QUEUE` or
+   `ERR :: 1010`), while preserving Markdown emphasis (`_word_`, `_italic phrase_`), horizontal
+   rules (`___`), and leading-underscore prose references (`Pass _id`).
 """
 from __future__ import annotations
 
@@ -70,6 +74,22 @@ _CODE_SIGNAL_CHARS = frozenset("{}[];=()")
 
 # Standalone `/g0` glyph artifact tokens (never matching URLs or path segments like `/var/g0/x`).
 _GLYPH_RUN_RE = re.compile(r"[ \t]*(?:(?<=^)|(?<=[ \t]))/g0(?:[ \t]+/g0)*(?=[ \t]|$)[ \t]*")
+
+# Valid Markdown emphasis spans (`_word_`, `_italic phrase_`, `__bold__`, `___both___`) on one line.
+_MD_EMPHASIS_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(_{1,3})(?=[^\s_])(?:[^_\n]*?[^\s_])?\1(?![A-Za-z0-9_])"
+)
+# Candidate alphanumeric chains joined by single underscores with optional horizontal spaces.
+_SPACED_UNDERSCORE_CHAIN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[A-Za-z0-9]+(?:[ \t]*(?<!_)_(?!_)[ \t]*[A-Za-z0-9]+)+(?![A-Za-z0-9_])"
+)
+_UNDERSCORE_SEP_RE = re.compile(r"([ \t]*_[ \t]*)")
+# Spaced double-colon technical identifiers (`ERR :: 1010`, `APP:: 1010`, `pkg :: sub :: Item`).
+_SPACED_COLON_RE = re.compile(
+    r"(?<![A-Za-z0-9_:])([A-Za-z][A-Za-z0-9_]{1,17})"
+    r"((?:[ \t]*(?<!:)::(?!:)[ \t]*[A-Za-z0-9_.-]+)+)"
+)
+_COLON_SEP_RE = re.compile(r"[ \t]*::[ \t]*")
 
 
 @dataclass(frozen=True)
@@ -312,3 +332,98 @@ def clean_glyph_artifacts(text: str) -> str:
     if "/g0" not in text:
         return text
     return "\n".join(_clean_glyph_line(line) for line in text.split("\n"))
+
+
+def _is_upper_ident(segment: str) -> bool:
+    return len(segment) >= 2 and any(ch.isalpha() for ch in segment) and segment == segment.upper()
+
+
+def _is_ident_right(segment: str) -> bool:
+    return bool(segment) and (
+        segment.isdigit() or any(ch.isupper() for ch in segment)
+    )
+
+
+def _repair_underscore_chain(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    if " " not in raw and "\t" not in raw:
+        return raw
+    parts = _UNDERSCORE_SEP_RE.split(raw)
+    segments = parts[0::2]
+    seps = parts[1::2]
+    collapse = [False] * len(seps)
+
+    # Pass 1: clean underscores (no space) and symmetric spaces (` _ `) always join.
+    for idx, sep in enumerate(seps):
+        left_ws = sep[0] in " \t"
+        right_ws = sep[-1] in " \t"
+        if left_ws == right_ws:
+            collapse[idx] = True
+
+    # Pass 2: conservative asymmetric spaces (`A _B` or `A_ B`) in unmistakable identifiers.
+    for idx, sep in enumerate(seps):
+        if collapse[idx]:
+            continue
+        left_ws = sep[0] in " \t"
+        right_ws = sep[-1] in " \t"
+        left_seg = segments[idx]
+        right_seg = segments[idx + 1]
+        if left_ws and not right_ws:
+            if (_is_upper_ident(left_seg) and _is_ident_right(right_seg)) or (
+                idx > 0
+                and collapse[idx - 1]
+                and idx + 1 < len(seps)
+                and collapse[idx + 1]
+            ):
+                collapse[idx] = True
+        elif right_ws and not left_ws and (
+            (_is_upper_ident(left_seg) and _is_ident_right(right_seg))
+            or (idx > 0 and collapse[idx - 1])
+            or (idx + 1 < len(seps) and collapse[idx + 1])
+        ):
+            collapse[idx] = True
+
+    out = [segments[0]]
+    for idx, sep in enumerate(seps):
+        out.append("_" if collapse[idx] else sep)
+        out.append(segments[idx + 1])
+    return "".join(out)
+
+
+def _normalize_spaced_underscores_line(line: str) -> str:
+    if "_" not in line or (" " not in line and "\t" not in line):
+        return line
+    chunks: list[str] = []
+    pos = 0
+    for em in _MD_EMPHASIS_RE.finditer(line):
+        start, end = em.span()
+        if start > pos:
+            chunks.append(_SPACED_UNDERSCORE_CHAIN_RE.sub(_repair_underscore_chain, line[pos:start]))
+        chunks.append(line[start:end])
+        pos = end
+    if pos < len(line):
+        chunks.append(_SPACED_UNDERSCORE_CHAIN_RE.sub(_repair_underscore_chain, line[pos:]))
+    return "".join(chunks)
+
+
+def _repair_spaced_colons(match: re.Match[str]) -> str:
+    tail = match.group(2)
+    if " " not in tail and "\t" not in tail:
+        return match.group(0)
+    return match.group(1) + _COLON_SEP_RE.sub("::", tail)
+
+
+def _normalize_identifier_line(line: str) -> str:
+    if "_" in line:
+        line = _normalize_spaced_underscores_line(line)
+    if "::" in line:
+        line = _SPACED_COLON_RE.sub(_repair_spaced_colons, line)
+    return line
+
+
+def normalize_spaced_identifiers(text: str) -> str:
+    """Repair PDF-inserted spaces around `_` and `::` in technical identifiers without altering
+    Markdown italic emphasis, horizontal rules, or ordinary prose."""
+    if "_" not in text and "::" not in text:
+        return text
+    return "\n".join(_normalize_identifier_line(line) for line in text.split("\n"))

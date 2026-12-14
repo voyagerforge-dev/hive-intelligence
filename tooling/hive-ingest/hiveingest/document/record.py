@@ -34,7 +34,11 @@ from hiveapispec import mask
 
 from hiveingest.document import render
 from hiveingest.document.check import check
-from hiveingest.document.pdf_clean import PdfGutter, clean_glyph_artifacts
+from hiveingest.document.pdf_clean import (
+    PdfGutter,
+    clean_glyph_artifacts,
+    normalize_spaced_identifiers,
+)
 from hiveingest.document.probe import Probe
 from hiveingest.document.text import SYMBOL, collapse, found, slug, squash
 from hiveingest.document.tracked import KIND, Change, Tracked, written
@@ -363,19 +367,24 @@ class Builder:
         entry = self.element(self._anchor("p"), kind, RECORDED)
         if not text.strip():
             return
-        if self.fmt == "pdf" and layer == "body" and label == "list_item":
-            text = self._gutter.strip(text)
-        if self.fmt == "pdf" and layer == "body" and label in ("code", "text"):
-            cleaned = self._gutter.strip(text, is_code_block=(label == "code"))
-            glyph_cleaned = clean_glyph_artifacts(cleaned)
-            # Keep standalone `/g0` paragraphs for the bloat pass so the ledger audits their removal.
-            text = glyph_cleaned if glyph_cleaned.strip() else cleaned
+        if self.fmt == "pdf" and layer == "body":
+            if label == "list_item":
+                text = self._gutter.strip(text)
+            elif label in ("code", "text"):
+                cleaned = self._gutter.strip(text, is_code_block=(label == "code"))
+                glyph_cleaned = clean_glyph_artifacts(cleaned)
+                # Keep standalone `/g0` paragraphs for the bloat pass so the ledger audits their removal.
+                text = glyph_cleaned if glyph_cleaned.strip() else cleaned
+            text = normalize_spaced_identifiers(text)
+        raw_lang = str(node.get("code_language") or "").strip()
+        code_lang = raw_lang if raw_lang and raw_lang.lower() != "unknown" else ""
+
         def shown(held: str) -> str:
             if layer == "notes":
                 return render.note(kind, held)
             if label == "list_item":
                 return render.item(held, node.get("marker"), self._lists)
-            return render.paragraph(label, held)
+            return render.paragraph(label, held, code_lang)
 
         masked = self.masked(text, str(entry["id"]), "text")
         key = squash(self.tracked.accepted(text))
@@ -418,6 +427,8 @@ class Builder:
         return _split_number(shown)
 
     def _heading(self, node: dict, text: str) -> None:
+        if self.fmt == "pdf":
+            text = normalize_spaced_identifiers(text)
         accepted = self.tracked.accepted(text)
         # A heading that a change removed whole is only text of the record.
         found = self._title(accepted) if accepted.strip() or accepted == text else None
@@ -580,6 +591,9 @@ class Builder:
         self._inside(node, layer, where)
 
     def _record_table(self, source: list[list[str]], caption: str) -> None:
+        if self.fmt == "pdf":
+            source = [[normalize_spaced_identifiers(cell) for cell in row] for row in source]
+            caption = normalize_spaced_identifiers(caption)
         name = self._anchor("t")
         grid, marks = self.masking.grid(source)
         columns = [self.tracked.accepted(column) for column in grid[0]]

@@ -17,15 +17,16 @@ def heading(level: int, number: str, title: str, anchor: str) -> str:
     return f"{'#' * min(level + 1, 6)} {shown} {{#{anchor}}}"
 
 
-def fenced(text: str) -> str:
+def fenced(text: str, language: str = "") -> str:
     """A code block that no run of backticks in the text can close."""
     longest = max(map(len, re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
-    return f"{fence}\n{text}\n{fence}"
+    lang = language.strip()
+    return f"{fence}{lang}\n{text}\n{fence}"
 
 
-def paragraph(label: str, text: str) -> str:
-    return fenced(text) if label == "code" else _plain(text)
+def paragraph(label: str, text: str, language: str = "") -> str:
+    return fenced(text, language) if label == "code" else _plain(text)
 
 
 def item(text: str, marker: object, depth: int) -> str:

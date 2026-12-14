@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -543,6 +544,13 @@ def _plain_text(data: bytes) -> Probe:
     return Probe(paragraphs=tuple(t for line in lines for t in [collapse(line)] if t))
 
 
+def _json(data: bytes) -> Probe:
+    parsed = json.loads(decoded(data))
+    formatted = json.dumps(parsed, indent=2, ensure_ascii=False)
+    lines = formatted.splitlines()
+    return Probe(paragraphs=tuple(t for line in lines for t in [collapse(line)] if t))
+
+
 def _pdf(data: bytes) -> Probe:
     # pypdf logs a line for each small fault it reads past.
     log = logging.getLogger("pypdf")
@@ -564,7 +572,7 @@ def _pdf(data: bytes) -> Probe:
 
 
 _PROBES = {"docx": _word, "pptx": _slides, "html": _html, "markdown": _markdown,
-           "text": _plain_text, "pdf": _pdf}
+           "text": _plain_text, "json": _json, "pdf": _pdf}
 FORMATS = frozenset(_PROBES)
 
 

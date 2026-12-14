@@ -11,6 +11,7 @@ from pathlib import Path
 
 from hiveingest import ledger, masking, packages
 from hiveingest.credentials import credential_in
+from hiveingest.dedup import DEFAULT_THRESHOLD, scan_near_duplicates
 from hiveingest.detect import Detection, detect, extension_mismatch
 from hiveingest.family import version_family
 from hiveingest.handlers import default_registry
@@ -181,11 +182,17 @@ def _entry(root: Path, relative: str, info: os.stat_result, registry: Registry,
 
 def scan_folder(path: str | os.PathLike[str], store: JobStore,
                 routing_file: str | os.PathLike[str] | None = None,
-                registry: Registry | None = None) -> dict[str, object]:
+                registry: Registry | None = None,
+                *,
+                near_duplicate_threshold: float = DEFAULT_THRESHOLD) -> dict[str, object]:
     """Scan an ingest folder into a new job and return its summary."""
     root = _folder(path)
     if store.directory == root or root in store.directory.parents:
         raise ScanError(f"the job store {store.directory} is inside the ingest folder {root}")
+    if not (0.0 < near_duplicate_threshold <= 1.0):
+        raise ScanError(
+            f"near_duplicate_threshold must be in (0, 1], got {near_duplicate_threshold}"
+        )
     registry = registry or default_registry()
 
     source: Path | None = None
@@ -214,6 +221,9 @@ def scan_folder(path: str | os.PathLike[str], store: JobStore,
     if problems:
         raise ledger.LedgerGateError(ledger.gate_message(problems))
     ledger.verify(entries, len(after))
+    near_duplicates = scan_near_duplicates(
+        root, entries, threshold=near_duplicate_threshold
+    )
 
     job = store.save(
         {
@@ -222,6 +232,7 @@ def scan_folder(path: str | os.PathLike[str], store: JobStore,
             "folder_files": len(after),
             "routing_file": str(source) if source else None,
             "unused_pins": [p.record() for p in pins if p not in used],
+            "near_duplicates": near_duplicates,
         },
         entries,
     )

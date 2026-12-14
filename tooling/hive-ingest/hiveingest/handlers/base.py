@@ -44,6 +44,10 @@ class Handler(ABC):
     def claim(self, file: FileContext) -> Claim:
         """`certain` when the file is this handler's, `probable` when it may be, else `no`."""
 
+    def supports_pin(self, fmt: str) -> bool:
+        """Whether an explicit routing pin may send a file of `fmt` to this handler."""
+        return True
+
 
 class FormatHandler(Handler):
     """A handler that can decide from the detected format alone."""
@@ -59,3 +63,6 @@ class FormatHandler(Handler):
         if fmt in self.probable:
             return Claim("probable", f"format {fmt}: {self.why_probable}")
         return NO
+
+    def supports_pin(self, fmt: str) -> bool:
+        return fmt in self.certain or fmt in self.probable
