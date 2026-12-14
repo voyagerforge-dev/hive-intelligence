@@ -1853,11 +1853,17 @@ def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_
         "calls": 1,
     }
 
-    # Older models and custom price entries keep the 0.10x cache-read factor.
-    older = TokenUsage(cache_read_input_tokens=1_000_000)
-    assert deep_eval.usage_cost("claude-sonnet-4-5", older) == pytest.approx(0.30)
+    # Older models keep the 0.10x cache-read factor; the 5.5 models keep 0.05x under a price override.
+    reads = TokenUsage(cache_read_input_tokens=1_000_000)
+    assert deep_eval.usage_cost("claude-sonnet-4-5", reads) == pytest.approx(0.30)
     assert deep_eval.usage_cost(
-        "claude-sonnet-5-5", older, custom_prices={"claude-sonnet-5-5": (5.0, 25.0)}
+        "claude-sonnet-5-5", reads, custom_prices={"claude-sonnet-5-5": (2.0, 10.0)}
+    ) == pytest.approx(0.10)
+    assert deep_eval.usage_cost(
+        "claude-opus-5-5", reads, custom_prices={"claude-opus-5-5": (4.0, 20.0)}
+    ) == pytest.approx(0.20)
+    assert deep_eval.usage_cost(
+        "claude-sonnet-4-5", reads, custom_prices={"claude-sonnet-4-5": (5.0, 25.0)}
     ) == pytest.approx(0.50)
 
     # Verify summary.json and report.md record cache usage cleanly

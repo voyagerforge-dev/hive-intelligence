@@ -202,13 +202,11 @@ def resolve_model_price(
     return DEFAULT_FALLBACK_PRICE
 
 
-def resolve_cache_read_factor(
-    model: str,
-    custom_prices: Mapping[str, tuple[float, float]] | None = None,
-) -> float:
-    """Return the cache-read price as a fraction of the input price for `model`."""
-    if custom_prices and model in custom_prices:
-        return CACHE_READ_FACTOR
+def resolve_cache_read_factor(model: str) -> float:
+    """Return the cache-read price as a fraction of the input price for `model`.
+
+    The factor follows the model id, so a `prices` override of the input and output rates keeps it.
+    """
     return CACHE_READ_FACTORS.get(model, CACHE_READ_FACTOR)
 
 
@@ -221,7 +219,7 @@ def usage_cost(
     if usage is None:
         return 0.0
     pin, pout = resolve_model_price(model, custom_prices)
-    cache_read_factor = resolve_cache_read_factor(model, custom_prices)
+    cache_read_factor = resolve_cache_read_factor(model)
     return (
         max(0, usage.input_tokens) * pin
         + max(0, usage.cache_creation_input_tokens) * pin * CACHE_WRITE_FACTOR
