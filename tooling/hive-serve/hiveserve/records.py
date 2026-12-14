@@ -479,6 +479,21 @@ def _table_content(
     return found
 
 
+def _section_without_requested(version: Version, anchor: str, requested: set[str]) -> str:
+    """A section with every section under it, except those requested on their own and what is
+    under them: those get their own block."""
+    left_out: set[str] = set()
+    ids = [anchor]
+    for below in version.subsections(anchor):
+        below_id = str(below["id"])
+        if below_id in requested or below.get("parent") in left_out:
+            left_out.add(below_id)
+        else:
+            ids.append(below_id)
+    parts = (version.section_text(a, subsections=False) for a in ids)
+    return "\n\n".join(part for part in parts if part)
+
+
 def _format_multi_element(
     version: Version,
     anchor: str,
@@ -492,8 +507,7 @@ def _format_multi_element(
     if element.type == "section":
         title = str(data.get("title") or "").strip()
         label = f" ({title})" if title else ""
-        has_explicit_child = any(str(s["id"]) in requested_set for s in version.subsections(anchor))
-        body = version.section_text(anchor, subsections=not has_explicit_child)
+        body = _section_without_requested(version, anchor, requested_set)
         return f"=== {version.cite}#{anchor}{label} ===\n{body}"
     if element.type == "table":
         caption = str(data.get("caption") or "").strip()

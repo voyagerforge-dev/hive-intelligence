@@ -374,6 +374,35 @@ def test_get_record_multi_section_fetch_order_truncation_unknown_and_scope():
                             "reason": "there is no record alpha/doc/widget-design"}
 
 
+def test_multi_section_fetch_keeps_unrequested_subsections_of_a_requested_parent(tmp_path):
+    shutil.copytree(FIXTURES, tmp_path / "records")
+    shared, clients = tmp_path / "records" / "shared", tmp_path / "records" / "clients"
+    version = clients / "alpha" / "documents" / "widget-design" / "v1.10"
+    header = (version / "record.yaml").read_text(encoding="utf-8")
+    cite = f"{DESIGN}@v1.10#drying"
+    (version / "record.yaml").write_text(header.replace(
+        "tables:\n", f"- id: drying\n  cite: {cite}\n  number: '4.2'\n  title: Drying\n"
+                      "  level: 2\n  parent: queue-table\ntables:\n", 1), encoding="utf-8")
+    with (version / "text.md").open("a", encoding="utf-8") as text:
+        text.write("\n\n### 4.2 Drying {#drying}\n\nRacks hold widgets overnight.\n")
+
+    def multi(sections):
+        return records.get(shared, clients, f"{DESIGN}@v1.10", client="alpha",
+                           sections=sections)["text"]
+
+    only_parent_and_one_child = multi(["queue-table", "drying"])
+    assert "Each part has one queue." in only_parent_and_one_child
+    assert "A painted widget cures" in only_parent_and_one_child
+    assert only_parent_and_one_child.count("Racks hold widgets overnight.") == 1
+    parent_block = only_parent_and_one_child.split("=== ")[1]
+    assert "A painted widget cures" in parent_block
+    assert "Racks hold widgets overnight." not in parent_block
+
+    both_children = multi(["queue-table", "paint-curing", "drying"])
+    assert both_children.count("A painted widget cures") == 1
+    assert both_children.count("Racks hold widgets overnight.") == 1
+
+
 @pytest.mark.parametrize("kwargs", [
     {"mode": "raw"},
     {"table_format": "csv"},

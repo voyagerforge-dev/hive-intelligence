@@ -495,7 +495,11 @@ def test_a_transcription_whose_labels_are_in_the_picture_becomes_a_record(
     (figure,) = [e for e in figures if e["kind"] == "figure"]
     assert figure["state"] == "recorded" and figure["diagram"] == record["cite"]
     version = store.directory / job / "documents" / "widget-design" / "v1.0"
-    assert record["cite"] in (version / "text.md").read_text()
+    text = (version / "text.md").read_text(encoding="utf-8")
+    assert record["cite"] in text
+    body = text.split("\n---\n\n", 1)[1]
+    header = yaml.safe_load((version / "record.yaml").read_text(encoding="utf-8"))
+    assert header["text_bytes"] == len(body.encode("utf-8"))
     assert coverage(store, job)["documents"]["elements"]["gap"] == 0
     assert pending_pictures(store, job)["pictures"] == []
 
