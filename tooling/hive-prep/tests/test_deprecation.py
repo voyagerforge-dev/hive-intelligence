@@ -13,7 +13,12 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from hiveprep.cli import DEPRECATION_NOTICE, cli
+from hiveprep.cli import cli
+
+EXPECTED_WARNING = (
+    "hive-prep is deprecated and will be removed in a later release. "
+    "Use hive-ingest instead."
+)
 
 
 def _clean_env() -> dict[str, str]:
@@ -47,7 +52,7 @@ def test_starting_hiveprep_shows_deprecation_warning_under_default_filters(tmp_p
         check=False,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert f"DeprecationWarning: {DEPRECATION_NOTICE}" in run.stderr
+    assert f"DeprecationWarning: {EXPECTED_WARNING}" in run.stderr
     assert run.stderr.count("DeprecationWarning") == 1, run.stderr
 
 

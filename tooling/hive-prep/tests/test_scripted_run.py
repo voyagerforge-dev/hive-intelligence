@@ -9,7 +9,12 @@ import os
 import subprocess
 import sys
 
-from hiveprep.cli import DEPRECATION_NOTICE, cli
+from hiveprep.cli import cli
+
+EXPECTED_WARNING = (
+    "hive-prep is deprecated and will be removed in a later release. "
+    "Use hive-ingest instead."
+)
 
 PLAN = """\
 scope: demo
@@ -53,7 +58,7 @@ def test_every_command_runs_in_a_scripted_run_and_emits_deprecation_warning(tmp_
             [sys.executable, "-m", "hiveprep.cli", *args],
             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
         assert run.returncode == 0, f"{args[0]}: {run.stdout}{run.stderr}"
-        assert f"DeprecationWarning: {DEPRECATION_NOTICE}" in run.stderr, (args[0], run.stderr)
+        assert f"DeprecationWarning: {EXPECTED_WARNING}" in run.stderr, (args[0], run.stderr)
         assert run.stderr.count("DeprecationWarning") == 1, (args[0], run.stderr)
 
     assert list(atomic.glob("*.md")), "the scripted run produced no atomic markdown"
