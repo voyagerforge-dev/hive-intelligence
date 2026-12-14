@@ -94,6 +94,10 @@ MODEL_PRICES: dict[str, tuple[float, float]] = {
 DEFAULT_FALLBACK_PRICE: tuple[float, float] = (5.0, 25.0)
 CACHE_WRITE_FACTOR = 1.25
 CACHE_READ_FACTOR = 0.10
+CACHE_READ_FACTORS: dict[str, float] = {
+    "claude-sonnet-5-5": 0.05,
+    "claude-opus-5-5": 0.05,
+}
 
 _DIMENSION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _CLIENT_NAME_RE = re.compile(r"^[^/\\.\x00][^/\\\x00]*$")
@@ -188,9 +192,6 @@ def resolve_model_price(
         return custom_prices[model]
     if model in MODEL_PRICES:
         return MODEL_PRICES[model]
-    for prefix, price in MODEL_PRICES.items():
-        if model.startswith(f"{prefix}-"):
-            return price
     low = model.lower()
     if "opus" in low:
         return (15.0, 75.0)
@@ -199,6 +200,16 @@ def resolve_model_price(
     if "haiku" in low:
         return (0.8, 4.0)
     return DEFAULT_FALLBACK_PRICE
+
+
+def resolve_cache_read_factor(
+    model: str,
+    custom_prices: Mapping[str, tuple[float, float]] | None = None,
+) -> float:
+    """Return the cache-read price as a fraction of the input price for `model`."""
+    if custom_prices and model in custom_prices:
+        return CACHE_READ_FACTOR
+    return CACHE_READ_FACTORS.get(model, CACHE_READ_FACTOR)
 
 
 def usage_cost(
@@ -210,10 +221,11 @@ def usage_cost(
     if usage is None:
         return 0.0
     pin, pout = resolve_model_price(model, custom_prices)
+    cache_read_factor = resolve_cache_read_factor(model, custom_prices)
     return (
         max(0, usage.input_tokens) * pin
         + max(0, usage.cache_creation_input_tokens) * pin * CACHE_WRITE_FACTOR
-        + max(0, usage.cache_read_input_tokens) * pin * CACHE_READ_FACTOR
+        + max(0, usage.cache_read_input_tokens) * pin * cache_read_factor
         + max(0, usage.output_tokens) * pout
     ) / 1_000_000.0
 
@@ -1048,6 +1060,7 @@ def _with_prompt_cache_breakpoints(
     system: str,
     messages: Sequence[Mapping[str, Any]],
     tools: Sequence[Mapping[str, Any]] | None,
+    cache_messages: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None]:
     """Attach Anthropic ephemeral prompt-caching breakpoints without mutating caller inputs."""
     system_blocks: list[dict[str, Any]] = (
@@ -1072,6 +1085,8 @@ def _with_prompt_cache_breakpoints(
 
     cached_messages: list[dict[str, Any]] = [dict(msg) for msg in messages]
     for idx in range(len(cached_messages) - 1, -1, -1):
+        if not cache_messages:
+            break
         msg = cached_messages[idx]
         if msg.get("role") != "user":
             continue
@@ -1134,7 +1149,6 @@ class AnthropicHTTPClient:
         max_tokens: int = DEFAULT_MAX_TOKENS_ANSWER,
         json_schema: dict[str, Any] | None = None,
     ) -> ModelResponse:
-        del json_schema  # Schema is embedded in the judge prompt for universal endpoint support.
         if not self._api_key:
             raise DeepEvalConfigError(
                 "ANTHROPIC_API_KEY is empty. Export ANTHROPIC_API_KEY before running live eval-deep."
@@ -1148,6 +1162,7 @@ class AnthropicHTTPClient:
             system=system,
             messages=messages,
             tools=tools,
+            cache_messages=json_schema is None,
         )
         body: dict[str, Any] = {
             "model": self.model,
@@ -1547,7 +1562,6 @@ def run_scenario(
     answer_error: str | None = None
     rounds_exhausted = False
     cost_start = spend.total
-    tokens_start = {model_name: dict(bucket) for model_name, bucket in spend.tokens.items()}
 
     for turn_idx, user_prompt in enumerate(scenario["turns"], start=1):
         messages.append({"role": "user", "content": user_prompt})
@@ -1689,16 +1703,6 @@ def run_scenario(
         bool(verdict["overall_pass"]) if verdict and not rounds_exhausted else False
     )
 
-    scenario_tokens: dict[str, dict[str, int]] = {}
-    for model_name, bucket in spend.tokens.items():
-        before = tokens_start.get(model_name)
-        delta = {
-            key: bucket[key] - (before[key] if before else 0)
-            for key in ("input", "cache_write", "cache_read", "output", "calls")
-        }
-        if delta["calls"] > 0:
-            scenario_tokens[model_name] = delta
-
     return {
         "id": scenario["id"],
         "title": scenario["title"],
@@ -1731,7 +1735,6 @@ def run_scenario(
         "hallucinations": hallucinations,
         "card_vs_raw_source_gaps": gaps,
         "overall_pass": overall_pass,
-        "tokens_by_model": scenario_tokens,
         "cost_usd": round(spend.total - cost_start, 6),
         "seconds": round(time.monotonic() - t0, 2),
     }
@@ -1817,7 +1820,7 @@ def summarize_results(
         "max_spend_usd": round(spend.cap, 6),
         "spend_usd": round(spend.total, 6),
         "spend_by_model": {k: round(v, 6) for k, v in spend.by_model.items()},
-        "tokens_by_model": {m: dict(b) for m, b in spend.tokens.items()},
+        "tokens_by_model": spend.tokens,
     }
     empty_roles = [role for role, _count in empty_model_roles(summary)]
     summary["empty_model_roles"] = empty_roles

@@ -1792,12 +1792,24 @@ def test_anthropic_http_client_attaches_ephemeral_cache_control_without_mutating
     assert "cache_control" not in messages_multi[2]["content"][0]
     assert "cache_control" not in messages_multi[2]["content"][1]
 
-    # Call 3: no tools (e.g. judge call) omits tools and still caches system + user message
-    client.create(system="Judge system", messages=[{"role": "user", "content": "Grade this"}], tools=None)
+    # Call 3: single-shot judge call omits tools and caches only the stable system prompt
+    client.create(
+        system="Judge system",
+        messages=[{"role": "user", "content": "Grade this"}],
+        tools=None,
+        json_schema={"type": "object"},
+    )
     body3 = sent_bodies[2]
     assert "tools" not in body3
     assert body3["system"][0]["cache_control"] == {"type": "ephemeral"}
-    assert body3["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert body3["messages"] == [{"role": "user", "content": "Grade this"}]
+
+    # Call 4: a multi-turn call without tools still caches system + latest user message
+    client.create(system="Chat system", messages=[{"role": "user", "content": "Hello"}], tools=None)
+    body4 = sent_bodies[3]
+    assert "tools" not in body4
+    assert body4["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert body4["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
 def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_usage(tmp_path):
@@ -1806,10 +1818,8 @@ def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_
     assert deep_eval.MODEL_PRICES["claude-opus-5-5"] == (4.0, 20.0)
     assert deep_eval.resolve_model_price("claude-sonnet-5-5") == (2.0, 10.0)
     assert deep_eval.resolve_model_price("claude-opus-5-5") == (4.0, 20.0)
-    assert deep_eval.resolve_model_price("claude-sonnet-5-5-20260929") == (2.0, 10.0)
-    assert deep_eval.resolve_model_price("claude-opus-5-5-20260929") == (4.0, 20.0)
 
-    # Verify exact cache write (1.25x input) and cache read (0.10x input) math
+    # Verify exact cache write (1.25x input) and cache read (0.05x input on the 5.5 models) math
     tracker = deep_eval.SpendTracker(cap=50.0)
     sonnet_cost = tracker.charge(
         "claude-sonnet-5-5",
@@ -1820,8 +1830,8 @@ def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_
             cache_read_input_tokens=1_000_000,
         ),
     )
-    # 100k*$2 + 200k*$2*1.25 + 1M*$2*0.10 + 50k*$10 = $0.20 + $0.50 + $0.20 + $0.50 = $1.40
-    assert sonnet_cost == pytest.approx(1.40)
+    # 100k*$2 + 200k*$2*1.25 + 1M*$2*0.05 + 50k*$10 = $0.20 + $0.50 + $0.10 + $0.50 = $1.30
+    assert sonnet_cost == pytest.approx(1.30)
 
     opus_cost = tracker.charge(
         "claude-opus-5-5",
@@ -1832,9 +1842,9 @@ def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_
             cache_read_input_tokens=500_000,
         ),
     )
-    # 100k*$4 + 100k*$4*1.25 + 500k*$4*0.10 + 25k*$20 = $0.40 + $0.50 + $0.20 + $0.50 = $1.60
-    assert opus_cost == pytest.approx(1.60)
-    assert tracker.total == pytest.approx(3.00)
+    # 100k*$4 + 100k*$4*1.25 + 500k*$4*0.05 + 25k*$20 = $0.40 + $0.50 + $0.10 + $0.50 = $1.50
+    assert opus_cost == pytest.approx(1.50)
+    assert tracker.total == pytest.approx(2.80)
     assert tracker.tokens["claude-sonnet-5-5"] == {
         "input": 100_000,
         "cache_write": 200_000,
@@ -1843,7 +1853,14 @@ def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_
         "calls": 1,
     }
 
-    # Verify per-scenario results.jsonl, summary.json, and report.md all record cache usage cleanly
+    # Older models and custom price entries keep the 0.10x cache-read factor.
+    older = TokenUsage(cache_read_input_tokens=1_000_000)
+    assert deep_eval.usage_cost("claude-sonnet-4-5", older) == pytest.approx(0.30)
+    assert deep_eval.usage_cost(
+        "claude-sonnet-5-5", older, custom_prices={"claude-sonnet-5-5": (5.0, 25.0)}
+    ) == pytest.approx(0.50)
+
+    # Verify summary.json and report.md record cache usage cleanly
     paths = _seed_synthetic_corpus(tmp_path)
     sc = _write_scenarios(
         paths["eval"] / "cache_usage.jsonl",
@@ -1903,26 +1920,26 @@ def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_
         judge_llm=jdg,
     )
     row = json.loads((out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    assert row["tokens_by_model"]["claude-sonnet-5-5"] == {
+    assert "tokens_by_model" not in row
+    assert res["summary"]["tokens_by_model"]["claude-sonnet-5-5"] == {
         "input": 1500,
         "cache_write": 4000,
         "cache_read": 4000,
         "output": 500,
         "calls": 2,
     }
-    assert row["tokens_by_model"]["claude-opus-5-5"] == {
+    assert res["summary"]["tokens_by_model"]["claude-opus-5-5"] == {
         "input": 2000,
         "cache_write": 1000,
         "cache_read": 0,
         "output": 400,
         "calls": 1,
     }
-    assert res["summary"]["tokens_by_model"] == row["tokens_by_model"]
     # Expected cost:
-    # sonnet: (1500*2 + 4000*2*1.25 + 4000*2*0.10 + 500*10) / 1e6 = (3000 + 10000 + 800 + 5000) / 1e6 = 0.0188
+    # sonnet: (1500*2 + 4000*2*1.25 + 4000*2*0.05 + 500*10) / 1e6 = (3000 + 10000 + 400 + 5000) / 1e6 = 0.0184
     # opus: (2000*4 + 1000*4*1.25 + 400*20) / 1e6 = (8000 + 5000 + 8000) / 1e6 = 0.021
-    assert row["cost_usd"] == pytest.approx(0.0398)
-    assert res["summary"]["spend_usd"] == pytest.approx(0.0398)
+    assert row["cost_usd"] == pytest.approx(0.0394)
+    assert res["summary"]["spend_usd"] == pytest.approx(0.0394)
     report_md = (out_dir / "report.md").read_text(encoding="utf-8")
     assert "4,000" in report_md
 
