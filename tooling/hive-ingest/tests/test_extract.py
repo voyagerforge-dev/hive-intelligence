@@ -506,3 +506,81 @@ def test_a_text_that_is_not_valid_unicode_does_not_stop_the_run(store, folder, f
     found = list_elements(store, job, row["document"], state="left out")
     json.dumps(found, ensure_ascii=False).encode("utf-8")
     assert coverage(store, job)["documents"]["records"] == 1
+
+
+def test_a_pinned_json_file_extracts_into_a_masked_document_record_without_docling(
+        store, tmp_path):
+    root = tmp_path / "json-doc"
+    payload = {
+        "service": "SVC_EXPORT_PRINT",
+        "code": "APP::1010",
+        "settings": {
+            "depth": 4,
+            "authorization": f"Bearer {s.SECRET}",
+        },
+    }
+    b.write(root / "export-config.json", json.dumps(payload))
+    b.write(root / "hive-ingest-routing.toml",
+            '[[pin]]\npath = "export-config.json"\nhandler = "document"\n')
+
+    job = scanned(store, root)
+    entry = entries(store, job)["export-config.json"]
+    assert (entry["state"], entry["handler"], entry["format"], entry["decided_by"]) == (
+        "claimed", "document", "json", "pin")
+
+    # Native JSON extraction does not require Docling to be available.
+    no_reader = DoclingReader(None, LocalDocling(version=lambda: None))
+    summary = extract_documents(store, job, no_reader, namespace="acme")
+
+    assert (summary["extracted"], summary["failed"]["count"]) == (1, 0)
+    assert summary["elements"]["gap"] == 0
+    assert summary["masked"]
+    (row,) = summary["documents"]["listed"]
+    assert row["path"] == "export-config.json"
+    assert row["via"] == "json-native"
+    assert row["sections"] == 1
+
+    out = directory(store, job, row)
+    text = (out / "text.md").read_text(encoding="utf-8")
+    assert "```\n" in text
+    assert "SVC_EXPORT_PRINT" in text
+    assert "APP::1010" in text
+    assert "{#export-config}" in text
+    assert s.SECRET not in text
+    assert s.SECRET not in (out / "docling.json").read_text(encoding="utf-8")
+    assert s.SECRET not in json.dumps(summary)
+    assert coverage(store, job)["documents"]["records"] == 1
+
+
+def test_a_pinned_json_record_keeps_the_source_text(store, tmp_path):
+    root = tmp_path / "json-verbatim"
+    source = '{"a": 1, "a": 2, "price": 10.50, "rate": 1.10}'
+    b.write(root / "prices.json", source)
+    b.write(root / "hive-ingest-routing.toml",
+            '[[pin]]\npath = "*.json"\nhandler = "document"\n')
+
+    job = scanned(store, root)
+    no_reader = DoclingReader(None, LocalDocling(version=lambda: None))
+    summary = extract_documents(store, job, no_reader, namespace="acme")
+
+    assert (summary["extracted"], summary["failed"]["count"]) == (1, 0)
+    (row,) = summary["documents"]["listed"]
+    text = (directory(store, job, row) / "text.md").read_text(encoding="utf-8")
+    assert source in text
+
+
+def test_a_pinned_json_record_with_windows_line_endings_has_clean_fences(store, tmp_path):
+    root = tmp_path / "json-crlf"
+    b.write(root / "crlf.json", '{\r\n  "a": 1,\r\n  "b": "x"\r\n}\r\n')
+    b.write(root / "hive-ingest-routing.toml",
+            '[[pin]]\npath = "crlf.json"\nhandler = "document"\n')
+
+    job = scanned(store, root)
+    no_reader = DoclingReader(None, LocalDocling(version=lambda: None))
+    summary = extract_documents(store, job, no_reader, namespace="acme")
+
+    assert (summary["extracted"], summary["failed"]["count"]) == (1, 0)
+    (row,) = summary["documents"]["listed"]
+    text = (directory(store, job, row) / "text.md").read_bytes().decode("utf-8")
+    assert "\r" not in text
+    assert '```\n{\n  "a": 1,\n  "b": "x"\n}\n```' in text

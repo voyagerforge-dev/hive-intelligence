@@ -10,6 +10,7 @@ from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
 from hiveingest.document.extract import extract_documents
 from hiveingest.document.pdf_clean import (
     clean_glyph_artifacts,
+    normalize_spaced_identifiers,
     strip_code_gutter_lines,
 )
 from hiveingest.document.probe import Probe
@@ -191,6 +192,106 @@ def test_pdf_record_keeps_numbers_of_steps_that_arrive_as_separate_paragraphs(st
 )
 def test_clean_glyph_artifacts(raw: str, expected: str):
     assert clean_glyph_artifacts(raw) == expected
+
+
+# -- spaced-identifier normalization ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Queue SVC _ EXPORT _ QUEUE receives events.", "Queue SVC_EXPORT_QUEUE receives events."),
+        ("Package PKG _ A _ B is active.", "Package PKG_A_B is active."),
+        ("Mode TOTE _OR _ ILPN handles sorting.", "Mode TOTE_OR_ILPN handles sorting."),
+        ("Error ERR :: 1010 stops dispatch.", "Error ERR::1010 stops dispatch."),
+        ("Code APP:: 1010 and APP ::2020 fail.", "Code APP::1010 and APP::2020 fail."),
+        ("Call svcFacade :: BatchQuery directly.", "Call svcFacade::BatchQuery directly."),
+        ("Use pkg :: sub :: Item for lookup.", "Use pkg::sub::Item for lookup."),
+        ("SELECT o.order _ id, o.wave _ id FROM orders;", "SELECT o.order_id, o.wave_id FROM orders;"),
+        ("Topic SVC_EXPORT _ QUEUE and SVC _EXPORT_QUEUE.", "Topic SVC_EXPORT_QUEUE and SVC_EXPORT_QUEUE."),
+        ("Handler SVC _EXPORT.", "Handler SVC_EXPORT."),
+        ("Handler SVC_ EXPORT.", "Handler SVC_EXPORT."),
+        ("Error SVC _ ERR :: 1010 raised.", "Error SVC_ERR::1010 raised."),
+        (
+            "Check _important_ note about SVC _ EXPORT _ QUEUE and ERR :: 1010.",
+            "Check _important_ note about SVC_EXPORT_QUEUE and ERR::1010.",
+        ),
+    ],
+)
+def test_normalize_spaced_identifiers_repairs_pdf_artifacts(raw: str, expected: str):
+    assert normalize_spaced_identifiers(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "unchanged",
+    [
+        "_word_",
+        "foo _bar_ baz",
+        "text _italic phrase_ end",
+        "See _Note:_ check _this value_ now.",
+        "FOO _BAR_ BAZ",
+        "foo __bold__ bar",
+        "foo ___bold italic___ bar",
+        "___",
+        "_ _ _",
+        "Pass _id in the payload.",
+        "Call _helper now.",
+        "Use __init__ to construct.",
+        "The field _count_max is private.",
+        "Set class_ in Python.",
+        "::: note",
+        "Note::\n  indented body",
+        "https://example.com/path/to/item",
+        "Already clean SVC_EXPORT_QUEUE and APP::1010.",
+        "for _ in range(10):",
+        "The _ is a wildcard",
+        "Fill in: Name _ Date _ Signature",
+        "Sign here _ and date here",
+        "x = a _ b",
+        "Note :: this matters",
+        "Rating :: 5 stars",
+        "Haskell main :: IO ()",
+    ],
+)
+def test_normalize_spaced_identifiers_preserves_markdown_italics_rules_and_prose(unchanged: str):
+    assert normalize_spaced_identifiers(unchanged) == unchanged
+
+
+def test_pdf_record_keeps_prose_and_code_idioms_that_only_look_like_identifiers():
+    doc = Doc()
+    doc.page(1)
+    doc.heading("Wildcards", page=1)
+    doc.text("The _ is a wildcard. Note :: this matters.")
+    doc.text("for _ in range(10):", "code", page=1)
+    doc.table([["Field", "Value"], ["Name _ Date _ Signature", "Rating :: 5 stars"]], page=1)
+
+    markdown = build(doc.json(), BASE, "pdf", Probe(pages=1)).markdown
+    assert "The _ is a wildcard. Note :: this matters." in markdown
+    assert "for _ in range(10):" in markdown
+    assert "Name _ Date _ Signature" in markdown
+    assert "Rating :: 5 stars" in markdown
+
+
+def test_pdf_record_normalizes_spaced_identifiers_in_headings_prose_and_tables():
+    doc = Doc()
+    doc.page(1)
+    doc.heading("Queue SVC _ EXPORT _ QUEUE", page=1)
+    doc.text("Error ERR :: 1010 triggers on TOTE _OR _ ILPN with _italic emphasis_ intact.")
+    doc.table([["Parameter", "Code"], ["PKG _ A _ B", "APP :: 1010"]], page=1)
+
+    record = build(doc.json(), BASE, "pdf", Probe(pages=1))
+    assert "SVC_EXPORT_QUEUE" in record.markdown
+    assert "ERR::1010" in record.markdown
+    assert "TOTE_OR_ILPN" in record.markdown
+    assert "_italic emphasis_" in record.markdown
+    assert "PKG_A_B" in record.markdown
+    assert "APP::1010" in record.markdown
+    assert record.rows[0]["fields"] == {"Parameter": "PKG_A_B", "Code": "APP::1010"}
+
+    # Non-PDF formats must stay untouched.
+    docx_record = build(doc.json(), BASE, "docx", None)
+    assert "SVC _ EXPORT _ QUEUE" in docx_record.markdown
+    assert "ERR :: 1010" in docx_record.markdown
 
 
 # -- deterministic export chrome bloat rules ----------------------------------------------------

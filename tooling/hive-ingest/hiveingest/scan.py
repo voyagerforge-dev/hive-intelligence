@@ -11,6 +11,7 @@ from pathlib import Path
 
 from hiveingest import ledger, masking, packages
 from hiveingest.credentials import credential_in
+from hiveingest.dedup import scan_near_duplicates
 from hiveingest.detect import Detection, detect, extension_mismatch
 from hiveingest.family import version_family
 from hiveingest.handlers import default_registry
@@ -28,7 +29,7 @@ from hiveingest.registry import (
     credential_reason,
     unhandled,
 )
-from hiveingest.summary import summarise
+from hiveingest.summary import LIST_LIMIT, summarise
 
 
 class ScanError(ValueError):
@@ -214,6 +215,7 @@ def scan_folder(path: str | os.PathLike[str], store: JobStore,
     if problems:
         raise ledger.LedgerGateError(ledger.gate_message(problems))
     ledger.verify(entries, len(after))
+    near_duplicates = scan_near_duplicates(root, entries, keep=LIST_LIMIT)
 
     job = store.save(
         {
@@ -222,6 +224,7 @@ def scan_folder(path: str | os.PathLike[str], store: JobStore,
             "folder_files": len(after),
             "routing_file": str(source) if source else None,
             "unused_pins": [p.record() for p in pins if p not in used],
+            "near_duplicates": near_duplicates,
         },
         entries,
     )

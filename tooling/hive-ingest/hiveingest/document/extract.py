@@ -48,6 +48,60 @@ def _upload(data: bytes, fmt: str) -> tuple[bytes, str]:
     return text.encode("utf-8"), "markdown"
 
 
+def _json_document(data: bytes, entry: ledger.Entry) -> dict[str, object]:
+    """Build a minimal DoclingDocument for a valid JSON file pinned to the document handler."""
+    source = decoded(data)
+    json.loads(source)
+    text = source.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n")
+    stem = Path(shown(entry["path"])).stem.strip() or "Document"
+    return {
+        "schema_name": "DoclingDocument",
+        "version": "1.0.0",
+        "name": stem,
+        "body": {
+            "self_ref": "#/body",
+            "children": [{"$ref": "#/texts/0"}, {"$ref": "#/texts/1"}],
+            "content_layer": "body",
+            "label": "unspecified",
+        },
+        "furniture": {
+            "self_ref": "#/furniture",
+            "children": [],
+            "content_layer": "furniture",
+            "label": "unspecified",
+        },
+        "groups": [],
+        "texts": [
+            {
+                "self_ref": "#/texts/0",
+                "parent": {"$ref": "#/body"},
+                "children": [],
+                "content_layer": "body",
+                "label": "section_header",
+                "level": 1,
+                "text": stem,
+                "orig": stem,
+                "prov": [],
+            },
+            {
+                "self_ref": "#/texts/1",
+                "parent": {"$ref": "#/body"},
+                "children": [],
+                "content_layer": "body",
+                "label": "code",
+                "text": text,
+                "orig": text,
+                "prov": [],
+            },
+        ],
+        "tables": [],
+        "pictures": [],
+        "key_value_items": [],
+        "form_items": [],
+        "pages": {},
+    }
+
+
 def _extract(root: Path, entry: ledger.Entry, base: str,
              reader: DoclingReader) -> tuple[Record, dict[str, str], str, int]:
     data = extraction.read_file(root, entry)
@@ -55,6 +109,10 @@ def _extract(root: Path, entry: ledger.Entry, base: str,
     try:
         counted = probe(data, fmt)
         sent, tracked = data, Tracked()
+        if fmt == "json":
+            document = _json_document(data, entry)
+            record = build(document, base, fmt, counted, (), tracked)
+            return record, {"via": "json-native"}, "success", len(data)
         if fmt == "docx":
             marked = mark(data)
             sent, tracked = marked.data, marked.tracked
@@ -136,7 +194,12 @@ def extract_documents(store: JobStore, job_id: str, reader: DoclingReader,
         done = [i for i in wanted if (records.path(i.name, i.version)
                                       / store_files.RECORD).is_file()]
         waiting = [i for i in wanted if i not in done]
-        if waiting:
+        needs_reader = any(
+            str(e["format"]) != "json"
+            for e in picked
+            if identities[str(e["path"])] in waiting
+        )
+        if needs_reader:
             reader.require()
 
         made: list[Path] = []

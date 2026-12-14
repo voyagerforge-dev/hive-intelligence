@@ -27,7 +27,7 @@ from hiveingest.ladder import (
 from hiveingest.masking import message
 from hiveingest.names import shown
 from hiveingest.placement import state
-from hiveingest.summary import ladder_counts
+from hiveingest.summary import LIST_LIMIT, ladder_counts
 
 PENDING_LIMIT = 5
 _EXCERPT_BYTES = 4000
@@ -219,4 +219,5 @@ def write_changes(store: JobStore, job_id: str,
     return {"job": job_id, "written": written, "skipped": skipped, "disputed": disputed,
             "outcomes": state.counts(found)["outcomes"],
             "changes_waiting": sum(1 for d in found if state.waits_for_change(d)),
+            **state.unplaced_summary(job, limit=LIST_LIMIT),
             **ladder_counts(job)}

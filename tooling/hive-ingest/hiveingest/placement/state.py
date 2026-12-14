@@ -9,6 +9,8 @@ import json
 from collections import Counter
 from collections.abc import Sequence
 
+from hivegen.records import DOC
+
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     CARD_OVERRIDE,
@@ -24,6 +26,7 @@ from hiveingest.ladder import (
     WAITING_CLAUDE,
     Decision,
 )
+from hiveingest.placement import elements
 from hiveingest.placement.identifiers import GAP, HOLDINGS, UNKNOWN
 
 LEDGER = "placements.jsonl"
@@ -155,6 +158,38 @@ def counts(decisions: Sequence[Decision]) -> dict[str, object]:
     stands = Counter(outcome(d) for d in decisions)
     return {"holding": {h: held[h] for h in HOLDINGS},
             "outcomes": dict(sorted(stands.items()))}
+
+
+def unplaced_summary(job: Job, *, limit: int = 10) -> dict[str, object]:
+    """Compare extracted document/mapping/table records against placement decisions.
+
+    A record is placed only when every element of it that holds text to place has a decided
+    placement: a card, a new concept, a duplicate or an exclusion. An element that is open, waits
+    for the card writer or waits for a person is not placed, so partial placement cannot silently
+    appear complete.
+    """
+    held = elements.placeable(job.ledger_path.parent)
+    decided = {d.ref for d in placements(job.decisions) if d.status == DECIDED}
+    unplaced = {kind: sorted(cite for cite, ids in found.items() if not decided.issuperset(ids))
+                for kind, found in held.items()}
+    total = sum(len(found) for found in held.values())
+    unplaced_docs = unplaced[DOC]
+    unplaced_recs = sorted(cite for cites in unplaced.values() for cite in cites)
+    return {
+        "extracted_records": total,
+        "placed_records": total - len(unplaced_recs),
+        "placement_complete": total > 0 and not unplaced_recs,
+        "unplaced_documents": {
+            "count": len(unplaced_docs),
+            "listed": unplaced_docs[:limit],
+            "not_listed": max(0, len(unplaced_docs) - limit),
+        },
+        "unplaced_records": {
+            "count": len(unplaced_recs),
+            "listed": unplaced_recs[:limit],
+            "not_listed": max(0, len(unplaced_recs) - limit),
+        },
+    }
 
 
 def publish(store: JobStore, job_id: str) -> Job:

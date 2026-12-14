@@ -54,7 +54,7 @@ hiveingest coverage <job>
 
 | Command | What it does |
 |---|---|
-| `scan <folder> [--routing FILE]` | scans every file into a new job and prints the run summary |
+| `scan <folder> [--routing FILE]` | scans every file into a new job, flags cross-document near-duplicates, and prints the run summary |
 | `coverage <job>` | prints the summary of a job, and fails if a ledger has a hole |
 | `decide <job> [--model ID] [--reference PATH] [--[no-]prewriting-llm]` | settles open questions with code, optional [decision reuse](#reusing-published-decision-records), local CLIP when available, then Jev |
 | `pending <job> [--limit N]` | prints the decisions that wait for Claude (`--limit` defaults to 5) |
@@ -418,9 +418,15 @@ Masking is a guard, not a proof. Review records from client files before you com
 ## Document records
 
 `extract` and `extract_documents` read the files that the `document` handler claimed in these
-formats: DOCX, PDF, HTML, Markdown and plain text. They also read the text and tables of each PPTX
+formats: DOCX, PDF, HTML, Markdown, plain text, and explicitly pinned JSON files. They also read the text and tables of each PPTX
 file, although the `diagram` handler claims it. The `document` handler also claims DOC and MHTML
-files. The summary lists these files under `not_extracted_yet`. DOC extraction, and an exact check
+files. The summary lists these files under `not_extracted_yet`. Pinned JSON files are kept as
+written in code-block records with the same secret masking and source check,
+without requiring Docling. For PDF records, `pdf_clean.py` also normalizes spaced technical
+identifiers (such as spaces around `_` and `::`) before writing `text.md` and `rows.jsonl`. It
+joins only a token that looks like an identifier, so `ERR :: 1010` becomes `ERR::1010` while
+`Note :: this matters` and `for _ in range(10):` stay. It keeps Markdown emphasis and horizontal
+rules. DOC extraction, and an exact check
 of the text and tables of a PDF, are later work.
 
 For each file, the run does these steps:
@@ -2165,8 +2171,16 @@ It counts the credential files by kind, the checked members of archives, the doc
 the [sheet records](#mapping-and-table-records), with their elements by state and their masked
 values by detector. It holds the [bloat counts](#bloat-counts) of the document records. Under
 `placements`, it counts the [placements](#placement) by whether a card holds the element and by
-outcome. It also counts those that wait for a change under `changes_waiting`, and those that still
-need a target under `waiting_for_card_writer`. The ladder counts also use
+outcome. It also counts those that wait for a change under `changes_waiting`, those that still
+need a target under `waiting_for_card_writer`, and compares extracted records against placements
+under `extracted_records`, `placed_records`, `placement_complete`, `unplaced_documents`, and
+`unplaced_records` (also returned by `place_record` and `write_changes`) so partial placement
+cannot silently pass as complete. A record is placed only when every element of it that holds
+text has a decided placement: a card, a new concept, a duplicate or an exclusion. An element that
+is open, waits for the card writer or waits for a person is not placed. A record with no such
+element has nothing left to place. Under `near_duplicates`, it reports cross-document exact and
+near-duplicate pairs flagged during `scan` via 64-bit SimHash + exact shingle Jaccard similarity
+without deleting or excluding any file. The ladder counts also use
 `waiting_for_card_writer` for these, and `waiting_for_claude` leaves placements out. Under
 `diagrams`, it counts the diagram records, their elements by state, their edges by
 derivation and the pictures by what became of them.
@@ -2211,6 +2225,7 @@ creates each job directory with access for its owner only.
 | `apispec.py` | hand the files of the `api` handler to hive-apispec |
 | `registry.py` | turn the claims into one routing result |
 | `pins.py` | read and apply the routing file |
+| `dedup.py` | 64-bit SimHash (stdlib blake2b) + exact shingle Jaccard cross-document near-duplicate check |
 | `scan.py` | walk the folder, build the entries and run the gate |
 | `ledger.py` | the checks of the two gates: files and elements |
 | `bloat/` | the bloat rules, the clean pass and its check, the grey zone on the ladder and the restore |
