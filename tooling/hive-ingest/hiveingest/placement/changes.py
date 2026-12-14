@@ -105,7 +105,7 @@ def pending_changes(store: JobStore, job_id: str,
     job = store.load(job_id)
     waiting = [d for d in state.placements(job.decisions) if state.waits_for_change(d)]
     fan_in = split.job_fan_in(store, job)
-    plans_by_target = {plan.target: plan for plan in fan_in.plans}
+    plans_by_target = {plan.card: plan for plan in fan_in.plans}
     return {"job": job_id, "count": len(waiting),
             "changes": [_waiting(d, plans_by_target) for d in waiting[:limit]],
             "not_listed": max(0, len(waiting) - limit),

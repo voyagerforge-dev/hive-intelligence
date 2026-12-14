@@ -165,7 +165,6 @@ class SplitPlan:
     """Plain, JSON/YAML-serializable Hub + Child Sub-Concept Split Plan (zero embeddings)."""
 
     card: str
-    target: str
     max_docs: int
     min_substantive_bytes: int
     substantive_count: int
@@ -178,7 +177,6 @@ class SplitPlan:
     def to_dict(self) -> dict[str, object]:
         return {
             "card": self.card,
-            "target": self.target,
             "max_docs": self.max_docs,
             "min_substantive_bytes": self.min_substantive_bytes,
             "substantive_count": self.substantive_count,
@@ -628,7 +626,6 @@ def plan_split(
     min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
     embedder: Embedder | None = None,
     parent_title: str | None = None,
-    target: str | None = None,
 ) -> SplitPlan:
     """Build a deterministic Hub + Child Sub-Concept Split Plan for `parent_id`.
 
@@ -650,12 +647,10 @@ def plan_split(
     hub_title = _human_title(parent_id, parent_title)
     overview = tuple(doc.cite for doc in stubs)
     method = "tfidf_ward" if embedder is None else "embedder_ward"
-    plan_target = target or parent_id
 
     if len(substantive) <= max_docs:
         return SplitPlan(
             card=parent_id,
-            target=plan_target,
             max_docs=max_docs,
             min_substantive_bytes=min_substantive_bytes,
             substantive_count=len(substantive),
@@ -706,7 +701,6 @@ def plan_split(
 
     return SplitPlan(
         card=parent_id,
-        target=plan_target,
         max_docs=max_docs,
         min_substantive_bytes=min_substantive_bytes,
         substantive_count=len(substantive),
@@ -798,8 +792,8 @@ def _collect_job_target_docs(
     *,
     cards_by_id: Mapping[str, Card] | None = None,
     min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
-) -> list[tuple[str, str, str | None, list[SourceDoc]]]:
-    """Collect `(target_key, parent_id, parent_title, docs)` for each settled target in `job`."""
+) -> list[tuple[str, str | None, list[SourceDoc]]]:
+    """Collect `(card_id, card_title, docs)` for each settled target in `job`."""
     grouped: dict[str, list[RecordId]] = {}
     card_paths: dict[str, Path] = {}
     for decision in state.placements(job.decisions):
@@ -816,7 +810,7 @@ def _collect_job_target_docs(
                 card_paths[chosen] = Path(card_meta["path"])
 
     job_client = scope.name if scope.client else None
-    targets: list[tuple[str, str, str | None, list[SourceDoc]]] = []
+    targets: list[tuple[str, str | None, list[SourceDoc]]] = []
     for chosen in sorted(grouped):
         if cards_by_id is not None and chosen in cards_by_id:
             card = cards_by_id[chosen]
@@ -837,7 +831,7 @@ def _collect_job_target_docs(
             _doc_from_id(libraries, rid, min_substantive_bytes=min_substantive_bytes)
             for rid in record_ids
         ]
-        targets.append((chosen, chosen, parent_title, docs))
+        targets.append((chosen, parent_title, docs))
     return targets
 
 
@@ -853,18 +847,17 @@ def evaluate_job_fan_in(
 ) -> list[SplitPlan]:
     """Return deterministic Hub + Child `SplitPlan`s for every target in `job` exceeding `max_docs`."""
     plans: list[SplitPlan] = []
-    for chosen, parent_id, parent_title, docs in _collect_job_target_docs(
+    for card_id, parent_title, docs in _collect_job_target_docs(
         job, scope, libraries, cards_by_id=cards_by_id,
         min_substantive_bytes=min_substantive_bytes,
     ):
         plan = plan_split(
-            parent_id,
+            card_id,
             docs,
             max_docs=max_docs,
             min_substantive_bytes=min_substantive_bytes,
             embedder=embedder,
             parent_title=parent_title,
-            target=chosen,
         )
         if plan.fan_in_exceeded:
             plans.append(plan)
@@ -1065,7 +1058,6 @@ def plan_corpus_splits(
             min_substantive_bytes=min_substantive_bytes,
             embedder=embedder,
             parent_title=item.title,
-            target=item.id,
         )
         if plan.fan_in_exceeded:
             plans.append(plan)
