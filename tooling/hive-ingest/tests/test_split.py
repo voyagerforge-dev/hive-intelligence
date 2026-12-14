@@ -79,8 +79,20 @@ def _synthetic_topics() -> list[split.SourceDoc]:
     return docs
 
 
-def _write_doc_record(root: Path, record: str, version: str, title: str, body: str) -> str:
-    """Write a synthetic document record under `root/documents/<name>/<version>/`."""
+def _write_doc_record(
+    root: Path,
+    record: str,
+    version: str,
+    title: str,
+    body: str,
+    *,
+    text_bytes_header: bool = True,
+    frontmatter_padding: int = 0,
+) -> str:
+    """Write a synthetic document record under `root/documents/<name>/<version>/`.
+
+    Without the `text_bytes` header, the size of the body is measured from `text.md` itself.
+    """
     cite = f"{record}@{version}"
     name = record.rsplit("/", 1)[-1]
     folder = root / "documents" / name / version
@@ -92,7 +104,6 @@ def _write_doc_record(root: Path, record: str, version: str, title: str, body: s
         "cite": cite,
         "source": {"files": [f"{name}.md"], "sha256": "0" * 64},
         "extracted": "2026-01-01T00:00:00+00:00",
-        "text_bytes": len(body.encode("utf-8")),
         "sections": [
             {"id": "overview", "cite": f"{cite}#overview", "number": "1", "title": title,
              "level": 1, "parent": None},
@@ -100,7 +111,12 @@ def _write_doc_record(root: Path, record: str, version: str, title: str, body: s
         "tables": [],
         "figures": [],
     }
-    front = yaml.safe_dump({"type": "document", "id": record, "version": version})
+    if text_bytes_header:
+        header["text_bytes"] = len(body.encode("utf-8"))
+    front = yaml.safe_dump({
+        "type": "document", "id": record, "version": version,
+        **{f"meta_{i}": "x" * 40 for i in range(frontmatter_padding)},
+    })
     (folder / "record.yaml").write_text(yaml.safe_dump(header, sort_keys=False), encoding="utf-8")
     (folder / "text.md").write_text(
         f"---\n{front}---\n\n## 1 {title} {{#overview}}\n\n{body}\n",
@@ -135,15 +151,43 @@ def _job_files(directory: Path) -> dict[str, str]:
 # -- Stub exclusion & fan-in thresholds ----------------------------------------------------------
 
 
-def test_stub_documents_under_400_bytes_are_excluded_even_with_large_frontmatter():
-    large_frontmatter = "---\n" + "\n".join(f"meta_{i}: {'x' * 40}" for i in range(15)) + "\n---\n"
-    stub_body = large_frontmatter + "Short TOC stub only."
-    assert len(stub_body.encode("utf-8")) > split.MIN_SUBSTANTIVE_DOC_BYTES
+def test_stub_documents_under_400_bytes_are_excluded_even_with_large_frontmatter(tmp_path):
+    root = tmp_path / "corpus"
+    cap = split.DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD
+    guides = [
+        _write_doc_record(
+            root / "sources" / "widgets", f"widgets/doc/guide-{i}", "v1", f"Guide {i}",
+            _substantive_body(f"guide {i}", ["routing", "dispatch", "lane"]),
+        )
+        for i in range(cap)
+    ]
+    stub = _write_doc_record(
+        root / "sources" / "widgets", "widgets/doc/toc-index", "v1", "Contents",
+        "Short TOC stub only.", text_bytes_header=False, frontmatter_padding=15,
+    )
+    stub_text = (root / "sources" / "widgets" / "documents" / "toc-index" / "v1" / "text.md")
+    assert len(stub_text.read_bytes()) > 400
+    c.card(root, "widgets/within", "Concept card.", title="Within", product="widgets",
+           sources=[{"kind": "record", "ref": cite} for cite in [*guides, stub]])
+    extra = _write_doc_record(
+        root / "sources" / "widgets", "widgets/doc/guide-extra", "v1", "Guide extra",
+        _substantive_body("guide extra", ["routing", "dispatch", "lane"]),
+    )
+    c.card(root, "widgets/seven", "Concept card.", title="Seven", product="widgets",
+           sources=[{"kind": "record", "ref": cite} for cite in [*guides, extra, stub]])
 
-    stub_doc = make_source_doc("widgets/doc/toc-index", body=stub_body)
-    assert stub_doc.is_stub() is True
-    assert stub_doc.body_bytes < split.MIN_SUBSTANTIVE_DOC_BYTES
+    within = split.plan_corpus_splits(root, scope="widgets", card="widgets/within")
+    seven = split.plan_corpus_splits(root, scope="widgets", card="widgets/seven")
 
+    assert within["fan_in_exceeded"] is False
+    assert seven["fan_in_exceeded"] is True
+    (plan,) = seven["plans"]
+    assert plan["substantive_count"] == cap + 1
+    assert plan["stub_count"] == 1
+    assert plan["hub"]["overview_documents"] == [stub]
+
+
+def test_stub_routing_counts_only_documents_under_the_cap_threshold():
     substantive = [
         make_source_doc(
             f"widgets/doc/guide-{i}",
@@ -153,10 +197,10 @@ def test_stub_documents_under_400_bytes_are_excluded_even_with_large_frontmatter
     ]
     extra_stubs = [
         make_source_doc(f"widgets/doc/stub-{i}", body="Index page.")
-        for i in range(5)
+        for i in range(6)
     ]
 
-    plan = split.plan_split("widgets/routing", [*substantive, stub_doc, *extra_stubs])
+    plan = split.plan_split("widgets/routing", [*substantive, *extra_stubs])
 
     assert plan.fan_in_exceeded is False
     assert plan.substantive_count == 6
