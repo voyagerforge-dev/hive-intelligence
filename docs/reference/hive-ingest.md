@@ -2094,6 +2094,9 @@ deterministic **Hub + Child Sub-Concept Split Plan** in `split_plans` (and mark 
 - **Zero-embeddings invariant:** Transient vectors live only in RAM during split planning and are
   discarded immediately after partitioning; no embedding is ever persisted to disk or included in
   any split plan, card, record or job ledger. `plan-splits` is strictly read-only.
+- `changes` and `write` re-check a job from the corpus saved in its `placement.json`. If that file
+  or corpus folder cannot be read, they report `fan_in_exceeded: null` and a `fan_in_unchecked`
+  reason, not `false`. A cited record that cannot be read counts as a document of unknown size.
 
 ## API specifications
 

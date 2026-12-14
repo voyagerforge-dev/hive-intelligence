@@ -82,11 +82,6 @@ def _front_and_references(path: Path) -> tuple[dict[str, object], list[str]]:
     return front_map, [ref.strip() for ref in refs if isinstance(ref, str)]
 
 
-def _references(path: Path) -> list[str]:
-    """The refs of the `sources:` of a card. Raises ValueError when the card cannot be read."""
-    return _front_and_references(path)[1]
-
-
 def _is_concept_card(front: dict[str, object], client: str | None) -> bool:
     raw_type = front.get("type")
     if isinstance(raw_type, str) and raw_type.strip():

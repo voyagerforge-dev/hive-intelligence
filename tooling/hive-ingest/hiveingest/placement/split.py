@@ -19,8 +19,8 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -119,6 +119,13 @@ class SourceDoc:
     body_bytes: int = 0
     stub: bool = False
     size_known: bool = True
+    body_loader: Callable[[], str] | None = field(default=None, compare=False, repr=False)
+
+    def text(self) -> str:
+        """The body text, read from the record only when a split needs it."""
+        if self.body or self.body_loader is None:
+            return self.body
+        return self.body_loader()
 
     def is_stub(self, *, min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES) -> bool:
         if self.stub:
@@ -199,15 +206,6 @@ class SplitPlan:
         }
 
 
-def is_substantive_doc(
-    body_bytes: int,
-    *,
-    min_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
-) -> bool:
-    """Return True when a document's frontmatter-stripped body meets the substantive threshold."""
-    return body_bytes >= min_bytes
-
-
 def make_source_doc(
     record: str,
     *,
@@ -253,27 +251,29 @@ def source_doc_from_version(
     else:
         title = version.record.rsplit("/", 1)[-1].replace("-", " ").replace("_", " ")
 
-    body = ""
     size_known = True
     try:
         measured = doc_body_bytes(version)
     except (RecordError, OSError):
         measured = 0
         size_known = False
-    if version.kind == DOC and version.location.path.with_name(TEXT).is_file():
+
+    def load_body() -> str:
         try:
-            body = version.body_text
+            return version.body_text
         except (RecordError, OSError):
-            body = ""
+            return ""
+
+    has_text = version.kind == DOC and version.location.path.with_name(TEXT).is_file()
     return SourceDoc(
         record=version.record,
         cite=version.cite,
         title=title,
         section_titles=sections,
-        body=body,
         body_bytes=measured,
         stub=size_known and measured < min_substantive_bytes,
         size_known=size_known,
+        body_loader=load_body if has_text else None,
     )
 
 
@@ -285,7 +285,7 @@ def document_representation(doc: SourceDoc) -> str:
     sections = [s.strip() for s in doc.section_titles[:_MAX_SECTION_TITLES] if s.strip()]
     if sections:
         parts.append(" | ".join(sections))
-    body = strip_frontmatter(doc.body).strip()
+    body = strip_frontmatter(doc.text()).strip()
     if body:
         parts.append(body[:_MAX_DOC_REPRESENTATION_CHARS])
     if not parts:
@@ -315,18 +315,12 @@ def _ngrams(tokens: Sequence[str]) -> list[str]:
     return terms
 
 
-def tfidf_embed(
+def _tfidf_sparse(
     texts: Sequence[str],
-    *,
-    max_features: int = _MAX_TFIDF_FEATURES,
-) -> list[list[float]]:
-    """Pure-Python deterministic TF-IDF (unigram + bigram, sublinear TF, L2-normalized).
-
-    Conforms to the ``Embedder`` protocol. All returned vectors are transient and kept in RAM only.
-    """
+    max_features: int,
+) -> tuple[list[dict[int, float]], int]:
+    """Sparse `{vocabulary position: weight}` TF-IDF vectors and the vocabulary size."""
     n_docs = len(texts)
-    if n_docs == 0:
-        return []
     doc_counts: list[Counter[str]] = []
     df: Counter[str] = Counter()
     for text in texts:
@@ -336,7 +330,7 @@ def tfidf_embed(
             df[term] += 1
 
     if not df:
-        return [[0.0] for _ in range(n_docs)]
+        return [{} for _ in range(n_docs)], 1
 
     if max_features > 0 and len(df) > max_features:
         selected = sorted(df.items(), key=lambda pair: (-pair[1], pair[0]))[:max_features]
@@ -346,23 +340,44 @@ def tfidf_embed(
     index = {term: pos for pos, term in enumerate(vocab)}
     idf = [math.log((1.0 + n_docs) / (1.0 + df[term])) + 1.0 for term in vocab]
 
-    dim = len(vocab)
-    vectors: list[list[float]] = []
+    vectors: list[dict[int, float]] = []
     for counts in doc_counts:
-        vec = [0.0] * dim
+        weights: dict[int, float] = {}
         norm_sq = 0.0
         for term, tf in counts.items():
             pos = index.get(term)
             if pos is None:
                 continue
             weight = (1.0 + math.log(tf)) * idf[pos]
-            vec[pos] = weight
+            weights[pos] = weight
             norm_sq += weight * weight
         if norm_sq > 0.0:
             inv_norm = 1.0 / math.sqrt(norm_sq)
-            vec = [val * inv_norm for val in vec]
-        vectors.append(vec)
-    return vectors
+            weights = {pos: val * inv_norm for pos, val in weights.items()}
+        vectors.append(weights)
+    return vectors, len(vocab)
+
+
+def tfidf_embed(
+    texts: Sequence[str],
+    *,
+    max_features: int = _MAX_TFIDF_FEATURES,
+) -> list[list[float]]:
+    """Pure-Python deterministic TF-IDF (unigram + bigram, sublinear TF, L2-normalized).
+
+    Conforms to the ``Embedder`` protocol as the dense form of the default splitter's vectors.
+    All returned vectors are transient and kept in RAM only.
+    """
+    if not texts:
+        return []
+    sparse, dim = _tfidf_sparse(texts, max_features)
+    dense: list[list[float]] = []
+    for weights in sparse:
+        row = [0.0] * dim
+        for pos, weight in weights.items():
+            row[pos] = weight
+        dense.append(row)
+    return dense
 
 
 # -- Pure-Python deterministic recursive Ward (minimum-variance) bisection -----------------------
@@ -394,13 +409,37 @@ def _validate_vectors(
     return vectors
 
 
-def _squared_euclidean(a: Sequence[float], b: Sequence[float]) -> float:
-    return sum((x - y) * (x - y) for x, y in zip(a, b, strict=True))
+def _dense_costs(vectors: Sequence[Sequence[float]]) -> list[list[float]]:
+    """Ward merge cost of every pair of singletons: `0.5 * ||vi - vj||^2`, computed once."""
+    n = len(vectors)
+    costs = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        vi = vectors[i]
+        for j in range(i + 1, n):
+            cost = 0.5 * sum((x - y) * (x - y) for x, y in zip(vi, vectors[j], strict=True))
+            costs[i][j] = costs[j][i] = cost
+    return costs
+
+
+def _sparse_costs(vectors: Sequence[Mapping[int, float]]) -> list[list[float]]:
+    """The same costs for sparse vectors: `||a - b||^2 = |a|^2 + |b|^2 - 2 a.b`."""
+    n = len(vectors)
+    norms = [sum(w * w for w in vec.values()) for vec in vectors]
+    costs = [[0.0] * n for _ in range(n)]
+    for i in range(n):
+        vi = vectors[i]
+        for j in range(i + 1, n):
+            vj = vectors[j]
+            small, large = (vi, vj) if len(vi) <= len(vj) else (vj, vi)
+            dot = sum(w * large[pos] for pos, w in small.items() if pos in large)
+            cost = 0.5 * max(0.0, norms[i] + norms[j] - 2.0 * dot)
+            costs[i][j] = costs[j][i] = cost
+    return costs
 
 
 def _ward_bisect_indices(
     indices: list[int],
-    vectors: Sequence[Sequence[float]],
+    costs: Sequence[Sequence[float]],
 ) -> tuple[list[int], list[int]]:
     """Bisect `indices` (len >= 2) into two non-empty clusters via exact Ward linkage."""
     m = len(indices)
@@ -413,10 +452,9 @@ def _ward_bisect_indices(
     dist: dict[tuple[int, int], float] = {}
     max_dist = 0.0
     for i in range(m):
-        vi = vectors[indices[i]]
+        row = costs[indices[i]]
         for j in range(i + 1, m):
-            # Ward merge cost for singletons: (1 * 1 / 2) * ||vi - vj||^2.
-            cost = 0.5 * _squared_euclidean(vi, vectors[indices[j]])
+            cost = row[indices[j]]
             dist[(i, j)] = cost
             max_dist = max(max_dist, cost)
 
@@ -427,16 +465,17 @@ def _ward_bisect_indices(
 
     active = list(range(m))
     while len(active) > 2:
+        # A pair whose cost rounds to the lowest key is within 1e-12 of the lowest raw cost.
+        reach = min(dist.values()) + 2e-12
         best_pair: tuple[int, int] | None = None
         best_key: tuple[float, int, int] | None = None
-        for idx_a, a in enumerate(active):
-            lead_a = clusters[a][0]
-            for b in active[idx_a + 1 :]:
-                cost = dist[(a, b)]
-                key = (round(cost, 12), lead_a, clusters[b][0])
-                if best_key is None or key < best_key:
-                    best_key = key
-                    best_pair = (a, b)
+        for pair, cost in dist.items():
+            if cost > reach:
+                continue
+            key = (round(cost, 12), clusters[pair[0]][0], clusters[pair[1]][0])
+            if best_key is None or key < best_key:
+                best_key = key
+                best_pair = pair
         assert best_pair is not None
         a, b = best_pair
         na, nb = sizes[a], sizes[b]
@@ -464,6 +503,21 @@ def _ward_bisect_indices(
     return left, right
 
 
+def _ward_partition(costs: Sequence[Sequence[float]], max_cluster_size: int) -> list[list[int]]:
+    """Recursive Ward bisection, run on an explicit stack so depth never reaches the call limit."""
+    done: list[list[int]] = []
+    pending = [list(range(len(costs)))]
+    while pending:
+        indices = pending.pop()
+        if len(indices) <= max_cluster_size:
+            done.append(sorted(indices))
+            continue
+        left, right = _ward_bisect_indices(indices, costs)
+        pending.append(right)
+        pending.append(left)
+    return done
+
+
 def recursive_ward_partition(
     vectors: Sequence[Sequence[float]],
     *,
@@ -475,15 +529,7 @@ def recursive_ward_partition(
     n = len(vectors)
     if n == 0:
         return []
-    validated = _validate_vectors(vectors, n)
-
-    def _split(indices: list[int]) -> list[list[int]]:
-        if len(indices) <= max_cluster_size:
-            return [sorted(indices)]
-        left, right = _ward_bisect_indices(indices, validated)
-        return _split(left) + _split(right)
-
-    return _split(list(range(n)))
+    return _ward_partition(_dense_costs(_validate_vectors(vectors, n)), max_cluster_size)
 
 
 # -- Deterministic slugging, titles, and typed hub/child links -----------------------------------
@@ -665,11 +711,12 @@ def plan_split(
 
     # Transient vectors exist strictly inside this local scope and are never persisted.
     texts = [document_representation(doc) for doc in substantive]
-    vectors = tfidf_embed(texts) if embedder is None else _validate_vectors(
-        embedder(texts), len(texts)
-    )
-    raw_clusters = recursive_ward_partition(vectors, max_cluster_size=max_docs)
-    del vectors
+    if embedder is None:
+        costs = _sparse_costs(_tfidf_sparse(texts, _MAX_TFIDF_FEATURES)[0])
+    else:
+        costs = _dense_costs(_validate_vectors(embedder(texts), len(texts)))
+    raw_clusters = _ward_partition(costs, max_docs)
+    del costs
 
     ordered_clusters = sorted(
         raw_clusters,
@@ -729,10 +776,13 @@ def _resolve_doc_version(libraries: Sequence[Library], record_id: RecordId) -> V
     for library in libraries:
         try:
             return library.find(record_id)
-        except (Unresolved, RecordError):
+        except (Unresolved, RecordError, OSError):
             continue
     for library in libraries:
-        versions = library.versions(record_id)
+        try:
+            versions = library.versions(record_id)
+        except (RecordError, OSError):
+            continue
         if versions:
             return versions[-1]
     return None
@@ -746,7 +796,10 @@ def _doc_from_id(
 ) -> SourceDoc:
     version = _resolve_doc_version(libraries, record_id)
     if version is not None:
-        return source_doc_from_version(version, min_substantive_bytes=min_substantive_bytes)
+        try:
+            return source_doc_from_version(version, min_substantive_bytes=min_substantive_bytes)
+        except (RecordError, OSError):
+            pass
     fallback_title = record_id.name.replace("-", " ").replace("_", " ").strip()
     return SourceDoc(
         record=record_id.record,
@@ -872,32 +925,48 @@ def evaluate_job_fan_in(
     return plans
 
 
-def job_fan_in_plans(
+@dataclass(frozen=True)
+class FanIn:
+    """The fan-in status of a job: its split plans, or why the job could not be checked."""
+
+    plans: tuple[SplitPlan, ...] = ()
+    unchecked: str | None = None
+
+    def report(self) -> dict[str, object]:
+        if self.unchecked is not None:
+            return {"fan_in_exceeded": None, "fan_in_unchecked": self.unchecked,
+                    "split_plans": []}
+        return {"fan_in_exceeded": bool(self.plans),
+                "split_plans": [plan.to_dict() for plan in self.plans]}
+
+
+def job_fan_in(
     store: JobStore,
     job: Job,
     *,
     max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
     min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
     embedder: Embedder | None = None,
-) -> list[SplitPlan]:
-    """Evaluate fan-in for a job from its saved `placement.json` without scanning all corpus cards."""
+) -> FanIn:
+    """Evaluate fan-in for a job from its saved `placement.json` without scanning all corpus cards.
+
+    A job whose saved corpus cannot be read is reported as unchecked, never as within the cap.
+    """
     settled = [
         d for d in state.placements(job.decisions)
         if state.target(d) not in (None, DUPLICATE)
     ]
     if not settled:
-        return []
+        return FanIn()
     settings_path = store.directory / str(job.record["job"]) / _SETTINGS
-    if not settings_path.is_file():
-        return []
     try:
         held = json.loads(settings_path.read_text(encoding="utf-8"))
         corpus_root = Path(str(held["corpus"])).expanduser().resolve()
         scope_name = str(held["scope"])
     except (OSError, ValueError, KeyError, TypeError):
-        return []
+        return FanIn(unchecked=f"the saved settings {_SETTINGS} of the job cannot be read")
     if not corpus_root.is_dir():
-        return []
+        return FanIn(unchecked=f"the corpus {shown(corpus_root)} of the job is not a directory")
     is_client = (corpus_root / CLIENTS / scope_name).is_dir()
     scope = Scope(scope_name, is_client)
     shared = corpus_root / SOURCES
@@ -907,14 +976,14 @@ def job_fan_in_plans(
         scope.name if scope.client else None,
     )
     libraries = [elements.job_library(job.ledger_path.parent), Library(corpus_roots)]
-    return evaluate_job_fan_in(
+    return FanIn(plans=tuple(evaluate_job_fan_in(
         job,
         scope,
         libraries,
         max_docs=max_docs,
         min_substantive_bytes=min_substantive_bytes,
         embedder=embedder,
-    )
+    )))
 
 
 def _scoped_cards(corpus: Corpus, scope_name: str | None) -> tuple[Scope | None, list[Card]]:

@@ -93,6 +93,24 @@ def _write_doc_record(root: Path, record: str, version: str, title: str, body: s
     return cite
 
 
+def _has_float_list(obj: object) -> bool:
+    """True when a decoded JSON value holds a list of floats, the shape of a persisted vector."""
+    if isinstance(obj, list):
+        if obj and all(isinstance(x, float) for x in obj):
+            return True
+        return any(_has_float_list(x) for x in obj)
+    if isinstance(obj, dict):
+        return any(_has_float_list(v) for v in obj.values())
+    return False
+
+
+def _job_files(directory: Path) -> dict[str, str]:
+    return {
+        str(path.relative_to(directory)): path.read_text(encoding="utf-8")
+        for path in sorted(directory.rglob("*")) if path.is_file()
+    }
+
+
 # -- Stub exclusion & fan-in thresholds ----------------------------------------------------------
 
 
@@ -278,15 +296,6 @@ def test_zero_embeddings_are_serialized_or_written_to_disk(tmp_path):
     assert result["fan_in_exceeded_count"] == 1
     (plan,) = result["plans"]
     assert all(child["document_count"] <= 6 for child in plan["children"])
-    # Verify no float vectors appear anywhere in the serialized split plan.
-    def _has_float_list(obj: object) -> bool:
-        if isinstance(obj, list):
-            if obj and all(isinstance(x, float) for x in obj):
-                return True
-            return any(_has_float_list(x) for x in obj)
-        if isinstance(obj, dict):
-            return any(_has_float_list(v) for v in obj.values())
-        return False
     assert not _has_float_list(result)
 
 
@@ -429,6 +438,7 @@ def test_placement_and_changes_surface_fan_in_exceeded_for_existing_card_and_new
     ]
     job, section_ids = _build_multi_doc_job(store, tmp_path / "in", specs)
     jev = b.FakeJev(lambda _: (c.VENDOR_CARD, 0.99))
+    files_before = _job_files(store.directory / job)
 
     # First place only 1 substantive doc + both stubs -> 5 + 1 = 6 substantive (within cap!).
     within = place_record(
@@ -470,11 +480,120 @@ def test_placement_and_changes_surface_fan_in_exceeded_for_existing_card_and_new
     )
     assert written["fan_in_exceeded"] is True
     assert len(written["split_plans"]) == 1
-    job_files = "".join(
-        p.read_text(encoding="utf-8")
-        for p in sorted((store.directory / job).glob("*.jsonl"))
+    files_after = _job_files(store.directory / job)
+    created = set(files_after) - set(files_before)
+    assert created <= {"decisions.jsonl", "placements.jsonl", "placement.json"}, created
+    for name, text in files_after.items():
+        if name.endswith(".jsonl"):
+            assert not any(_has_float_list(json.loads(line)) for line in text.splitlines()), name
+        elif name.endswith(".json"):
+            assert not _has_float_list(json.loads(text)), name
+
+
+def _vendor_job(tmp_path, *, existing: int = 5):
+    """A job with two docs placed on a vendor card that already cites `existing` documents."""
+    store = JobStore(tmp_path / "jobs")
+    root = c.corpus(tmp_path / "corpus")
+    cites = [
+        _write_doc_record(
+            root / "clients" / "acme",
+            f"acme/doc/billing-existing-{i}",
+            "v1.0",
+            f"Billing Existing {i}",
+            _substantive_body(f"billing existing {i}", ["invoice", "billing", "ledger"]),
+        )
+        for i in range(existing)
+    ]
+    c.memory(
+        root,
+        c.VENDOR_CARD,
+        "Vendor master data goes to queue VENDORS_IN_Q and calls StoreVendorBatch.",
+        title="Vendor interfaces",
+        sources=[{"kind": "record", "ref": cite} for cite in cites],
     )
-    assert "embedding" not in job_files.casefold()
+    specs = [
+        (f"alerting-new-{i}", f"Alerting {i}",
+         [_substantive_body(f"alerting {i}", ["webhook", "alerting", "VENDORS_IN_Q"])])
+        for i in (1, 2)
+    ]
+    job, section_ids = _build_multi_doc_job(store, tmp_path / "in", specs)
+    place_record(store, job, str(root), "acme", section_ids,
+                 b.FakeJev(lambda _: (c.VENDOR_CARD, 0.99)))
+    return store, root, job
+
+
+def test_fan_in_survives_a_broken_cited_record(tmp_path):
+    store, root, job = _vendor_job(tmp_path)
+    broken = root / "clients" / "acme" / "documents" / "billing-existing-0" / "v1.0" / "record.yaml"
+    broken.write_text("id: [unterminated\n", encoding="utf-8")
+
+    waiting = pending_changes(store, job, limit=10)
+
+    assert waiting["fan_in_exceeded"] is True
+    (plan,) = waiting["split_plans"]
+    assert plan["substantive_count"] == 7
+    written = write_changes(store, job, [{
+        "id": waiting["changes"][0]["id"],
+        "change": "extend",
+        "text": "Adds alerting details.",
+        "reason": "records new webhook behavior",
+    }])
+    assert written["written"] == 1
+    assert written["fan_in_exceeded"] is True
+
+
+@pytest.mark.parametrize("damage", ["corpus-removed", "settings-unreadable", "settings-removed"])
+def test_unreadable_saved_corpus_is_reported_as_unchecked_not_within_cap(tmp_path, damage):
+    import shutil
+
+    store, root, job = _vendor_job(tmp_path)
+    if damage == "corpus-removed":
+        shutil.rmtree(root)
+    elif damage == "settings-unreadable":
+        (store.directory / job / "placement.json").write_text("{not json", encoding="utf-8")
+    else:
+        (store.directory / job / "placement.json").unlink()
+
+    waiting = pending_changes(store, job, limit=10)
+
+    assert waiting["fan_in_exceeded"] is None
+    assert waiting["split_plans"] == []
+    assert waiting["fan_in_unchecked"]
+
+
+def test_default_splitter_matches_its_dense_embedder_form():
+    docs = _synthetic_topics()
+
+    default = split.plan_split("widgets/platform", docs)
+    dense = split.plan_split("widgets/platform", docs, embedder=split.tfidf_embed)
+
+    assert [c.documents for c in default.children] == [c.documents for c in dense.children]
+
+
+def test_body_text_is_read_only_for_targets_over_the_cap(tmp_path, monkeypatch):
+    from hivegen.records import Version
+
+    root = tmp_path / "corpus"
+    docs = _synthetic_topics()
+    cites = [
+        _write_doc_record(root / "sources" / "widgets", d.record, "v1", d.title, d.body)
+        for d in docs[:8]
+    ]
+    for name, held in (("widgets/small", cites[:3]), ("widgets/large", cites)):
+        c.card(root, name, "Concept card.", title=name, product="widgets",
+               sources=[{"kind": "record", "ref": cite} for cite in held])
+    reads: list[str] = []
+    monkeypatch.setattr(
+        Version, "body_text", property(lambda self: reads.append(self.record) or "")
+    )
+
+    small = split.plan_corpus_splits(root, scope="widgets", card="widgets/small")
+    assert small["fan_in_exceeded"] is False
+    assert reads == []
+
+    large = split.plan_corpus_splits(root, scope="widgets", card="widgets/large")
+    assert large["fan_in_exceeded"] is True
+    assert reads
 
 
 def test_new_concept_batch_exceeding_cap_emits_split_plan(tmp_path):

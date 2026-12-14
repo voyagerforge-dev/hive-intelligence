@@ -104,13 +104,12 @@ def pending_changes(store: JobStore, job_id: str,
         raise LadderError(f"the limit must be 1 or more, got {limit}")
     job = store.load(job_id)
     waiting = [d for d in state.placements(job.decisions) if state.waits_for_change(d)]
-    plans = split.job_fan_in_plans(store, job)
-    plans_by_target = {plan.target: plan for plan in plans}
+    fan_in = split.job_fan_in(store, job)
+    plans_by_target = {plan.target: plan for plan in fan_in.plans}
     return {"job": job_id, "count": len(waiting),
             "changes": [_waiting(d, plans_by_target) for d in waiting[:limit]],
             "not_listed": max(0, len(waiting) - limit),
-            "fan_in_exceeded": bool(plans),
-            "split_plans": [plan.to_dict() for plan in plans]}
+            **fan_in.report()}
 
 
 def _text(decision: Decision, given: Mapping[str, object], name: str) -> str:
@@ -229,11 +228,9 @@ def write_changes(store: JobStore, job_id: str,
         job = state.publish(store, job_id)
         store.publish(job_id)
     found = state.placements(job.decisions)
-    plans = split.job_fan_in_plans(store, job)
     return {"job": job_id, "written": written, "skipped": skipped, "disputed": disputed,
             "outcomes": state.counts(found)["outcomes"],
             "changes_waiting": sum(1 for d in found if state.waits_for_change(d)),
-            "fan_in_exceeded": bool(plans),
-            "split_plans": [plan.to_dict() for plan in plans],
+            **split.job_fan_in(store, job).report(),
             **state.unplaced_summary(job, limit=LIST_LIMIT),
             **ladder_counts(job)}
