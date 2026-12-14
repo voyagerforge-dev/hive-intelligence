@@ -1,10 +1,10 @@
-"""Entrypoint: `hiveserve serve --stdio` (MCP over stdio) or `--http` (REST + mounted MCP)."""
+"""Entrypoint: `hiveserve serve` (MCP/REST) and `hiveserve eval-deep` (multi-turn raw-source eval)."""
 from __future__ import annotations
 
 import argparse
 from contextlib import asynccontextmanager
 
-from hiveserve import ledger
+from hiveserve import deep_eval, ledger
 from hiveserve.app import build_rest_router
 from hiveserve.config import get_settings
 from hiveserve.mcp_app import FULL, RETRIEVAL, build_mcp, tool_profile
@@ -83,11 +83,19 @@ def build_http_app(settings):
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(prog="hiveserve")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    serve = sub.add_parser("serve")
+    serve = sub.add_parser("serve", help="Run the Hive MCP/REST server.")
     grp = serve.add_mutually_exclusive_group()
     grp.add_argument("--stdio", action="store_true")
     grp.add_argument("--http", action="store_true")
+    eval_deep = sub.add_parser(
+        "eval-deep",
+        help="Run multi-turn raw-source evaluation over live hive-serve retrieval tools.",
+    )
+    deep_eval.add_cli_arguments(eval_deep)
     args = parser.parse_args(argv)
+    if args.cmd == "eval-deep":
+        deep_eval.run_cli(args)
+        return
     settings = get_settings()
     transport = _choose_transport(args.http, args.stdio, settings)
     if transport == "http":

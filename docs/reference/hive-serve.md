@@ -14,6 +14,7 @@ Narrative version: [serving cards](../guides/serving-cards.md).
 ```bash
 hiveserve serve --http      # REST and MCP over streamable HTTP
 hiveserve serve --stdio     # MCP over stdio, for any client that speaks it
+hiveserve eval-deep <set>   # multi-turn raw-source evaluation (offline/CLI, not on the serving path)
 ```
 
 Both transports refuse to start without `CONCEPTS_DIR`, with an invalid or empty `TOOL_PROFILE`,
@@ -143,7 +144,8 @@ return exactly the eight retrieval tools.
 | `config.py` | typed settings |
 | `metrics.py` | Prometheus registry, instrumentation, TTL-cached corpus gauges |
 | `index.py` | emit `index.md` and render `links` and `related` into inline links. Not on the serving path |
-| `agent.py`, `eval.py`, `run_eval.py` | offline evaluation. **Not on the serving path** |
+| `agent.py`, `eval.py`, `run_eval.py` | single-turn offline evaluation. **Not on the serving path** |
+| `deep_eval.py` | multi-turn raw-source evaluation (`hiveserve eval-deep` / `python -m hiveserve.deep_eval`). **Not on the serving path** |
 | `calibrate.py` | [calibrating the relevance floor](#calibrating-the-relevance-floor) on labelled questions. **Not on the serving path** |
 
 Both doors call the transport-agnostic wrappers in `tools.py`. REST supplies only the concepts tree;
@@ -885,6 +887,20 @@ a collapse it had never observed, the same shape of false zero the answer and ju
 existed to prevent. Wrong-schema replies are not covered and are not meant to be: a wrong-schema
 reply is an unparseable selection naming no card ids, which stays a genuine retrieval miss by the
 rule above.
+
+### Multi-turn raw-source evaluation (`eval-deep`)
+
+`deep_eval.py` (`hiveserve eval-deep` / `python -m hiveserve.deep_eval`) runs multi-turn assistant
+conversations over the in-process retrieval tools (`list_concepts`, `find_concepts`, `get_card`,
+`resolve`, `find_db_objects`, `get_db_object`, `find_records`, `get_record`, and `get_asset` when
+`ASSETS_DIR` is set) and grades each conversation directly against raw source records resolved via
+`hivegen.records.Library` and/or safe relative corpus files.
+
+It enforces strict `CLIENTS_DIR` isolation when `--client` is omitted, a hard `--max-spend` USD
+circuit breaker, a per-turn tool-call cap, path-traversal checks on relative
+`raw_source_refs`, and `empty_model_roles` / malformed-judge refusal after writing `results.jsonl`,
+`summary.json`, and `report.md` (with `card_vs_raw_source_gaps`). See
+[evaluating a corpus](../guides/evaluating-a-corpus.md) for the scenario schema and CLI options.
 
 ## Internals
 

@@ -51,7 +51,7 @@ flagged where they appear.
 | `ASSETS_DIR` | empty | external [visual assets](hive-serve.md#visual-assets) outside the corpus Git repository, for `get_asset` and `get_card` asset notices. Empty disables visual asset serving cleanly. A value that is not a directory, or that equals, contains or sits inside `CONCEPTS_DIR`, `CLIENTS_DIR` or `RECORDS_DIR`, refuses at startup |
 | `EVAL_DIR` | empty | labelled eval sets, used by `run_eval` and `python -m hiveserve.calibrate`. No default: they ship with a corpus |
 | `LEDGER_DSN` | empty | **required** by the default `full` tool profile, and not read under `retrieval`. Postgres for the objective and memory ledger. **Not in git**: back it up |
-| `OKF_DATA_DIR` | `./.data` | non-ledger scratch, including `run_eval` reports |
+| `OKF_DATA_DIR` | `./.data` | non-ledger scratch, including `run_eval` reports and the default `hiveserve eval-deep` output (`deep-eval/<set-name>`) |
 | `HOST` | `127.0.0.1` | loopback by default, deliberately |
 | `PORT` | `8000` | |
 | `TRANSPORT` | `stdio` | `stdio` for direct MCP clients, or HTTP via `serve --http` |
