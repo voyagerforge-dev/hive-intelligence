@@ -36,8 +36,8 @@ def test_simhash_and_jaccard_exact_duplicate_and_determinism():
         "The dispatch queue SVC_EXPORT_PRINT validates outbound batch headers and verifies "
         "APP::1010 retry rules using service.param.depth before publishing messages to workers."
     )
-    sig_a = signature("space-a/guide.md", text)
-    sig_b = signature("space-b/guide.md", text)
+    sig_a = signature("space-a/guide.md", text, sha256="a" * 64)
+    sig_b = signature("space-b/guide.md", text, sha256="a" * 64)
     assert sig_a is not None and sig_b is not None
     assert sig_a.simhash == sig_b.simhash
     assert hamming_distance(sig_a.simhash, sig_b.simhash) == 0
@@ -241,3 +241,16 @@ def test_scan_stores_the_count_of_pairs_but_only_a_bounded_list(tmp_path):
     assert nd["count"] == pairs_total
     assert len(nd["pairs"]) == LIST_LIMIT
     assert nd["not_listed"] == pairs_total - LIST_LIMIT
+
+
+def test_exact_means_identical_bytes_not_identical_token_shingles():
+    text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu"
+    recased = text.upper().replace(" ", ",  ")
+    same = signature("a/one.md", text, sha256="1" * 64)
+    shouting = signature("b/two.md", recased, sha256="2" * 64)
+    assert same is not None and shouting is not None
+
+    (pair,) = find_near_duplicates([same, shouting])
+
+    assert pair.jaccard == 1.0
+    assert pair.exact is False

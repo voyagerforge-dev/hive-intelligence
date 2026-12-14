@@ -420,8 +420,8 @@ Masking is a guard, not a proof. Review records from client files before you com
 `extract` and `extract_documents` read the files that the `document` handler claimed in these
 formats: DOCX, PDF, HTML, Markdown, plain text, and explicitly pinned JSON files. They also read the text and tables of each PPTX
 file, although the `diagram` handler claims it. The `document` handler also claims DOC and MHTML
-files. The summary lists these files under `not_extracted_yet`. Pinned JSON files are formatted
-natively into fenced `json` code-block records with the same secret masking and source check,
+files. The summary lists these files under `not_extracted_yet`. Pinned JSON files are kept as
+written in fenced `json` code-block records with the same secret masking and source check,
 without requiring Docling. For PDF records, `pdf_clean.py` also normalizes spaced technical
 identifiers (such as spaces around `_` and `::`) before writing `text.md` and `rows.jsonl` while
 preserving Markdown emphasis and horizontal rules. DOC extraction, and an exact check

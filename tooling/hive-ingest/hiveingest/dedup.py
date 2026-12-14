@@ -54,7 +54,10 @@ class DocumentSignature:
 
 @dataclass(frozen=True)
 class NearDuplicate:
-    """One flagged near-duplicate pair verified by exact shingle Jaccard similarity."""
+    """One flagged near-duplicate pair verified by exact shingle Jaccard similarity.
+
+    `exact` is True only when both files carry the same sha256, so it means identical bytes.
+    """
 
     left: str
     right: str
@@ -219,7 +222,7 @@ def find_near_duplicates(
             continue
         score = jaccard_similarity(left.shingles, right.shingles)
         if score >= threshold:
-            found.append(NearDuplicate(left.doc_id, right.doc_id, score, dist, score == 1.0))
+            found.append(NearDuplicate(left.doc_id, right.doc_id, score, dist, False))
 
     found.sort(key=lambda item: (-item.jaccard, item.left, item.right))
     return found

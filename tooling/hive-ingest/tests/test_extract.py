@@ -564,3 +564,20 @@ def test_a_pinned_json_record_keeps_the_source_text(store, tmp_path):
     (row,) = summary["documents"]["listed"]
     text = (directory(store, job, row) / "text.md").read_text(encoding="utf-8")
     assert source in text
+
+
+def test_a_pinned_json_record_with_windows_line_endings_has_clean_fences(store, tmp_path):
+    root = tmp_path / "json-crlf"
+    b.write(root / "crlf.json", '{\r\n  "a": 1,\r\n  "b": "x"\r\n}\r\n')
+    b.write(root / "hive-ingest-routing.toml",
+            '[[pin]]\npath = "crlf.json"\nhandler = "document"\n')
+
+    job = scanned(store, root)
+    no_reader = DoclingReader(None, LocalDocling(version=lambda: None))
+    summary = extract_documents(store, job, no_reader, namespace="acme")
+
+    assert (summary["extracted"], summary["failed"]["count"]) == (1, 0)
+    (row,) = summary["documents"]["listed"]
+    text = (directory(store, job, row) / "text.md").read_bytes().decode("utf-8")
+    assert "\r" not in text
+    assert '```json\n{\n  "a": 1,\n  "b": "x"\n}\n```' in text

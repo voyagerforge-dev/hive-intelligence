@@ -50,8 +50,9 @@ def _upload(data: bytes, fmt: str) -> tuple[bytes, str]:
 
 def _json_document(data: bytes, entry: ledger.Entry) -> dict[str, object]:
     """Build a minimal DoclingDocument for a valid JSON file pinned to the document handler."""
-    formatted = decoded(data)
-    json.loads(formatted)
+    source = decoded(data)
+    json.loads(source)
+    text = source.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n")
     stem = Path(shown(entry["path"])).stem.strip() or "Document"
     return {
         "schema_name": "DoclingDocument",
@@ -89,8 +90,8 @@ def _json_document(data: bytes, entry: ledger.Entry) -> dict[str, object]:
                 "content_layer": "body",
                 "label": "code",
                 "code_language": "json",
-                "text": formatted,
-                "orig": formatted,
+                "text": text,
+                "orig": text,
                 "prov": [],
             },
         ],
