@@ -16,7 +16,6 @@ from hiveserve.candidates import (
 )
 from hiveserve.ranking import matching_words, tokenize
 from hiveserve.record_bridge import (
-    DEFAULT_RECORD_NOTICE_MAX_BYTES,
     available_card_records,
     format_available_records_notice,
 )
@@ -210,16 +209,13 @@ def get_card_text(
     *,
     assets_dir=None,
     records_dir=None,
-    record_notice_max_bytes: int = DEFAULT_RECORD_NOTICE_MAX_BYTES,
 ) -> str:
     text = get_card(concepts_dir, card_id, clients_dir)
     if text is None:
         return f"No card found with id '{card_id}'."
     card_client = client_of_id(card_id)
     want_assets = bool(assets_dir)
-    want_records = bool(
-        record_notice_max_bytes > 0 and (records_dir or (card_client is not None and clients_dir))
-    )
+    want_records = bool(records_dir or (card_client is not None and clients_dir))
     if not want_assets and not want_records:
         return text
     try:
@@ -245,9 +241,7 @@ def get_card_text(
             logger.warning("no source record notice for card %r", card_id, exc_info=True)
         else:
             if summaries:
-                notice = format_available_records_notice(
-                    summaries, max_bytes=record_notice_max_bytes
-                )
+                notice = format_available_records_notice(summaries)
                 if notice:
                     notices.append(notice)
     if not notices:

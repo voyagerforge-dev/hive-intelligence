@@ -38,7 +38,7 @@ from hivegen.records import (
 from hiveserve import dbobjects
 
 MAX_LIMIT = 100
-DEFAULT_AUTO_INLINE_MAX_BYTES = 16_000
+DEFAULT_AUTO_INLINE_MAX_BYTES = 16 * 1024
 RecordMode = Literal["auto", "outline", "full"]
 TableFormat = Literal["markdown", "json"]
 _VALID_MODES = ("auto", "outline", "full")
@@ -319,19 +319,24 @@ def _md_cell(value: object) -> str:
     return _collapse_cell(value).replace("|", "\\|")
 
 
+def _row_label(row: dict[str, Any]) -> str:
+    return str(row.get("id", "")).rpartition("#")[2]
+
+
 def _render_table_markdown(
     declared_columns: object,
     rows: Sequence[dict[str, Any]],
     offset: int,
     max_chars: int | None,
 ) -> tuple[str, list[dict[str, Any]], int | None]:
-    """Render rows of a table as Markdown pipe table (>=3 cols or 1 col) or key: value bullets (2 cols)."""
+    """Render rows of a table as a Markdown pipe table (any count of columns but two, with the
+    row id first) or `[row id] key: value` bullets (two columns)."""
     cols = _table_columns(declared_columns, rows)
     if not rows or offset >= len(rows):
         if len(cols) == 2 or not cols:
             return "", [], None
-        header = "| " + " | ".join(_md_cell(c) for c in cols) + " |"
-        sep = "|" + "|".join("---" for _ in cols) + "|"
+        header = "| row | " + " | ".join(_md_cell(c) for c in cols) + " |"
+        sep = "|" + "|".join("---" for _ in range(len(cols) + 1)) + "|"
         return f"{header}\n{sep}", [], None
 
     page_rows: list[dict[str, Any]] = []
@@ -344,11 +349,11 @@ def _render_table_markdown(
             key = _collapse_cell(fields.get(k_col, ""))
             val = _collapse_cell(fields.get(v_col, ""))
             if key and val:
-                line = f"- {key}: {val}"
+                line = f"- [{_row_label(row)}] {key}: {val}"
             elif key:
-                line = f"- {key}"
+                line = f"- [{_row_label(row)}] {key}"
             else:
-                line = f"- {val}"
+                line = f"- [{_row_label(row)}] {val}"
             added = len(line) + (1 if lines else 0)
             if page_rows and max_chars is not None and used + added > max_chars:
                 break
@@ -359,13 +364,14 @@ def _render_table_markdown(
         next_offset = reached if reached < len(rows) else None
         return "\n".join(lines), page_rows, next_offset
 
-    header = "| " + " | ".join(_md_cell(c) for c in cols) + " |"
-    sep = "|" + "|".join("---" for _ in cols) + "|"
+    header = "| row | " + " | ".join(_md_cell(c) for c in cols) + " |"
+    sep = "|" + "|".join("---" for _ in range(len(cols) + 1)) + "|"
     lines = [header, sep]
     used = len(header) + 1 + len(sep)
     for row in rows[offset:]:
         fields = row.get("fields") or {}
-        line = "| " + " | ".join(_md_cell(fields.get(c, "")) for c in cols) + " |"
+        cells = [_md_cell(_row_label(row)), *(_md_cell(fields.get(c, "")) for c in cols)]
+        line = "| " + " | ".join(cells) + " |"
         added = 1 + len(line)
         if page_rows and max_chars is not None and used + added > max_chars:
             break
@@ -383,7 +389,6 @@ def _whole(
     max_chars: int,
     *,
     mode: RecordMode = "auto",
-    auto_inline_max_bytes: int = DEFAULT_AUTO_INLINE_MAX_BYTES,
 ) -> dict:
     """The outline or full text of a document, outline of a spreadsheet, or diagram whole."""
     header = version.header
@@ -415,7 +420,7 @@ def _whole(
             return {**outline, "text_bytes": text_bytes}
 
         # mode == "auto": inline full clean body when within the byte threshold and page budget.
-        if offset == 0 and text_bytes <= auto_inline_max_bytes and len(body) <= max_chars:
+        if offset == 0 and text_bytes <= DEFAULT_AUTO_INLINE_MAX_BYTES and len(body) <= max_chars:
             return {
                 **outline,
                 "text": body,
@@ -429,7 +434,7 @@ def _whole(
             "inline_full": False,
             "hint": (
                 f"Document body is {text_bytes} bytes (auto-inline threshold is "
-                f"{auto_inline_max_bytes} bytes). Pass mode='full' to read paged full text "
+                f"{DEFAULT_AUTO_INLINE_MAX_BYTES} bytes). Pass mode='full' to read paged full text "
                 f"(up to {max_chars} chars per page) or sections=[...] to fetch specific "
                 f"sections/tables in one call."
             ),
@@ -501,7 +506,6 @@ def _format_multi_element(
     *,
     requested_set: set[str],
     table_format: TableFormat,
-    max_chars: int,
 ) -> str:
     data = element.data
     if element.type == "section":
@@ -509,42 +513,18 @@ def _format_multi_element(
         label = f" ({title})" if title else ""
         body = _section_without_requested(version, anchor, requested_set)
         return f"=== {version.cite}#{anchor}{label} ===\n{body}"
-    if element.type == "table":
-        caption = str(data.get("caption") or "").strip()
-        label = f"Table: {caption}" if caption else "Table"
-        rows = [{"id": r["id"], "fields": r.get("fields")}
-                for r in version.rows_of_table(str(data["id"]))]
-        if table_format == "markdown":
-            rendered, _, _ = _render_table_markdown(data.get("columns"), rows, 0, None)
-            columns = _table_columns(data.get("columns"), rows)
-            if len(columns) == 2:
-                rendered = f"Columns: {', '.join(columns)}\n{rendered}"
-        else:
-            rendered = json.dumps(rows, ensure_ascii=False)
-        return f"=== {version.cite}#{anchor} ({label}) ===\n{rendered}"
-    if element.type == "column row":
-        cols = ", ".join(str(c) for c in (data.get("columns") or ()))
-        return f"=== {version.cite}#{anchor} (Table columns) ===\n{cols}"
-    if element.type == "row":
-        fields = data.get("fields") or {}
-        if table_format == "markdown":
-            rendered = "\n".join(f"- {k}: {_collapse_cell(v)}" for k, v in fields.items())
-        else:
-            rendered = json.dumps(fields, ensure_ascii=False)
-        return f"=== {version.cite}#{anchor} (Table row) ===\n{rendered}"
-    if element.type == "figure":
-        parts = []
-        if data.get("caption"):
-            parts.append(f"Caption: {data['caption']}")
-        labels = [str(t) for t in (data.get("text") or ()) if str(t).strip()]
-        if labels:
-            parts.append("Text: " + "; ".join(labels))
-        if not parts and data.get("reason"):
-            parts.append(str(data["reason"]))
-        return f"=== {version.cite}#{anchor} (Figure) ===\n" + "\n".join(parts)
-    return f"=== {version.cite}#{anchor} ({element.type}) ===\n" + json.dumps(
-        data, ensure_ascii=False, default=str
-    )
+    caption = str(data.get("caption") or "").strip()
+    label = f"Table: {caption}" if caption else "Table"
+    rows = [{"id": r["id"], "fields": r.get("fields")}
+            for r in version.rows_of_table(str(data["id"]))]
+    if table_format == "markdown":
+        rendered, _, _ = _render_table_markdown(data.get("columns"), rows, 0, None)
+        columns = _table_columns(data.get("columns"), rows)
+        if len(columns) == 2:
+            rendered = f"Columns: {', '.join(columns)}\n{rendered}"
+    else:
+        rendered = json.dumps(rows, ensure_ascii=False)
+    return f"=== {version.cite}#{anchor} ({label}) ===\n{rendered}"
 
 
 def _multi_sections(
@@ -554,32 +534,34 @@ def _multi_sections(
     *,
     table_format: TableFormat,
 ) -> dict[str, Any]:
-    prefix = f"{version.cite}#"
-    normalized: list[str] = []
-    for raw in sections:
-        cleaned = raw.strip()
-        if cleaned.startswith(prefix):
-            cleaned = cleaned[len(prefix):]
-        elif cleaned.startswith("#"):
-            cleaned = cleaned[1:]
-        if cleaned:
-            normalized.append(cleaned)
-    wanted_anchors = list(dict.fromkeys(normalized))
+    wanted_anchors = list(dict.fromkeys(item.strip() for item in sections))
 
     resolved: list[tuple[str, Element]] = []
     unknown: list[str] = []
+    unsupported: list[str] = []
     for anchor in wanted_anchors:
         try:
-            resolved.append((anchor, version.element(anchor)))
+            element = version.element(anchor)
         except Unresolved:
             unknown.append(anchor)
+            continue
+        if element.type in ("section", "table"):
+            resolved.append((anchor, element))
+        else:
+            unsupported.append(anchor)
 
     if not resolved:
-        return {
-            "found": False,
-            "reason": f"unknown section/element id(s) in {version.cite}: {', '.join(unknown)}",
-            "unknown_sections": unknown,
-        }
+        reasons = []
+        if unknown:
+            reasons.append(f"unknown section/table id(s) in {version.cite}: {', '.join(unknown)}")
+        if unsupported:
+            reasons.append(f"not a section or table: {', '.join(unsupported)}")
+        found: dict[str, Any] = {"found": False, "reason": "; ".join(reasons)}
+        if unknown:
+            found["unknown_sections"] = unknown
+        if unsupported:
+            found["unsupported_sections"] = unsupported
+        return found
 
     requested_set = {anchor for anchor, _ in resolved}
     parts: list[str] = []
@@ -589,15 +571,10 @@ def _multi_sections(
     used = 0
 
     for idx, (anchor, element) in enumerate(resolved):
-        if element.type in ("table", "row"):
+        if element.type == "table":
             has_table = True
         block = _format_multi_element(
-            version,
-            anchor,
-            element,
-            requested_set=requested_set,
-            table_format=table_format,
-            max_chars=max_chars,
+            version, anchor, element, requested_set=requested_set, table_format=table_format
         )
         sep = 2 if parts else 0
         if used + sep + len(block) <= max_chars:
@@ -625,6 +602,8 @@ def _multi_sections(
         result["truncated_sections"] = truncated
     if unknown:
         result["unknown_sections"] = unknown
+    if unsupported:
+        result["unsupported_sections"] = unsupported
     return result
 
 
@@ -636,7 +615,6 @@ def _content(
     *,
     mode: RecordMode = "auto",
     table_format: TableFormat = "markdown",
-    auto_inline_max_bytes: int = DEFAULT_AUTO_INLINE_MAX_BYTES,
 ) -> dict:
     data = element.data
     match element.type:
@@ -646,7 +624,6 @@ def _content(
                 offset,
                 max_chars,
                 mode=mode,
-                auto_inline_max_bytes=auto_inline_max_bytes,
             )
         case "section":
             return _section(version, element, offset, max_chars)
@@ -681,7 +658,6 @@ def get(
     mode: RecordMode = "auto",
     sections: list[str] | None = None,
     table_format: TableFormat = "markdown",
-    auto_inline_max_bytes: int = DEFAULT_AUTO_INLINE_MAX_BYTES,
 ) -> dict:
     """One element, multiple elements, or one version of a record, by id, as `client` sees it.
 
@@ -746,6 +722,5 @@ def get(
         max_chars,
         mode=mode,
         table_format=table_format,
-        auto_inline_max_bytes=auto_inline_max_bytes,
     )
     return {**found, **{k: v for k, v in content.items() if v is not None}}

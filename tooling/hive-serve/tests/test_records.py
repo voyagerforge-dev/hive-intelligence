@@ -199,20 +199,21 @@ def test_a_section_too_long_for_one_answer_is_paged_and_loses_nothing():
 
 
 def test_a_table_comes_as_markdown_by_default_and_json_on_request():
-    # Default table_format="markdown" renders compact pipe table (>=3 columns) with paging.
+    # Default table_format="markdown" renders a compact pipe table, row id first, with paging.
     md = get(f"{DESIGN}@v1.10#t1")
     assert md["columns"] == ["Part", "Queue name", "Handler"]
     assert md["table_format"] == "markdown"
     assert md["row_count"] == 4
     assert "rows" not in md
-    assert "| Part | Queue name | Handler |" in md["text"]
-    assert "| sprocket | WID_SPROCKET_QUEUE | StoreSprocketBatch |" in md["text"]
+    assert "| row | Part | Queue name | Handler |" in md["text"]
+    assert "| t1.r1 | sprocket | WID_SPROCKET_QUEUE | StoreSprocketBatch |" in md["text"]
+    assert "| t1.r4 | " in md["text"]
     assert "next_offset" not in md
     md_pages, offset = [], 0
     while offset is not None:
         page = get(f"{DESIGN}@v1.10#t1", offset=offset, max_chars=120)
         assert page["table_format"] == "markdown" and page["row_count"] == 4
-        assert page["text"].startswith("| Part | Queue name | Handler |\n|---|---|---|\n")
+        assert page["text"].startswith("| row | Part | Queue name | Handler |\n|---|---|---|---|\n")
         md_pages.append(page["text"])
         offset = page.get("next_offset")
     assert len(md_pages) > 1
@@ -262,12 +263,13 @@ def test_two_column_table_renders_as_key_value_bullets_in_markdown_mode(tmp_path
     md = records.get(tmp_path / "shared", "", "widget/doc/params@v1#t1")
     assert md["found"] is True
     assert md["table_format"] == "markdown"
-    assert md["text"] == "- service.param.depth: 5\n- onError: RESET_ON_ERROR"
+    assert md["text"] == "- [t1.r1] service.param.depth: 5\n- [t1.r2] onError: RESET_ON_ERROR"
 
     multi = records.get(tmp_path / "shared", "", "widget/doc/params@v1", sections=["t1"])
     assert multi["found"] is True
     assert multi["text"].endswith(
-        "Columns: Parameter, Default\n- service.param.depth: 5\n- onError: RESET_ON_ERROR")
+        "Columns: Parameter, Default\n"
+        "- [t1.r1] service.param.depth: 5\n- [t1.r2] onError: RESET_ON_ERROR")
 
     raw = records.get(tmp_path / "shared", "", "widget/doc/params@v1#t1", table_format="json")
     assert raw["table_format"] == "json"
@@ -337,6 +339,28 @@ def test_get_record_mode_auto_inlines_small_doc_and_falls_back_to_outline_for_la
     assert "".join(pages) == body
 
 
+@pytest.mark.parametrize("size, inlined", [(16 * 1024, True), (16 * 1024 + 1, False)])
+def test_auto_mode_inlines_a_body_of_up_to_16_kib_and_no_more(tmp_path, size, inlined):
+    doc_dir = tmp_path / "shared" / "widget" / "documents" / "edge" / "v1"
+    doc_dir.mkdir(parents=True)
+    (doc_dir / "record.yaml").write_text(
+        "type: document-record\nid: widget/doc/edge\nversion: v1\ncite: widget/doc/edge@v1\n"
+        "source:\n  files: [edge.md]\nsections: []\ntables: []\nfigures: []\n",
+        encoding="utf-8",
+    )
+    head = "## 1 Edge {#edge}\n\n"
+    body = head + "x" * (size - len(head) - 1) + "\n"
+    assert len(body.encode("utf-8")) == size
+    (doc_dir / "text.md").write_text(f"---\nid: widget/doc/edge\n---\n\n{body}", encoding="utf-8")
+    (doc_dir / "rows.jsonl").write_text("", encoding="utf-8")
+    (doc_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+
+    found = records.get(tmp_path / "shared", "", "widget/doc/edge@v1")
+    assert found["inline_full"] is inlined
+    assert ("text" in found) is inlined
+    assert found["text_bytes"] == size
+
+
 def test_get_record_multi_section_fetch_order_truncation_unknown_and_scope():
     # Fetches multiple sections + table in requested order with per-element headers.
     multi = get(f"{DESIGN}@v1.10", sections=["purpose", "paint-curing", "t1"])
@@ -348,7 +372,7 @@ def test_get_record_multi_section_fetch_order_truncation_unknown_and_scope():
     assert "unknown_sections" not in multi
     text = multi["text"]
     assert text.index("#purpose") < text.index("#paint-curing") < text.index("#t1")
-    assert "| sprocket | WID_SPROCKET_QUEUE | StoreSprocketBatch |" in text
+    assert "| t1.r1 | sprocket | WID_SPROCKET_QUEUE | StoreSprocketBatch |" in text
 
     # Same call with table_format="json" renders table as JSON inside multi-section response.
     multi_json = get(f"{DESIGN}@v1.10", sections=["purpose", "t1"], table_format="json")
@@ -372,6 +396,14 @@ def test_get_record_multi_section_fetch_order_truncation_unknown_and_scope():
     all_unknown = get(f"{DESIGN}@v1.10", sections=["ghost-1", "ghost-2"])
     assert all_unknown["found"] is False
     assert all_unknown["unknown_sections"] == ["ghost-1", "ghost-2"]
+
+    # Only bare section and table ids are accepted: other elements and prefixed spellings are not.
+    mixed = get(f"{DESIGN}@v1.10", sections=["purpose", "t1.r1"])
+    assert mixed["sections_returned"] == ["purpose"]
+    assert mixed["unsupported_sections"] == ["t1.r1"]
+    prefixed = get(f"{DESIGN}@v1.10", sections=["#purpose", f"{DESIGN}@v1.10#purpose"])
+    assert prefixed["found"] is False
+    assert prefixed["unknown_sections"] == ["#purpose", f"{DESIGN}@v1.10#purpose"]
 
     # Out-of-scope client record with sections=[...] never leaks existence.
     out_of_scope = get(f"{DESIGN}@v1.10", client="beta", sections=["purpose"])

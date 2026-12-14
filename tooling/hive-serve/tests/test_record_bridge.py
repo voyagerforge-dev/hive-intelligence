@@ -117,10 +117,6 @@ def test_get_card_is_byte_for_byte_unchanged_when_records_disabled_or_uncited(tm
     # Disabled (records_dir=None or "") -> byte-for-byte unchanged.
     assert tools.get_card_text(concepts, "widget/cited") == cited_raw
     assert tools.get_card_text(concepts, "widget/cited", records_dir="") == cited_raw
-    # Disabled via record_notice_max_bytes=0 -> byte-for-byte unchanged.
-    assert tools.get_card_text(
-        concepts, "widget/cited", records_dir=shared, record_notice_max_bytes=0
-    ) == cited_raw
     # Enabled, but card cites no resolvable source records -> byte-for-byte unchanged.
     assert tools.get_card_text(concepts, "widget/uncited", records_dir=shared) == uncited_raw
 
@@ -222,8 +218,7 @@ def test_precomputed_record_yaml_metadata_avoids_reparsing_text_md(tmp_path):
     assert "A5" not in out  # Capped at 4 anchors per record in the notice.
 
 
-def test_notice_reflects_a_record_changed_on_disk_and_reuses_summaries_otherwise(
-        tmp_path, monkeypatch):
+def test_notice_reflects_a_record_changed_on_disk(tmp_path):
     concepts, shared = tmp_path / "concepts", tmp_path / "records"
     cite = _write_doc_record(
         shared / "widget", "widget", "cached", "v1",
@@ -233,21 +228,12 @@ def test_notice_reflects_a_record_changed_on_disk_and_reuses_summaries_otherwise
     first = tools.get_card_text(concepts, "widget/card", records_dir=shared)
     assert "2.0 KB" in first and "FIRST_ANCHOR" in first
 
-    built = []
-    original = record_bridge._build_summary
-    monkeypatch.setattr(
-        record_bridge, "_build_summary", lambda version: built.append(version) or original(version)
-    )
-    assert tools.get_card_text(concepts, "widget/card", records_dir=shared) == first
-    assert built == []
-
     _write_doc_record(
         shared / "widget", "widget", "cached", "v1",
         precomputed_text_bytes=5120, precomputed_anchors=["SECOND_ANCHOR"],
     )
     changed = tools.get_card_text(concepts, "widget/card", records_dir=shared)
     assert "5.0 KB" in changed and "SECOND_ANCHOR" in changed and "FIRST_ANCHOR" not in changed
-    assert len(built) == 1
 
 
 def test_fallback_strips_yaml_frontmatter_markdown_anchors_and_figure_ocr(tmp_path):
@@ -332,14 +318,12 @@ def test_notice_enforces_12_record_and_2500_byte_hard_caps_with_overflow_line(tm
     assert "... and " in notice_full
     assert "find_records" in notice_full and "get_record" in notice_full
 
-    # Custom tighter cap also strictly respected.
-    tight_full = tools.get_card_text(
-        concepts, "widget/mega", records_dir=shared, record_notice_max_bytes=450
+    # A tighter byte budget is strictly respected by the formatter.
+    summaries = record_bridge.available_card_records(
+        shared, None, {"sources": cites}
     )
-    tight_notice = "Available source records" + tight_full.split(
-        "Available source records", 1
-    )[1].rstrip("\n")
-    assert len(tight_notice.encode("utf-8")) <= 450
+    tight_notice = record_bridge.format_available_records_notice(summaries, max_bytes=450)
+    assert 0 < len(tight_notice.encode("utf-8")) <= 450
     assert "... and " in tight_notice
 
 
@@ -436,8 +420,6 @@ def test_stdio_mcp_end_to_end_card_bridge_and_get_record(tmp_path):
         "CONCEPTS_DIR": str(concepts),
         "CLIENTS_DIR": str(CLIENTS_FIXTURES),
         "RECORDS_DIR": str(shared),
-        "RECORD_AUTO_INLINE_MAX_BYTES": "16000",
-        "RECORD_NOTICE_MAX_BYTES": "2500",
     }
 
     async def session_fn(s):

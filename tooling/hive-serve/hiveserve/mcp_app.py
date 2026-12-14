@@ -167,14 +167,7 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         resolvable source records, appends a bounded plain-text `Available source records` notice
         listing size, table count, top sections and technical anchors for inspection with
         `get_record` or `find_records`."""
-        return tools.get_card_text(
-            cdir,
-            card_id,
-            cldir,
-            assets_dir=adir,
-            records_dir=rdir,
-            record_notice_max_bytes=settings.record_notice_max_bytes,
-        )
+        return tools.get_card_text(cdir, card_id, cldir, assets_dir=adir, records_dir=rdir)
 
     @mcp.tool(**_read_only("Resolve Card Bundle"))
     @track_tool("resolve")
@@ -224,7 +217,7 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         For whole document records (no `#<element>`):
         - `mode="auto"` (default): returns the full clean body (`text`) plus the `sections`/
           `tables`/`figures` outline (`inline_full: true`) in one call when the body fits within
-          `RECORD_AUTO_INLINE_MAX_BYTES` (default 16 KB); otherwise returns the outline with
+          16 KB (16,384 bytes); otherwise returns the outline with
           `text_bytes`, `inline_full: false` and a hint to pass `mode="full"` or `sections=[...]`.
         - `mode="full"`: returns paged full document text (`offset`, up to `MAX_CHARS`).
         - `mode="outline"`: returns the outline only.
@@ -234,7 +227,7 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         `truncated_sections`).
 
         For tables (`#t1` or tables in `sections`): `table_format="markdown"` (default) renders
-        compact Markdown pipe tables (>=3 columns) or `key: value` bullet lines (2 columns);
+        compact Markdown pipe tables (a leading `row` column holds the row id) or `- [row id] key: value` bullet lines (2 columns);
         `table_format="json"` preserves the raw JSON row array.
 
         `newest_versions` says whether a newer version exists. If the answer holds `next_offset`,
@@ -250,7 +243,6 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
             mode=mode,
             sections=sections,
             table_format=table_format,
-            auto_inline_max_bytes=settings.record_auto_inline_max_bytes,
         )
 
     @mcp.tool(**_read_only("Get Visual Asset"), structured_output=False)

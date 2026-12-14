@@ -165,7 +165,7 @@ def _doc_meta(version: Version) -> tuple[int, tuple[str, ...]]:
     return final_bytes, final_anchors
 
 
-def _build_summary(version: Version) -> RecordSummary:
+def _summarize_version(version: Version) -> RecordSummary:
     if version.kind == DOC:
         text_bytes, anchors = _doc_meta(version)
         tables = version.listed("tables")
@@ -210,34 +210,6 @@ def _build_summary(version: Version) -> RecordSummary:
         extra_meta=extra,
         client=version.client,
     )
-
-
-_SUMMARY_CACHE_MAX = 1024
-_summary_cache: dict[tuple[Any, ...], RecordSummary] = {}
-
-
-def _stamp(path: Path) -> tuple[int, int] | None:
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    return stat.st_mtime_ns, stat.st_size
-
-
-def _summarize_version(version: Version) -> RecordSummary:
-    """Summarize a record, reusing the summary while its files are unchanged on disk."""
-    path = version.location.path
-    stamps = tuple(_stamp(path.with_name(name)) for name in (path.name, TEXT, ROWS))
-    if stamps[0] is None:
-        return _build_summary(version)
-    key = (path, version.client, *stamps)
-    cached = _summary_cache.get(key)
-    if cached is None:
-        cached = _build_summary(version)
-        if len(_summary_cache) >= _SUMMARY_CACHE_MAX:
-            _summary_cache.clear()
-        _summary_cache[key] = cached
-    return cached
 
 
 def available_card_records(
@@ -323,7 +295,7 @@ def format_available_records_notice(
     max_bytes: int = DEFAULT_RECORD_NOTICE_MAX_BYTES,
 ) -> str:
     """Format the bounded plain-text source records notice appended to `get_card`."""
-    if not summaries or max_bytes <= 0:
+    if not summaries:
         return ""
     header = "Available source records (call get_record or find_records to inspect):"
     if not _fits([header], max_bytes):
