@@ -9,6 +9,8 @@ import json
 from collections import Counter
 from collections.abc import Sequence
 
+from hivegen.records import DOC
+
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import (
     CARD_OVERRIDE,
@@ -19,14 +21,13 @@ from hiveingest.ladder import (
     FAILED_CHECK,
     JEV,
     NEW_CONCEPT,
-    OPEN,
     PERSON,
     PLACEMENT,
     WAITING_CLAUDE,
     Decision,
 )
+from hiveingest.placement import elements
 from hiveingest.placement.identifiers import GAP, HOLDINGS, UNKNOWN
-from hiveingest.records import DOCUMENTS, MAPPINGS, TABLES, Records
 
 LEDGER = "placements.jsonl"
 
@@ -159,33 +160,25 @@ def counts(decisions: Sequence[Decision]) -> dict[str, object]:
             "outcomes": dict(sorted(stands.items()))}
 
 
-def _extracted_cites(job: Job, kind: str) -> list[str]:
-    records = Records(job.ledger_path.parent, kind)
-    return sorted(str(records.header(version)["cite"]) for version in records.all())
-
-
 def unplaced_summary(job: Job, *, limit: int = 10) -> dict[str, object]:
     """Compare extracted document/mapping/table records against placement decisions.
 
-    Any extracted record that was neither placed, explicitly excluded, nor settled as duplicate is
-    surfaced deterministically so partial placement cannot silently appear complete.
+    A record is placed only when every element of it that holds text to place has a decided
+    placement: a card, a new concept, a duplicate or an exclusion. An element that is open, waits
+    for the card writer or waits for a person is not placed, so partial placement cannot silently
+    appear complete.
     """
-    docs = _extracted_cites(job, DOCUMENTS)
-    mappings = _extracted_cites(job, MAPPINGS)
-    tables = _extracted_cites(job, TABLES)
-    all_records = sorted((*docs, *mappings, *tables))
-
-    accounted = {
-        d.ref.partition("#")[0]
-        for d in placements(job.decisions)
-        if d.ref and d.status != OPEN
-    }
-    unplaced_docs = [cite for cite in docs if cite not in accounted]
-    unplaced_recs = [cite for cite in all_records if cite not in accounted]
+    held = elements.placeable(job.ledger_path.parent)
+    decided = {d.ref for d in placements(job.decisions) if d.status == DECIDED}
+    unplaced = {kind: sorted(cite for cite, ids in found.items() if not decided.issuperset(ids))
+                for kind, found in held.items()}
+    total = sum(len(found) for found in held.values())
+    unplaced_docs = unplaced[DOC]
+    unplaced_recs = sorted(cite for cites in unplaced.values() for cite in cites)
     return {
-        "extracted_records": len(all_records),
-        "placed_records": len(all_records) - len(unplaced_recs),
-        "placement_complete": len(all_records) > 0 and len(unplaced_recs) == 0,
+        "extracted_records": total,
+        "placed_records": total - len(unplaced_recs),
+        "placement_complete": total > 0 and not unplaced_recs,
         "unplaced_documents": {
             "count": len(unplaced_docs),
             "listed": unplaced_docs[:limit],

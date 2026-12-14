@@ -16,7 +16,6 @@ from hiveapispec.run import RunError
 from hiveingest import queues
 from hiveingest.apispec import ApiSpecError, run_apispec
 from hiveingest.bloat.restore import restore
-from hiveingest.dedup import DEFAULT_THRESHOLD
 from hiveingest.diagram.extract import DiagramError, extract_diagrams, list_diagram_elements
 from hiveingest.diagram.transcribe import (
     PENDING_LIMIT,
@@ -83,12 +82,6 @@ def _parser() -> argparse.ArgumentParser:
     scan = commands.add_parser("scan", help="inventory every file of a folder into a new job")
     scan.add_argument("folder")
     scan.add_argument("--routing", help="routing file that replaces the folder's own")
-    scan.add_argument(
-        "--near-duplicate-threshold",
-        type=float,
-        default=DEFAULT_THRESHOLD,
-        help=f"exact shingle Jaccard floor for flagging near-duplicates (default {DEFAULT_THRESHOLD})",
-    )
     report = commands.add_parser("coverage", help="the summary of a job; fails if it has a hole")
     report.add_argument("job")
     extract = commands.add_parser("extract", help="make document records from the files of a job")
@@ -291,12 +284,7 @@ def _configured_reader(args: argparse.Namespace) -> DoclingReader:
 
 def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "scan":
-        return scan_folder(
-            args.folder,
-            store,
-            args.routing,
-            near_duplicate_threshold=args.near_duplicate_threshold,
-        )
+        return scan_folder(args.folder, store, args.routing)
     if args.command == "extract":
         reader = _configured_reader(args)
         return extract_documents(store, args.job, reader, args.namespace, args.paths or None)

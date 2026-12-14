@@ -539,7 +539,7 @@ def test_a_pinned_json_file_extracts_into_a_masked_document_record_without_docli
 
     out = directory(store, job, row)
     text = (out / "text.md").read_text(encoding="utf-8")
-    assert "```json\n" in text
+    assert "```\n" in text
     assert "SVC_EXPORT_PRINT" in text
     assert "APP::1010" in text
     assert "{#export-config}" in text
@@ -580,4 +580,4 @@ def test_a_pinned_json_record_with_windows_line_endings_has_clean_fences(store, 
     (row,) = summary["documents"]["listed"]
     text = (directory(store, job, row) / "text.md").read_bytes().decode("utf-8")
     assert "\r" not in text
-    assert '```json\n{\n  "a": 1,\n  "b": "x"\n}\n```' in text
+    assert '```\n{\n  "a": 1,\n  "b": "x"\n}\n```' in text

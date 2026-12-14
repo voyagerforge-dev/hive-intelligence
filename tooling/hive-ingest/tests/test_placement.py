@@ -1216,12 +1216,18 @@ def test_deferred_placement_over_stdio_picks_target_and_writes_in_one_call(store
     assert written["written"] == 1
     assert written["outcomes"] == {EXTEND: 1}
     assert written["changes_waiting"] == 0
-    assert written["placement_complete"] is True
-    assert written["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
-    assert written["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+    # The row has its change, but the section of the record has no placement yet.
+    assert written["placement_complete"] is False
+    assert written["unplaced_documents"] == {"count": 1, "listed": [c.DOCUMENT], "not_listed": 0}
+    assert written["unplaced_records"] == {"count": 1, "listed": [c.DOCUMENT], "not_listed": 0}
 
 
-def test_clean_placement_reports_zero_unplaced_documents_and_records(store, tmp_path, root):
+SECTION = f"{c.DOCUMENT}#interface-configuration"
+NONE = {"count": 0, "listed": [], "not_listed": 0}
+
+
+def test_a_record_is_placed_only_when_every_element_that_holds_text_is_decided(
+        store, tmp_path, root):
     job = job_of(store, tmp_path, c.VENDOR)
     before = coverage(store, job)["placements"]
     assert before["extracted_records"] == 1
@@ -1230,17 +1236,78 @@ def test_clean_placement_reports_zero_unplaced_documents_and_records(store, tmp_
     assert before["unplaced_documents"] == {"count": 1, "listed": [c.DOCUMENT], "not_listed": 0}
     assert before["unplaced_records"] == {"count": 1, "listed": [c.DOCUMENT], "not_listed": 0}
 
-    summary = place(store, job, root, sure(), c.row(1))
-    assert summary["extracted_records"] == 1
-    assert summary["placed_records"] == 1
-    assert summary["placement_complete"] is True
-    assert summary["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
-    assert summary["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+    # One row of a record that also holds a section does not place the record.
+    one = place(store, job, root, sure(), c.row(1))
+    assert one["placed_records"] == 0
+    assert one["placement_complete"] is False
+    assert one["unplaced_documents"]["listed"] == [c.DOCUMENT]
+    assert coverage(store, job)["placements"]["placement_complete"] is False
 
+    both = place(store, job, root, sure(), SECTION)
+    assert both["extracted_records"] == 1
+    assert both["placed_records"] == 1
+    assert both["placement_complete"] is True
+    assert both["unplaced_documents"] == NONE
+    assert both["unplaced_records"] == NONE
     covered = coverage(store, job)["placements"]
     assert covered["placement_complete"] is True
-    assert covered["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
-    assert covered["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+    assert covered["unplaced_documents"] == NONE
+    assert covered["unplaced_records"] == NONE
+
+
+def test_placements_that_still_wait_do_not_count_as_placed(store, tmp_path, root):
+    job = job_of(store, tmp_path, c.VENDOR)
+    waiting = place(store, job, root, sure(probability=0.5), c.row(1), SECTION)
+    assert waiting["waiting_for_card_writer"] == 2
+    assert waiting["placed_records"] == 0
+    assert waiting["placement_complete"] is False
+    assert waiting["unplaced_documents"]["listed"] == [c.DOCUMENT]
+
+    asked = pending_changes(store, job)["changes"]
+    assert len(asked) == 2
+    written = write_changes(store, job, [
+        {"id": each["id"], "target": c.VENDOR_CARD, "change": EXTEND,
+         "text": "Adds ALL_LoadVendors.", "reason": "ok"}
+        for each in asked])
+    assert written["written"] == 2
+    assert written["placement_complete"] is True
+    assert written["unplaced_documents"] == NONE
+
+
+def test_an_element_that_waits_for_a_person_does_not_count_as_placed(store, tmp_path, root):
+    secret = ["Auth", "AUTH_Q", "AuthMsg", "AuthSvc", "Password: secret-value-99"]
+    job = job_of(store, tmp_path, c.VENDOR, secret)
+    waiting = place(store, job, root, sure(), c.row(1), c.row(2), SECTION)
+    open_for_a_person = [d.ref for d in store.load(job).decisions if d.status != "decided"]
+    assert c.row(2) in open_for_a_person
+    assert waiting["placement_complete"] is False
+    assert waiting["unplaced_documents"]["listed"] == [c.DOCUMENT]
+
+    for each in store.load(job).decisions:
+        if each.status != "decided":
+            queues.settle(store, job, each.id, "exclude", "contains credential-like field")
+    settled = coverage(store, job)["placements"]
+    assert settled["placement_complete"] is True
+    assert settled["unplaced_documents"] == NONE
+
+
+def test_a_record_with_nothing_to_place_is_not_left_unplaced(store, tmp_path):
+    from hiveingest.scan import scan_folder
+    from hiveingest.sheets.extract import extract_sheets
+
+    folder = tmp_path / "sheets"
+    b.write(folder / "header-only.csv", "Code,Description\n")
+    b.write(folder / "full.csv", "Code,Description\nA1,Hello\n")
+    b.write(folder / "hive-ingest-routing.toml", '[[pin]]\npath = "*.csv"\nhandler = "table"\n')
+    job = scan_folder(folder, store)["job"]
+    extract_sheets(store, job, namespace="acme")
+
+    held = coverage(store, job)["placements"]
+    assert held["extracted_records"] == 2
+    assert held["placed_records"] == 1
+    assert held["placement_complete"] is False
+    (unplaced,) = held["unplaced_records"]["listed"]
+    assert unplaced.startswith("acme/table/full@")
 
 
 def test_partial_placement_surfaces_unplaced_documents_and_records(
@@ -1287,20 +1354,30 @@ def test_partial_placement_surfaces_unplaced_documents_and_records(
     doc_b_id = "acme/doc/acme-doc-b@v1.0"
     doc_c_id = "acme/doc/acme-doc-c@v1.0"
 
-    # Place only doc-a: doc-b, doc-c, and specs.csv must surface explicitly as unplaced.
+    # One row of doc-a does not place doc-a: its section is still open.
     partial = place(store, job, root, sure(), f"{doc_a_id}#t1.r1")
     assert partial["extracted_records"] == 4
-    assert partial["placed_records"] == 1
+    assert partial["placed_records"] == 0
     assert partial["placement_complete"] is False
     assert partial["unplaced_documents"] == {
-        "count": 2, "listed": [doc_b_id, doc_c_id], "not_listed": 0}
+        "count": 3, "listed": [doc_a_id, doc_b_id, doc_c_id], "not_listed": 0}
     assert partial["unplaced_records"] == {
+        "count": 4, "listed": sorted([doc_a_id, doc_b_id, doc_c_id, table_cite]),
+        "not_listed": 0}
+
+    # Every element of doc-a is placed: doc-b, doc-c and specs.csv still surface as unplaced.
+    placed = place(store, job, root, sure(), f"{doc_a_id}#vendor-queue")
+    assert placed["placed_records"] == 1
+    assert placed["placement_complete"] is False
+    assert placed["unplaced_documents"] == {
+        "count": 2, "listed": [doc_b_id, doc_c_id], "not_listed": 0}
+    assert placed["unplaced_records"] == {
         "count": 3, "listed": sorted([doc_b_id, doc_c_id, table_cite]), "not_listed": 0}
 
-    # Finishing doc-a's change does not make the job look complete while other records are unplaced.
-    (waiting,) = pending_changes(store, job)["changes"]
+    # Finishing the changes of doc-a does not make the job look complete.
     written = write_changes(store, job, [{
-        "id": waiting["id"], "change": EXTEND, "text": "Adds ALL_LoadVendors.", "reason": "ok"}])
+        "id": each["id"], "change": EXTEND, "text": "Adds ALL_LoadVendors.", "reason": "ok"}
+        for each in pending_changes(store, job)["changes"]])
     assert written["changes_waiting"] == 0
     assert written["placement_complete"] is False
     assert written["unplaced_documents"]["count"] == 2
@@ -1310,18 +1387,20 @@ def test_partial_placement_surfaces_unplaced_documents_and_records(
     assert main(["--jobs-dir", str(store.directory), "coverage", job]) == 0
     cli_summary = json.loads(capsys.readouterr().out)["placements"]
     assert cli_summary["placement_complete"] is False
-    assert cli_summary["unplaced_documents"] == partial["unplaced_documents"]
-    assert cli_summary["unplaced_records"] == partial["unplaced_records"]
+    assert cli_summary["unplaced_documents"] == placed["unplaced_documents"]
+    assert cli_summary["unplaced_records"] == placed["unplaced_records"]
 
     # Settle doc-b as duplicate, doc-c as excluded, and place the table record -> 0 unplaced.
-    place(store, job, root, b.FakeJev(lambda s: (DUPLICATE, 0.99)), f"{doc_b_id}#t1.r1")
-    place(store, job, root, b.no_jev, f"{doc_c_id}#t1.r1")
-    cred_decision = decision_of(store, job, f"{doc_c_id}#t1.r1")
-    queues.settle(store, job, cred_decision.id, "exclude", "contains credential-like field")
-    final = place(store, job, root, b.FakeJev(lambda s: (NEW, 0.99)), f"{table_cite}#csv")
+    duplicate = b.FakeJev(lambda s: (DUPLICATE, 0.99))
+    place(store, job, root, duplicate, f"{doc_b_id}#t1.r1", f"{doc_b_id}#duplicate-topic")
+    place(store, job, root, b.no_jev, f"{doc_c_id}#t1.r1", f"{doc_c_id}#sensitive-export")
+    for each in store.load(job).decisions:
+        if each.ref.startswith(doc_c_id) and each.status != "decided":
+            queues.settle(store, job, each.id, "exclude", "contains credential-like field")
+    final = place(store, job, root, b.FakeJev(lambda s: (NEW, 0.99)), f"{table_cite}#csv.r2")
     assert final["extracted_records"] == 4
     assert final["placed_records"] == 4
     assert final["placement_complete"] is True
-    assert final["unplaced_documents"] == {"count": 0, "listed": [], "not_listed": 0}
-    assert final["unplaced_records"] == {"count": 0, "listed": [], "not_listed": 0}
+    assert final["unplaced_documents"] == NONE
+    assert final["unplaced_records"] == NONE
     assert coverage(store, job)["placements"]["placement_complete"] is True

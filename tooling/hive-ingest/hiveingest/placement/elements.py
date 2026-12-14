@@ -13,7 +13,9 @@ from pathlib import Path
 from hivegen.records import (
     DIAGRAM,
     DOC,
+    MAPPING,
     ROWS,
+    TABLE,
     TEXT,
     Element,
     Library,
@@ -22,6 +24,7 @@ from hivegen.records import (
     Root,
     Unresolved,
     Version,
+    locations,
     parse_id,
 )
 
@@ -98,9 +101,9 @@ def _masked(fields: dict[str, str]) -> dict[str, str]:
     return dict(zip(sheet.rows[0], sheet.rows[1], strict=True))
 
 
-def _item(version: Version, element: Element, counts: dict[str, Counter[str]]) -> Item | None:
+def _read(version: Version, element: Element) -> tuple[dict[str, str], str, str]:
+    """The filled cells, the text and the section title of an element, as the record holds them."""
     data = element.data
-    cite = f"{version.cite}#{element.anchor}"
     fields: dict[str, str] = {}
     text, section = "", ""
     if element.type in (ROW, SHEET_ROW):
@@ -114,6 +117,12 @@ def _item(version: Version, element: Element, counts: dict[str, Counter[str]]) -
         held = [data.get("caption") or "", *(data.get("text") or ())]
         text = "\n".join(filter(None, (accepted(t).strip() for t in held)))
         section = version.section_title(data.get("section"))
+    return fields, text, section
+
+
+def _item(version: Version, element: Element, counts: dict[str, Counter[str]]) -> Item | None:
+    cite = f"{version.cite}#{element.anchor}"
+    fields, text, section = _read(version, element)
     if not (fields or text):
         return None
     guarded = [*fields, *fields.values(), section, *text.split("\n")]
@@ -141,6 +150,30 @@ def _expanded(version: Version, element: Element) -> Iterator[Element]:
                 yield Element(SHEET_ROW, version.anchor_of(row), row)
     else:
         yield element
+
+
+def placeable(job_directory: Path) -> dict[str, dict[str, list[str]]]:
+    """{the kind of a record: {the cite of each record of the job: the ids of the elements of the
+    record that hold text to place}}. A record that holds none has nothing left to place."""
+    root = Root(job_directory.resolve(), None)
+    found: dict[str, dict[str, list[str]]] = {}
+    for kind in (DOC, MAPPING, TABLE):
+        records: dict[str, list[str]] = {}
+        for location in locations(root, kind):
+            version = Version(location)
+            types = ("section", "table", "figure") if kind == DOC else ("sheet",)
+            ids: list[str] = []
+            for type_ in types:
+                for element in version.elements(type_):
+                    for each in _expanded(version, element):
+                        if each.type in (ROW, SHEET_ROW) and each.data.get("kind") == "header":
+                            continue
+                        fields, text, _ = _read(version, each)
+                        if fields or text:
+                            ids.append(f"{version.cite}#{each.anchor}")
+            records[version.cite] = ids
+        found[kind] = records
+    return found
 
 
 def _resolve(libraries: list[Library], wanted: RecordId) -> tuple[Version, Element]:

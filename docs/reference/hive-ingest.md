@@ -54,7 +54,7 @@ hiveingest coverage <job>
 
 | Command | What it does |
 |---|---|
-| `scan <folder> [--routing FILE] [--near-duplicate-threshold FLOAT]` | scans every file into a new job, flags cross-document near-duplicates, and prints the run summary |
+| `scan <folder> [--routing FILE]` | scans every file into a new job, flags cross-document near-duplicates, and prints the run summary |
 | `coverage <job>` | prints the summary of a job, and fails if a ledger has a hole |
 | `decide <job> [--model ID] [--reference PATH] [--[no-]prewriting-llm]` | settles open questions with code, optional [decision reuse](#reusing-published-decision-records), local CLIP when available, then Jev |
 | `pending <job> [--limit N]` | prints the decisions that wait for Claude (`--limit` defaults to 5) |
@@ -103,7 +103,7 @@ claude mcp add hive-ingest -- hiveingest --docling-url http://127.0.0.1:5001 ser
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `scan_folder` | `path`, optional `routing_file`, optional `near_duplicate_threshold` | the run summary of a new job |
+| `scan_folder` | `path`, optional `routing_file` | the run summary of a new job |
 | `extract_documents` | `job`, optional `namespace`, optional `paths` | [what the run made](#what-an-extraction-returns): the first left-out elements and gaps, counts, [bloat](#bloat-removal) counts, [tracked change](#tracked-changes) counts, short lists and the directory of the records |
 | `extract_sheets` | `job`, optional `namespace`, optional `paths` | [what the run made](#what-a-sheet-extraction-returns): the first left-out elements and gaps, the counts of rows and pairs, and a short list of records |
 | `list_elements` | `job`, `document`, optional `state`, `offset`, `limit` | a page of at most 100 elements of one record |
@@ -421,10 +421,12 @@ Masking is a guard, not a proof. Review records from client files before you com
 formats: DOCX, PDF, HTML, Markdown, plain text, and explicitly pinned JSON files. They also read the text and tables of each PPTX
 file, although the `diagram` handler claims it. The `document` handler also claims DOC and MHTML
 files. The summary lists these files under `not_extracted_yet`. Pinned JSON files are kept as
-written in fenced `json` code-block records with the same secret masking and source check,
+written in code-block records with the same secret masking and source check,
 without requiring Docling. For PDF records, `pdf_clean.py` also normalizes spaced technical
-identifiers (such as spaces around `_` and `::`) before writing `text.md` and `rows.jsonl` while
-preserving Markdown emphasis and horizontal rules. DOC extraction, and an exact check
+identifiers (such as spaces around `_` and `::`) before writing `text.md` and `rows.jsonl`. It
+joins only a token that looks like an identifier, so `ERR :: 1010` becomes `ERR::1010` while
+`Note :: this matters` and `for _ in range(10):` stay. It keeps Markdown emphasis and horizontal
+rules. DOC extraction, and an exact check
 of the text and tables of a PDF, are later work.
 
 For each file, the run does these steps:
@@ -2114,9 +2116,7 @@ routing file: the one in the folder, or the one that `--routing` or `routing_fil
 
 The summary lists each pin that matched no file. A pin cannot take a link, a special file, a
 file that cannot be read, a file with a defect or a file that a handler fails on. A pin that
-matches only links, special files, unreadable files or routing files is in that list too. An
-explicit pin whose target handler cannot handle or extract the file's detected format fails the
-scan with a routing error rather than dropping the file silently later.
+matches only links, special files, unreadable files or routing files is in that list too.
 
 A routing file inside the folder has its own entry. This applies to the file at the root and to a
 file that the job names. The state is `excluded`, the reason is `hive-ingest routing file`, and no
@@ -2174,7 +2174,10 @@ outcome. It also counts those that wait for a change under `changes_waiting`, th
 need a target under `waiting_for_card_writer`, and compares extracted records against placements
 under `extracted_records`, `placed_records`, `placement_complete`, `unplaced_documents`, and
 `unplaced_records` (also returned by `place_record` and `write_changes`) so partial placement
-cannot silently pass as complete. Under `near_duplicates`, it reports cross-document exact and
+cannot silently pass as complete. A record is placed only when every element of it that holds
+text has a decided placement: a card, a new concept, a duplicate or an exclusion. An element that
+is open, waits for the card writer or waits for a person is not placed. A record with no such
+element has nothing left to place. Under `near_duplicates`, it reports cross-document exact and
 near-duplicate pairs flagged during `scan` via 64-bit SimHash + exact shingle Jaccard similarity
 without deleting or excluding any file. The ladder counts also use
 `waiting_for_card_writer` for these, and `waiting_for_claude` leaves placements out. Under

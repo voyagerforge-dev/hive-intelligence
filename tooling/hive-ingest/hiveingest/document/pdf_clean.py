@@ -10,8 +10,11 @@ Three targeted cleanups run on PDF document text:
    wiki tag pills during browser PDF export without altering URLs or filesystem paths.
 3. `normalize_spaced_identifiers` repairs spurious horizontal spaces inserted around underscores
    and double colons inside technical identifiers (for example `SVC _ EXPORT _ QUEUE` or
-   `ERR :: 1010`), while preserving Markdown emphasis (`_word_`, `_italic phrase_`), horizontal
-   rules (`___`), and leading-underscore prose references (`Pass _id`).
+   `ERR :: 1010`). A join needs a token that looks like an identifier (upper case, a digit, a
+   capital inside the word, a dotted prefix such as `o.order`, or an existing `_` or `::` in the
+   chain), so prose (`The _ is a wildcard`, `Note :: this matters`) and code idioms
+   (`for _ in range(10):`) stay as they are. Markdown emphasis (`_word_`, `_italic phrase_`),
+   horizontal rules (`___`), and leading-underscore prose references (`Pass _id`) stay too.
 """
 from __future__ import annotations
 
@@ -344,6 +347,13 @@ def _is_ident_right(segment: str) -> bool:
     )
 
 
+def _is_identifier(segment: str) -> bool:
+    """Whether a word reads as an identifier: upper case, a digit, a capital inside, or a `_`."""
+    inner_capital = any(ch.isupper() for ch in segment[1:]) and any(ch.islower() for ch in segment)
+    return (_is_upper_ident(segment) or inner_capital or "_" in segment
+            or any(ch.isdigit() for ch in segment))
+
+
 def _repair_underscore_chain(match: re.Match[str]) -> str:
     raw = match.group(0)
     if " " not in raw and "\t" not in raw:
@@ -352,13 +362,32 @@ def _repair_underscore_chain(match: re.Match[str]) -> str:
     segments = parts[0::2]
     seps = parts[1::2]
     collapse = [False] * len(seps)
+    symmetric = [(sep[0] in " \t") == (sep[-1] in " \t") for sep in seps]
 
-    # Pass 1: clean underscores (no space) and symmetric spaces (` _ `) always join.
+    start = match.start()
+    dotted = start >= 2 and match.string[start - 1] == "." and (
+        match.string[start - 2].isalnum() or match.string[start - 2] == "_")
+    named = [_is_identifier(segment) for segment in segments]
+    named[0] = named[0] or dotted
+
+    def joined(index: int) -> bool:
+        """Whether the word at `index` stands in a run of words that this chain already joins."""
+        return (index > 0 and collapse[index - 1]) or (index < len(seps) and collapse[index])
+
+    # Pass 1: an underscore with no space joins. A symmetric ` _ ` joins only next to a word that
+    # reads as an identifier, or next to a run of words that already joined.
     for idx, sep in enumerate(seps):
-        left_ws = sep[0] in " \t"
-        right_ws = sep[-1] in " \t"
-        if left_ws == right_ws:
+        if sep.strip(" \t") == sep:
             collapse[idx] = True
+    moved = True
+    while moved:
+        moved = False
+        for idx, sep in enumerate(seps):
+            if collapse[idx] or not symmetric[idx]:
+                continue
+            if named[idx] or named[idx + 1] or joined(idx) or joined(idx + 1):
+                collapse[idx] = True
+                moved = True
 
     # Pass 2: conservative asymmetric spaces (`A _B` or `A_ B`) in unmistakable identifiers.
     for idx, sep in enumerate(seps):
@@ -409,6 +438,10 @@ def _normalize_spaced_underscores_line(line: str) -> str:
 def _repair_spaced_colons(match: re.Match[str]) -> str:
     tail = match.group(2)
     if " " not in tail and "\t" not in tail:
+        return match.group(0)
+    names = [match.group(1), *(part.strip(".-") for part in _COLON_SEP_RE.split(tail)[1:])]
+    # Two or more `::` make a path of names. One needs an identifier on both of its sides.
+    if len(names) == 2 and not (_is_identifier(names[0]) and _is_identifier(names[1])):
         return match.group(0)
     return match.group(1) + _COLON_SEP_RE.sub("::", tail)
 

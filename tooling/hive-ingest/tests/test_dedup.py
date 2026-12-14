@@ -20,7 +20,7 @@ from hiveingest.dedup import (
     tokenize,
 )
 from hiveingest.jobs import JobStore
-from hiveingest.scan import ScanError, scan_folder
+from hiveingest.scan import scan_folder
 from hiveingest.summary import LIST_LIMIT, coverage
 from tests import builders as b
 from tests import secrets as s
@@ -152,14 +152,12 @@ def test_scan_folder_flags_cross_folder_near_duplicates_without_deleting_files(t
     # Coverage returns the exact same summary as scan_folder.
     assert coverage(store, summary["job"]) == summary
 
-    # CLI flag overrides threshold cleanly.
+    # The CLI scan reports the same pair under the one threshold of the detector.
     jobs = str(tmp_path / "jobs-cli")
-    assert main([
-        "--jobs-dir", jobs, "scan", str(folder), "--near-duplicate-threshold", "0.99"
-    ]) == 0
-    strict = json.loads(capsys.readouterr().out)
-    assert strict["near_duplicates"]["count"] == 0
-    assert strict["near_duplicates"]["threshold"] == 0.99
+    assert main(["--jobs-dir", jobs, "scan", str(folder)]) == 0
+    printed = json.loads(capsys.readouterr().out)["near_duplicates"]
+    assert printed["threshold"] == DEFAULT_THRESHOLD
+    assert printed["count"] == 1
 
 
 def test_scan_folder_flags_cross_folder_pdf_near_duplicates(tmp_path):
@@ -181,12 +179,7 @@ def test_scan_folder_flags_cross_folder_pdf_near_duplicates(tmp_path):
 
 
 @pytest.mark.parametrize("bad", [0.0, -0.5, 1.5])
-def test_invalid_near_duplicate_threshold_is_refused(tmp_path, bad):
-    folder = tmp_path / "in"
-    b.write(folder / "a.md", "hello world " * 10)
-    store = JobStore(tmp_path / "jobs")
-    with pytest.raises(ScanError, match="near_duplicate_threshold"):
-        scan_folder(folder, store, near_duplicate_threshold=bad)
+def test_invalid_near_duplicate_threshold_is_refused(bad):
     with pytest.raises(ValueError, match="threshold"):
         find_near_duplicates([], threshold=bad)
 

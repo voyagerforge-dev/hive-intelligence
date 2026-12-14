@@ -21,10 +21,6 @@ PROVEN = {
 class ApiHandler(FormatHandler):
     name = "api"
     certain = frozenset(PROVEN)
-    _pinnable = frozenset(PROVEN) | frozenset({"json", "text", "xml"})
-
-    def supports_pin(self, fmt: str) -> bool:
-        return fmt in self._pinnable
 
     def extract(self, root: Path, entries: Sequence[Mapping[str, object]],
                 out: str | os.PathLike[str], product: str, *, id_prefix: str | None = None,

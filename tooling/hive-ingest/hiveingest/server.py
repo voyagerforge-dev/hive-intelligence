@@ -18,7 +18,6 @@ from mcp.server.fastmcp import FastMCP
 
 from hiveingest import queues
 from hiveingest.apispec import run_apispec as job_apispec
-from hiveingest.dedup import DEFAULT_THRESHOLD
 from hiveingest.diagram.extract import extract_diagrams, list_diagram_elements
 from hiveingest.diagram.transcribe import PENDING_LIMIT, pending_pictures, transcribe_pictures
 from hiveingest.docling import DoclingReader
@@ -128,30 +127,16 @@ def build_server(store: JobStore, reader: DoclingReader,
             raise refusal(f"the {label} must be absolute, got {value!r}")
 
     @server.tool(name="scan_folder")
-    async def scan(
-        path: str,
-        routing_file: str | None = None,
-        near_duplicate_threshold: float = DEFAULT_THRESHOLD,
-    ) -> dict[str, object]:
+    async def scan(path: str, routing_file: str | None = None) -> dict[str, object]:
         """Inventory every file of a folder into a new job and return its summary.
 
         path: absolute path of the ingest folder.
         routing_file: optional absolute path of a TOML routing file that pins files to
         handlers. It replaces the routing file at the root of the folder.
-        near_duplicate_threshold: exact shingle Jaccard threshold in (0, 1] for flagging
-        cross-document near-duplicates (default 0.85).
         """
         absolute("folder path", path, ScanError)
         absolute("routing file", routing_file, ScanError)
-        return await anyio.to_thread.run_sync(
-            partial(
-                scan_folder,
-                path,
-                store,
-                routing_file,
-                near_duplicate_threshold=near_duplicate_threshold,
-            )
-        )
+        return await anyio.to_thread.run_sync(scan_folder, path, store, routing_file)
 
     @server.tool()
     async def coverage(job: str) -> dict[str, object]:

@@ -376,15 +376,13 @@ class Builder:
                 # Keep standalone `/g0` paragraphs for the bloat pass so the ledger audits their removal.
                 text = glyph_cleaned if glyph_cleaned.strip() else cleaned
             text = normalize_spaced_identifiers(text)
-        raw_lang = str(node.get("code_language") or "").strip()
-        code_lang = raw_lang if raw_lang and raw_lang.lower() != "unknown" else ""
 
         def shown(held: str) -> str:
             if layer == "notes":
                 return render.note(kind, held)
             if label == "list_item":
                 return render.item(held, node.get("marker"), self._lists)
-            return render.paragraph(label, held, code_lang)
+            return render.paragraph(label, held)
 
         masked = self.masked(text, str(entry["id"]), "text")
         key = squash(self.tracked.accepted(text))

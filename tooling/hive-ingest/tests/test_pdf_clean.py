@@ -243,10 +243,33 @@ def test_normalize_spaced_identifiers_repairs_pdf_artifacts(raw: str, expected: 
         "Note::\n  indented body",
         "https://example.com/path/to/item",
         "Already clean SVC_EXPORT_QUEUE and APP::1010.",
+        "for _ in range(10):",
+        "The _ is a wildcard",
+        "Fill in: Name _ Date _ Signature",
+        "Sign here _ and date here",
+        "x = a _ b",
+        "Note :: this matters",
+        "Rating :: 5 stars",
+        "Haskell main :: IO ()",
     ],
 )
 def test_normalize_spaced_identifiers_preserves_markdown_italics_rules_and_prose(unchanged: str):
     assert normalize_spaced_identifiers(unchanged) == unchanged
+
+
+def test_pdf_record_keeps_prose_and_code_idioms_that_only_look_like_identifiers():
+    doc = Doc()
+    doc.page(1)
+    doc.heading("Wildcards", page=1)
+    doc.text("The _ is a wildcard. Note :: this matters.")
+    doc.text("for _ in range(10):", "code", page=1)
+    doc.table([["Field", "Value"], ["Name _ Date _ Signature", "Rating :: 5 stars"]], page=1)
+
+    markdown = build(doc.json(), BASE, "pdf", Probe(pages=1)).markdown
+    assert "The _ is a wildcard. Note :: this matters." in markdown
+    assert "for _ in range(10):" in markdown
+    assert "Name _ Date _ Signature" in markdown
+    assert "Rating :: 5 stars" in markdown
 
 
 def test_pdf_record_normalizes_spaced_identifiers_in_headings_prose_and_tables():

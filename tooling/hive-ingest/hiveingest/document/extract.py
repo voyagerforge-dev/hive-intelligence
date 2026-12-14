@@ -89,7 +89,6 @@ def _json_document(data: bytes, entry: ledger.Entry) -> dict[str, object]:
                 "children": [],
                 "content_layer": "body",
                 "label": "code",
-                "code_language": "json",
                 "text": text,
                 "orig": text,
                 "prov": [],

@@ -18,9 +18,6 @@ class DocumentHandler(FormatHandler):
         "pptx": ("document", "diagram"),
     })
 
-    def supports_pin(self, fmt: str) -> bool:
-        return self.name in self.extracts.get(fmt, ())
-
     def claim(self, file: FileContext) -> Claim:
         if file.detection.format != "text":
             return super().claim(file)
