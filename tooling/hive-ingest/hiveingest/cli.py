@@ -10,7 +10,6 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-import yaml
 from hiveapispec.model import SpecError
 from hiveapispec.run import RunError
 
@@ -207,14 +206,11 @@ def _parser() -> argparse.ArgumentParser:
     splits.add_argument("corpus", help="root folder of the corpus")
     splits.add_argument("--scope", help="a client or a product; without it, the whole corpus")
     splits.add_argument("--job", help="optional ingest job id to include placed documents from")
-    splits.add_argument("--card", help="optional card id (or 'new concept') to plan splits for")
+    splits.add_argument("--card", help="optional concept card id to plan splits for")
     splits.add_argument(
         "--max-docs", type=int, default=DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
         help="maximum substantive source documents per card "
              f"(default {DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD})")
-    splits.add_argument(
-        "--format", choices=("json", "yaml"), default="json",
-        help="output format for the split plan (default json)")
     ref_build = commands.add_parser(
         "build-reference",
         help="compile published decisions.jsonl files into a compact per-kind reference index")
@@ -394,10 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     except (*REFUSALS, OSError) as refusal:
         print(f"error: {refusal}", file=sys.stderr)
         return 1
-    if args.command == "plan-splits" and args.format == "yaml":
-        print(yaml.safe_dump(summary, sort_keys=False, allow_unicode=True), end="")
-    else:
-        print(json.dumps(summary, indent=2, ensure_ascii=False))
+    print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 
 

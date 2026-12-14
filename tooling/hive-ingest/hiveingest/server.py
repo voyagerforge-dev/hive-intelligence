@@ -290,13 +290,14 @@ def build_server(store: JobStore, reader: DoclingReader,
         card: str | None = None,
         max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
     ) -> dict[str, object]:
-        """Plan deterministic hub-and-child sub-concept splits for cards whose substantive source
-        documents exceed max_docs (default 6, ignoring stub records under 400 body bytes).
+        """Plan deterministic hub-and-child sub-concept splits for concept cards whose
+        substantive source documents exceed max_docs (default 6, ignoring stub records under 400
+        body bytes).
 
         corpus: absolute path of the root folder of the corpus. It is only read.
         scope: optional client or product of the corpus. Without it, checks the whole corpus.
-        job: optional ingest job id to include placed documents (including 'new concept' batches).
-        card: optional card id (or 'new concept') to check specifically.
+        job: optional ingest job id to include its placed documents.
+        card: optional concept card id to check specifically.
         max_docs: maximum substantive source documents per card (default 6).
         Writes nothing to disk and persists zero embeddings.
         """

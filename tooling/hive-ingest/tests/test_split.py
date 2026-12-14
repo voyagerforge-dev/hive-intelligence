@@ -178,10 +178,10 @@ def test_over_cap_emits_hub_and_child_split_plan_with_every_child_within_cap():
     # Complete, disjoint partition of all substantive documents.
     assert sorted(seen_docs) == sorted(d.cite for d in docs)
 
-    # Hub links cover every child and strictly conform to the closed typed-link vocabulary.
-    assert [link["to"] for link in plan.hub.links] == [child.card for child in plan.children]
-    _, hub_errors = validate_link_entries(list(plan.hub.links))
-    assert hub_errors == []
+    # The hub names every child in its legacy `related:` list and invents no typed link kind.
+    assert list(plan.hub.related) == [child.card for child in plan.children]
+    assert "links" not in plan.hub.to_dict()
+    assert plan.hub.to_dict()["related"] == [child.card for child in plan.children]
 
     # Topic cohesion: each of the 3 distinct topics stays grouped together cleanly.
     topic_sets = [
@@ -342,11 +342,13 @@ def test_plan_splits_enforces_client_isolation_and_scope_consistency(tmp_path):
     )
 
     # Under client acme, the same 7 records resolve as stubs (<400 B) and do NOT exceed cap.
-    c.memory(
+    c.card(
         root,
         "clients/acme/memory/m99-stubs",
         "Client card citing 7 stubs.",
         title="Client Stubs",
+        client="acme",
+        product="gear",
         sources=[{"kind": "record", "ref": cite} for cite in client_cites],
     )
     client_plan = split.plan_corpus_splits(
@@ -402,7 +404,7 @@ def _build_multi_doc_job(
     return job, section_ids
 
 
-def test_placement_and_changes_surface_fan_in_exceeded_for_existing_card_and_new_concept(
+def test_placement_and_changes_surface_fan_in_exceeded_for_an_existing_concept_card(
     tmp_path,
 ):
     store = JobStore(tmp_path / "jobs")
@@ -419,13 +421,7 @@ def test_placement_and_changes_surface_fan_in_exceeded_for_existing_card_and_new
         )
         for i in range(5)
     ]
-    c.memory(
-        root,
-        c.VENDOR_CARD,
-        "Vendor master data goes to queue VENDORS_IN_Q and calls StoreVendorBatch.",
-        title="Vendor interfaces",
-        sources=[{"kind": "record", "ref": cite} for cite in existing_cites],
-    )
+    _vendor_concept(root, existing_cites)
 
     # Create a job with 2 new substantive docs (pushing existing card to 7 > 6) + 2 stubs.
     specs = [
@@ -437,7 +433,7 @@ def test_placement_and_changes_surface_fan_in_exceeded_for_existing_card_and_new
         ("stub-note-2", "Stub Two", ["Another tiny stub for VENDORS_IN_Q."]),
     ]
     job, section_ids = _build_multi_doc_job(store, tmp_path / "in", specs)
-    jev = b.FakeJev(lambda _: (c.VENDOR_CARD, 0.99))
+    jev = b.FakeJev(lambda _: (CONCEPT_CARD, 0.99))
     files_before = _job_files(store.directory / job)
 
     # First place only 1 substantive doc + both stubs -> 5 + 1 = 6 substantive (within cap!).
@@ -454,7 +450,7 @@ def test_placement_and_changes_surface_fan_in_exceeded_for_existing_card_and_new
     assert over["fan_in_cap"] == 6
     assert len(over["split_plans"]) == 1
     plan = over["split_plans"][0]
-    assert plan["card"] == c.VENDOR_CARD
+    assert plan["card"] == CONCEPT_CARD
     assert plan["substantive_count"] == 7
     assert plan["stub_count"] == 2
     assert len(plan["hub"]["overview_documents"]) == 2
@@ -490,7 +486,23 @@ def test_placement_and_changes_surface_fan_in_exceeded_for_existing_card_and_new
             assert not _has_float_list(json.loads(text)), name
 
 
-def _vendor_job(tmp_path, *, existing: int = 5):
+CONCEPT_CARD = "clients/acme/memory/m09-vendor-concept"
+
+
+def _vendor_concept(root: Path, cites: list[str], *, card_type: str = "concept") -> None:
+    c.card(
+        root,
+        CONCEPT_CARD,
+        "Vendor master data goes to queue VENDORS_IN_Q and calls StoreVendorBatch.",
+        title="Vendor interfaces",
+        type=card_type,
+        client="acme",
+        product="gear",
+        sources=[{"kind": "record", "ref": cite} for cite in cites],
+    )
+
+
+def _vendor_job(tmp_path, *, existing: int = 5, card_type: str = "concept"):
     """A job with two docs placed on a vendor card that already cites `existing` documents."""
     store = JobStore(tmp_path / "jobs")
     root = c.corpus(tmp_path / "corpus")
@@ -504,13 +516,7 @@ def _vendor_job(tmp_path, *, existing: int = 5):
         )
         for i in range(existing)
     ]
-    c.memory(
-        root,
-        c.VENDOR_CARD,
-        "Vendor master data goes to queue VENDORS_IN_Q and calls StoreVendorBatch.",
-        title="Vendor interfaces",
-        sources=[{"kind": "record", "ref": cite} for cite in cites],
-    )
+    _vendor_concept(root, cites, card_type=card_type)
     specs = [
         (f"alerting-new-{i}", f"Alerting {i}",
          [_substantive_body(f"alerting {i}", ["webhook", "alerting", "VENDORS_IN_Q"])])
@@ -518,7 +524,7 @@ def _vendor_job(tmp_path, *, existing: int = 5):
     ]
     job, section_ids = _build_multi_doc_job(store, tmp_path / "in", specs)
     place_record(store, job, str(root), "acme", section_ids,
-                 b.FakeJev(lambda _: (c.VENDOR_CARD, 0.99)))
+                 b.FakeJev(lambda _: (CONCEPT_CARD, 0.99)))
     return store, root, job
 
 
@@ -609,38 +615,42 @@ def test_body_text_is_read_only_for_targets_over_the_cap(tmp_path, monkeypatch):
     assert reads
 
 
-def test_new_concept_batch_exceeding_cap_emits_split_plan(tmp_path):
+def test_non_concept_cards_are_never_split(tmp_path):
+    store, root, job = _vendor_job(tmp_path, card_type="memory")
+
+    waiting = pending_changes(store, job, limit=10)
+
+    assert waiting["fan_in_exceeded"] is False
+    assert waiting["split_plans"] == []
+    assert not any("split_required" in item for item in waiting["changes"])
+    scoped = split.plan_corpus_splits(root, scope="acme", store=store, job_id=job)
+    assert scoped["fan_in_exceeded"] is False
+    assert scoped["cards_checked"] == 0
+    with pytest.raises(PlacementError, match="concept card"):
+        split.plan_corpus_splits(root, scope="acme", card=CONCEPT_CARD)
+
+
+def test_new_concept_placements_are_not_grouped_into_a_split_plan(tmp_path):
     store = JobStore(tmp_path / "jobs")
     root = c.corpus(tmp_path / "corpus")
     specs = [
-        (f"topic-a-{i}", f"Alpha {i}",
-         [_substantive_body(f"alpha {i}", ["alpha", "sharding", "partition"])])
-        for i in range(4)
-    ] + [
-        (f"topic-b-{i}", f"Beta {i}",
-         [_substantive_body(f"beta {i}", ["beta", "telemetry", "metrics"])])
-        for i in range(4)
+        (f"topic-{i}", f"Topic {i}",
+         [_substantive_body(f"topic {i}", [f"unrelated{i}", "sharding", "partition"])])
+        for i in range(8)
     ]
     job, section_ids = _build_multi_doc_job(store, tmp_path / "batch", specs)
     jev = b.FakeJev(lambda _: ("new concept", 0.99))
 
     summary = place_record(store, job, str(root), "acme", section_ids, jev)
 
-    assert summary["fan_in_exceeded"] is True
-    assert len(summary["split_plans"]) == 1
-    plan = summary["split_plans"][0]
-    assert plan["target"] == "new concept"
-    assert plan["card"] == "clients/acme/memory/new-concept"
-    assert plan["substantive_count"] == 8
-    assert all(1 <= ch["document_count"] <= 6 for ch in plan["children"])
-
-    # `plan-splits --job` also finds the over-cap `new concept` batch.
-    via_job = split.plan_corpus_splits(root, store=store, job_id=job, card="new concept")
-    assert via_job["fan_in_exceeded"] is True
-    assert via_job["plans"][0]["target"] == "new concept"
+    assert summary["fan_in_exceeded"] is False
+    assert summary["split_plans"] == []
+    assert pending_changes(store, job)["fan_in_exceeded"] is False
+    with pytest.raises(PlacementError, match="not found"):
+        split.plan_corpus_splits(root, store=store, job_id=job, card="new concept")
 
 
-def test_cli_and_mcp_plan_splits_support_json_yaml_and_refusals(tmp_path, capsys):
+def test_cli_and_mcp_plan_splits_emit_json_and_refuse_bad_input(tmp_path, capsys):
     store = JobStore(tmp_path / "jobs")
     root = tmp_path / "corpus"
     cites = [
@@ -670,10 +680,9 @@ def test_cli_and_mcp_plan_splits_support_json_yaml_and_refusals(tmp_path, capsys
     assert len(cli_json["plans"]) == 1
     assert all(ch["document_count"] <= 6 for ch in cli_json["plans"][0]["children"])
 
-    # CLI YAML output.
-    assert main([*jobs, "plan-splits", str(root), "--scope", "widgets", "--format", "yaml"]) == 0
-    cli_yaml = yaml.safe_load(capsys.readouterr().out)
-    assert cli_yaml == cli_json
+    with pytest.raises(SystemExit):
+        main([*jobs, "plan-splits", str(root), "--format", "yaml"])
+    capsys.readouterr()
 
     # CLI refusals on bad corpus / bad max-docs.
     assert main([*jobs, "plan-splits", ""]) == 1

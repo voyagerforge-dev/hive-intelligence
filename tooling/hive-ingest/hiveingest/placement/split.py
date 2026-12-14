@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 import yaml
-from hivegen.links import LINK_KIND_SET
 from hivegen.records import (
     DOC,
     TEXT,
@@ -47,7 +46,6 @@ from hiveingest.names import shown
 from hiveingest.placement import elements, state
 from hiveingest.placement.corpus import (
     CLIENTS,
-    MEMORY,
     SOURCES,
     Card,
     Corpus,
@@ -82,18 +80,6 @@ _STOPWORDS = frozenset({
     "through", "two", "under", "upon", "use", "used", "using", "very", "via", "was",
     "well", "were", "what", "when", "where", "which", "while", "who", "why", "will",
     "with", "would", "you", "your",
-})
-
-_TROUBLESHOOTING_TERMS = frozenset({
-    "debug", "debugging", "diagnostic", "diagnostics", "error", "errors",
-    "failure", "failures", "troubleshoot", "troubleshooting",
-})
-_API_TERMS = frozenset({
-    "api", "apis", "endpoint", "endpoints", "interface", "interfaces",
-    "rest", "webhook", "webhooks",
-})
-_SCHEMA_TERMS = frozenset({
-    "column", "columns", "database", "entity", "entities", "schema", "schemas", "tables",
 })
 
 
@@ -160,19 +146,19 @@ class ChildConcept:
 
 @dataclass(frozen=True)
 class HubConcept:
-    """The planned parent hub card pointing to each child sub-concept via typed `links:`."""
+    """The planned parent hub card naming each child sub-concept in its `related:` list."""
 
     card: str
     title: str
     overview_documents: tuple[str, ...]
-    links: tuple[dict[str, str], ...]
+    related: tuple[str, ...]
 
     def to_dict(self) -> dict[str, object]:
         return {
             "card": self.card,
             "title": self.title,
             "overview_documents": list(self.overview_documents),
-            "links": [dict(link) for link in self.links],
+            "related": list(self.related),
         }
 
 
@@ -532,7 +518,7 @@ def recursive_ward_partition(
     return _ward_partition(_dense_costs(_validate_vectors(vectors, n)), max_cluster_size)
 
 
-# -- Deterministic slugging, titles, and typed hub/child links -----------------------------------
+# -- Deterministic slugging and titles -----------------------------------
 
 
 def _slugify(parts: Sequence[str], *, max_chars: int = _MAX_SLUG_CHARS) -> str:
@@ -607,21 +593,6 @@ def _distinctive_terms(
             picked.append(term)
         chosen_all.append(tuple(picked))
     return chosen_all
-
-
-def _hub_link_kind(terms: Sequence[str]) -> str:
-    """Select a valid closed-vocabulary `LINK_KINDS` kind for a hub-to-child link."""
-    term_set = set(terms)
-    if term_set & _TROUBLESHOOTING_TERMS:
-        kind = "diagnosed_by"
-    elif term_set & _API_TERMS:
-        kind = "exposed_by"
-    elif term_set & _SCHEMA_TERMS:
-        kind = "stored_in"
-    else:
-        kind = "configured_by"
-    assert kind in LINK_KIND_SET
-    return kind
 
 
 def _human_title(parent_id: str, parent_title: str | None) -> str:
@@ -705,7 +676,7 @@ def plan_split(
             stub_count=len(stubs),
             fan_in_exceeded=False,
             method=method,
-            hub=HubConcept(card=parent_id, title=hub_title, overview_documents=overview, links=()),
+            hub=HubConcept(card=parent_id, title=hub_title, overview_documents=overview, related=()),
             children=(),
         )
 
@@ -727,7 +698,6 @@ def plan_split(
 
     used_slugs: dict[str, int] = {}
     children: list[ChildConcept] = []
-    hub_links: list[dict[str, str]] = []
     for idx, (members, terms) in enumerate(zip(ordered_clusters, cluster_terms, strict=True), 1):
         base_slug = _slugify(terms[:2]) or f"part-{idx}"
         count = used_slugs.get(base_slug, 0) + 1
@@ -747,7 +717,6 @@ def plan_split(
                 links=({"to": parent_id, "kind": "part_of"},),
             )
         )
-        hub_links.append({"to": child_id, "kind": _hub_link_kind(terms)})
 
     return SplitPlan(
         card=parent_id,
@@ -762,7 +731,7 @@ def plan_split(
             card=parent_id,
             title=hub_title,
             overview_documents=overview,
-            links=tuple(hub_links),
+            related=tuple(child.card for child in children),
         ),
         children=tuple(children),
     )
@@ -839,10 +808,11 @@ def _read_card_front(path: Path) -> dict[str, object]:
     return front if isinstance(front, dict) else {}
 
 
-def _new_concept_parent_id(scope: Scope) -> str:
-    if scope.client:
-        return f"{CLIENTS}/{scope.name}/{MEMORY}/new-concept"
-    return f"{scope.name}/new-concept"
+def _is_concept_card(front: Mapping[str, object], client: str | None) -> bool:
+    raw_type = front.get("type")
+    if isinstance(raw_type, str) and raw_type.strip():
+        return raw_type.strip().casefold() == "concept"
+    return client is None
 
 
 def _collect_job_target_docs(
@@ -858,40 +828,40 @@ def _collect_job_target_docs(
     card_paths: dict[str, Path] = {}
     for decision in state.placements(job.decisions):
         chosen = state.target(decision)
-        if chosen in (None, DUPLICATE):
+        if chosen in (None, DUPLICATE, NEW_CONCEPT):
             continue
         assert chosen is not None
         parsed = parse_id(decision.ref)
         if parsed is not None and parsed.kind == DOC:
             grouped.setdefault(chosen, []).append(parsed)
-        if chosen != NEW_CONCEPT and chosen not in card_paths:
+        if chosen not in card_paths:
             card_meta = (decision.placement.get("cards") or {}).get(chosen)
             if isinstance(card_meta, Mapping) and isinstance(card_meta.get("path"), str):
                 card_paths[chosen] = Path(card_meta["path"])
 
+    job_client = scope.name if scope.client else None
     targets: list[tuple[str, str, str | None, list[SourceDoc]]] = []
     for chosen in sorted(grouped):
-        record_ids: list[RecordId] = list(grouped[chosen])
-        parent_title: str | None = None
-        if chosen == NEW_CONCEPT:
-            parent_id = _new_concept_parent_id(scope)
-            parent_title = "New Concept"
+        if cards_by_id is not None and chosen in cards_by_id:
+            card = cards_by_id[chosen]
+            front: Mapping[str, object] = card.front
+            client = card.client
+            parent_title: str | None = card.title
+        elif chosen in card_paths and card_paths[chosen].is_file():
+            front = _read_card_front(card_paths[chosen])
+            client = job_client
+            raw_title = front.get("title")
+            parent_title = str(raw_title).strip() if isinstance(raw_title, str) else None
         else:
-            parent_id = chosen
-            if cards_by_id is not None and chosen in cards_by_id:
-                card = cards_by_id[chosen]
-                parent_title = card.title
-                record_ids = [*_card_cited_doc_ids(card.front), *record_ids]
-            elif chosen in card_paths and card_paths[chosen].is_file():
-                front = _read_card_front(card_paths[chosen])
-                raw_title = front.get("title")
-                parent_title = str(raw_title).strip() if isinstance(raw_title, str) else None
-                record_ids = [*_card_cited_doc_ids(front), *record_ids]
+            continue
+        if not _is_concept_card(front, client):
+            continue
+        record_ids = [*_card_cited_doc_ids(front), *grouped[chosen]]
         docs = [
             _doc_from_id(libraries, rid, min_substantive_bytes=min_substantive_bytes)
             for rid in record_ids
         ]
-        targets.append((chosen, parent_id, parent_title, docs))
+        targets.append((chosen, chosen, parent_title, docs))
     return targets
 
 
@@ -954,7 +924,7 @@ def job_fan_in(
     """
     settled = [
         d for d in state.placements(job.decisions)
-        if state.target(d) not in (None, DUPLICATE)
+        if state.target(d) not in (None, DUPLICATE, NEW_CONCEPT)
     ]
     if not settled:
         return FanIn()
@@ -1054,11 +1024,11 @@ def plan_corpus_splits(
             job_scope = held.scope(str(saved["scope"])) if isinstance(saved.get("scope"), str) else None
 
     chosen_scope, cards = _scoped_cards(held, scope)
+    cards = [c for c in cards if _is_concept_card(c.front, c.client)]
     if job_scope is not None and chosen_scope is not None and job_scope != chosen_scope:
         raise PlacementError(
             f"job {job_id} places in scope {job_scope.name!r}, not {chosen_scope.name!r}"
         )
-    effective_scope = chosen_scope or job_scope
 
     job_doc_ids_by_target: dict[str, list[RecordId]] = {}
     job_lib: Library | None = None
@@ -1066,7 +1036,7 @@ def plan_corpus_splits(
         job_lib = elements.job_library(job.ledger_path.parent)
         for decision in state.placements(job.decisions):
             target = state.target(decision)
-            if target in (None, DUPLICATE):
+            if target in (None, DUPLICATE, NEW_CONCEPT):
                 continue
             assert target is not None
             parsed = parse_id(decision.ref)
@@ -1075,16 +1045,13 @@ def plan_corpus_splits(
 
     if card is not None:
         wanted = card.strip()
-        if wanted == NEW_CONCEPT:
-            cards = []
-        else:
-            matched = [c for c in cards if c.id == wanted]
-            if not matched:
-                raise PlacementError(
-                    f"card {wanted!r} was not found in "
-                    f"{'scope ' + repr(scope) if scope else 'the corpus'}"
-                )
-            cards = matched
+        matched = [c for c in cards if c.id == wanted]
+        if not matched:
+            raise PlacementError(
+                f"concept card {wanted!r} was not found in "
+                f"{'scope ' + repr(scope) if scope else 'the corpus'}"
+            )
+        cards = matched
 
     libraries_by_client: dict[str | None, list[Library]] = {}
 
@@ -1120,32 +1087,6 @@ def plan_corpus_splits(
         )
         if plan.fan_in_exceeded:
             plans.append(plan)
-
-    # Also evaluate a job's `new concept` batch when present and requested/in-scope.
-    if NEW_CONCEPT in job_doc_ids_by_target and (card is None or card.strip() == NEW_CONCEPT):
-        checked += 1
-        batch_scope = effective_scope or Scope("corpus", False)
-        parent_id = _new_concept_parent_id(batch_scope)
-        client_ctx = batch_scope.name if batch_scope.client else None
-        docs = [
-            _doc_from_id(libs_for(client_ctx), rid, min_substantive_bytes=min_substantive_bytes)
-            for rid in job_doc_ids_by_target[NEW_CONCEPT]
-        ]
-        plan = plan_split(
-            parent_id,
-            docs,
-            max_docs=max_docs,
-            min_substantive_bytes=min_substantive_bytes,
-            embedder=embedder,
-            parent_title="New Concept",
-            target=NEW_CONCEPT,
-        )
-        if plan.fan_in_exceeded:
-            plans.append(plan)
-    elif card is not None and card.strip() == NEW_CONCEPT:
-        raise PlacementError(
-            "card 'new concept' has no placed document records in this job"
-        )
 
     return {
         "corpus": shown(held.root),

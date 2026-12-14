@@ -74,7 +74,7 @@ hiveingest coverage <job>
 | `gaps <corpus> [--scope NAME] [--eval-reports DIR]` | prints the [gap map](#the-gap-map) of a corpus |
 | `build-links <corpus> [--apply]` | proposes [deterministic typed links](#typed-links) across corpus cards without a model; writes them only with `--apply` |
 | `place <job> <element> ... --corpus DIR --scope NAME [--model ID] [--reference PATH]` | [places](#placement) elements of records in a corpus |
-| `plan-splits <corpus> [--scope NAME] [--job JOB] [--card ID] [--max-docs N] [--format json\|yaml]` | plans deterministic [hub-and-child sub-concept splits](#source-fan-in-cap-and-split-planning) for cards over the substantive source fan-in cap (default 6), with no model |
+| `plan-splits <corpus> [--scope NAME] [--job JOB] [--card ID] [--max-docs N]` | plans deterministic [hub-and-child sub-concept splits](#source-fan-in-cap-and-split-planning) for concept cards over the substantive source fan-in cap (default 6), with no model |
 | `build-reference <source> ... --out FILE` | compiles published `decisions.jsonl` files or corpus `ingest-runs/` into a compact per-kind [reference index](#reusing-published-decision-records) |
 | `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
 | `changes <job> [--limit N]` | prints the placements that wait for a target or [a change](#changes) (`--limit` defaults to 5) |
@@ -2066,17 +2066,18 @@ any person verdict on a correction.
 ### Source fan-in cap and split planning
 
 ```bash
-hiveingest plan-splits /path/to/corpus [--scope NAME] [--job JOB] [--card ID] [--max-docs 6] [--format json|yaml]
+hiveingest plan-splits /path/to/corpus [--scope NAME] [--job JOB] [--card ID] [--max-docs 6]
 ```
 
 Placement enforces a default soft cap of **6** substantive source documents per target concept card
-(`DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD = 6`). Multiple elements from the same document record count
+(`DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD = 6`). The cap applies only to cards of `type: concept`, as in
+`citation-lint`; a card with no `type` counts as a concept only outside a client folder. Memory and
+issue cards are never split, and a `new concept` placement names no card, so it is never counted. Multiple elements from the same document record count
 as one source document. Stub or table-of-contents document records whose frontmatter-stripped body is
 strictly under **400** UTF-8 bytes (`MIN_SUBSTANTIVE_DOC_BYTES = 400`) do not count toward the cap
 and are routed to the parent hub card's `overview_documents`.
 
-When a target card (either an existing card plus newly placed documents, or a `new concept` batch)
-exceeds the cap, `place`, `changes` and `write` set `fan_in_exceeded: true` and include a
+When a target concept card (an existing card plus newly placed documents) exceeds the cap, `place`, `changes` and `write` set `fan_in_exceeded: true` and include a
 deterministic **Hub + Child Sub-Concept Split Plan** in `split_plans` (and mark affected entries in
 `changes` with `split_required: true`):
 
@@ -2088,9 +2089,10 @@ deterministic **Hub + Child Sub-Concept Split Plan** in `split_plans` (and mark 
 - `hiveingest.placement.split.Embedder` defines a pluggable `Callable[[Sequence[str]], Sequence[Sequence[float]]]`
   seam so alternative embedders can drive the same recursive Ward splitter without changing the
   split-plan contract.
-- Each plan names one parent **hub card** (`overview_documents` + closed-vocabulary typed `links:`
-  pointing to each child) and **child sub-concept cards** named `<parent>--<slug>` with deterministic
-  slugs derived from each cluster's most distinctive terms and a `part_of` link back to the hub.
+- Each plan names one parent **hub card** (`overview_documents` + a `related` list of the child card
+  ids, with no typed link kind) and **child sub-concept cards** named `<parent>--<slug>` with
+  deterministic slugs derived from each cluster's most distinctive terms and a typed `part_of` link
+  back to the hub.
 - **Zero-embeddings invariant:** Transient vectors live only in RAM during split planning and are
   discarded immediately after partitioning; no embedding is ever persisted to disk or included in
   any split plan, card, record or job ledger. `plan-splits` is strictly read-only.
