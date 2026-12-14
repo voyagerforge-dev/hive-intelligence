@@ -168,6 +168,9 @@ def test_the_ported_regex_rules_leave_their_lines_out_with_a_reason(store, tmp_p
         assert "probability" not in entry
     assert summary["bloat"]["rules"] == {
         "all-rights-reserved": 1, "copyright": 2, "dot-leader": 1, "page-number": 1}
+    # Bloat pass keeps record.yaml text_bytes in sync with the cleaned body.
+    body_after = text.split("\n---\n\n", 1)[1]
+    assert header_of(store, job)["text_bytes"] == len(body_after.encode("utf-8"))
     assert summary["bloat"]["actors"] == {"code": 5}
     assert summary["left_out"]["count"] == 5 and summary["elements"]["left out"] == 5
     assert header_of(store, job)["elements"]["left out"] == 5

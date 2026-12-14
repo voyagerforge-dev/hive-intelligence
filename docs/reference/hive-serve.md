@@ -132,7 +132,8 @@ return exactly the eight retrieval tools.
 | `candidates.py` | which cards `find_concepts` may return (scope, note state and date), the order of its hits, and the candidate union for the semantic layer |
 | `semantic.py` | optional key-gated System One layer: privacy projection, facet routing, batched relevance reranking, circuit breaker, TTL cache, and consequential-judgment seams |
 | `dbobjects.py` | keyword search over the per-product database-object manifests; backs `find_db_objects` |
-| `records.py` | keyword search over [records](#records) and the read of one element; backs `find_records` and `get_record` |
+| `records.py` | keyword search over [records](#records) and the read of one element, whole record or multiple sections; backs `find_records` and `get_record` |
+| `record_bridge.py` | bounded `Available source records` notice for `get_card` (client-isolated, reads precomputed `record.yaml` anchors with cached fallback) |
 | `assets.py` | external [visual asset](#visual-assets) store, held-back deny lists, MIME checks and card notices; backs `get_asset` |
 | `ledger.py` | Postgres objectives, entries and personal memory, with enum validation and owner-scoped access |
 | `identity.py` | resolve the caller's owner id from the trusted header, else the configured default |
@@ -293,17 +294,31 @@ default. Each hit has `id`, `type`, `record`, `version`, `title`, optional `clie
 for table and sheet rows). A hit with `pending_change` holds a tracked change that nobody accepted
 or rejected. The search does not look at deleted text.
 
-`get_record(record_id, client?, offset?)` returns one element, or the outline of a record.
+`get_record(record_id, client?, offset?, mode?, sections?, table_format?)` returns one element, multiple elements, or one version of a record.
 
 - If the id resolves, `found` is `true`. The answer also has the `type`, the `source_files`, all
   `versions` and the `newest_versions` of the record, and the content of the element.
+- For whole document records (no `#<element>`):
+  - `mode="auto"` (default) returns the full clean body (`text`) alongside the `sections`/`tables`/`figures` outline (`inline_full: true`) in one call when the frontmatter-stripped body is at most 16 KB (16,384 bytes); larger documents return the outline plus `text_bytes`, `inline_full: false` and a hint to pass `mode="full"` or `sections=[...]`.
+  - `mode="full"` returns paged full document text (`offset`, up to `MAX_CHARS`).
+  - `mode="outline"` returns the outline only.
+- Pass `sections=["sec-a", "sec-b", "t1"]` on a whole document record to fetch multiple sections and/or tables in requested order within `MAX_CHARS`, with per-element headers and `truncated_sections` when the budget is reached. Only bare section and table ids are accepted. Unknown ids are reported in `unknown_sections` without leaking out-of-scope records, and ids of other elements in `unsupported_sections`.
+- For tables (`#t1` or tables fetched via `sections`): `table_format="markdown"` (default) renders compact Markdown pipe tables (a leading `row` column holds the row id, such as `t1.r1`) or `- [t1.r1] key: value` bullet lines (2 columns), so a caller can cite an exact row; `table_format="json"` preserves the raw JSON row array.
 - If the id does not resolve, `found` is `false` and `reason` says why. A client record that the
   call cannot see gives the same answer as a record that does not exist.
 - If the content is longer than `MAX_CHARS`, the answer has `next_offset`. Pass that value as
   `offset` to read the rest. The server splits the lists and the `mermaid` text of an outline, the
-  rows of a table or a sheet, and the text of a section. Join the pages in order. The server does
-  not cut a list entry or a single element. A section lists its subsections on every page.
+  rows of a table or a sheet, and the text of a section or whole document. Join the pages in order.
+  The server does not cut a list entry or a single row. A section lists its subsections on every page.
 - `{--text--}` is a deletion and `{++text++}` is an insertion that the source file still tracks.
+
+When `RECORDS_DIR` is set (or a `clients/<client>/...` card has client records under `CLIENTS_DIR`)
+and the card cites resolvable source records in `sources:`, `get_card` appends a bounded plain-text
+`Available source records` notice (capped at 12 records and 2,500
+bytes) showing each record's size, table count, top section titles and technical anchors. Shared
+cards advertise only shared records; client cards advertise shared records plus that exact client's
+records, each marked `[client=<client>]` so the caller knows what to pass as `client`; missing or out-of-scope citations are silently omitted. When no source records are configured or no cited
+record resolves, `get_card` output is unchanged.
 
 The server keeps a search index in memory for each context. It builds the index again when a record
 file changes. A record file that cannot be read makes the call fail with the name of the file.

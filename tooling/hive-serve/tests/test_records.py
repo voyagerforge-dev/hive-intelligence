@@ -198,17 +198,262 @@ def test_a_section_too_long_for_one_answer_is_paged_and_loses_nothing():
     assert "".join(pages) == own
 
 
-def test_a_table_comes_with_its_rows_and_is_paged():
-    found = get(f"{DESIGN}@v1.10#t1")
+def test_a_table_comes_as_markdown_by_default_and_json_on_request():
+    # Default table_format="markdown" renders a compact pipe table, row id first, with paging.
+    md = get(f"{DESIGN}@v1.10#t1")
+    assert md["columns"] == ["Part", "Queue name", "Handler"]
+    assert md["table_format"] == "markdown"
+    assert md["row_count"] == 4
+    assert "rows" not in md
+    assert "| row | Part | Queue name | Handler |" in md["text"]
+    assert "| t1.r1 | sprocket | WID_SPROCKET_QUEUE | StoreSprocketBatch |" in md["text"]
+    assert "| t1.r4 | " in md["text"]
+    assert "next_offset" not in md
+    md_pages, offset = [], 0
+    while offset is not None:
+        page = get(f"{DESIGN}@v1.10#t1", offset=offset, max_chars=120)
+        assert page["table_format"] == "markdown" and page["row_count"] == 4
+        assert page["text"].startswith("| row | Part | Queue name | Handler |\n|---|---|---|---|\n")
+        md_pages.append(page["text"])
+        offset = page.get("next_offset")
+    assert len(md_pages) > 1
+    assert sum(len(p.splitlines()) - 2 for p in md_pages) == 4
+
+    # Explicit table_format="json" preserves the raw JSON row array verbatim with paging.
+    found = get(f"{DESIGN}@v1.10#t1", table_format="json")
     assert found["columns"] == ["Part", "Queue name", "Handler"]
+    assert found["table_format"] == "json"
     assert [row["id"] for row in found["rows"]] == [f"{DESIGN}@v1.10#t1.r{n}" for n in range(1, 5)]
     ids, offset = [], 0
     while offset is not None:
-        page = get(f"{DESIGN}@v1.10#t1", offset=offset, max_chars=200)
+        page = get(f"{DESIGN}@v1.10#t1", offset=offset, max_chars=200, table_format="json")
         assert page["row_count"] == 4 and page["rows"]
         ids += [row["id"] for row in page["rows"]]
         offset = page.get("next_offset")
     assert ids == [row["id"] for row in found["rows"]]
+
+
+def test_two_column_table_renders_as_key_value_bullets_in_markdown_mode(tmp_path):
+    doc_dir = tmp_path / "shared" / "widget" / "documents" / "params" / "v1"
+    doc_dir.mkdir(parents=True)
+    (doc_dir / "record.yaml").write_text(
+        "type: document-record\n"
+        "id: widget/doc/params\n"
+        "version: v1\n"
+        "cite: widget/doc/params@v1\n"
+        "source:\n  files: [params.md]\n"
+        "sections:\n- id: settings\n  cite: widget/doc/params@v1#settings\n  title: Settings\n  level: 1\n  parent: null\n"
+        "tables:\n- id: t1\n  cite: widget/doc/params@v1#t1\n  section: settings\n  rows: 2\n  columns: [Parameter, Default]\n  caption: Core settings\n"
+        "figures: []\n",
+        encoding="utf-8",
+    )
+    (doc_dir / "text.md").write_text(
+        "---\nid: widget/doc/params\n---\n\n## 1 Settings {#settings}\n\nTable t1 {#t1}\n",
+        encoding="utf-8",
+    )
+    (doc_dir / "rows.jsonl").write_text(
+        json.dumps({"id": "widget/doc/params@v1#t1.r1", "table": "t1", "row": 1,
+                    "section": "settings", "fields": {"Parameter": "service.param.depth", "Default": "5"}}) + "\n"
+        + json.dumps({"id": "widget/doc/params@v1#t1.r2", "table": "t1", "row": 2,
+                      "section": "settings", "fields": {"Parameter": "onError", "Default": "RESET_ON_ERROR"}}) + "\n",
+        encoding="utf-8",
+    )
+    (doc_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+
+    md = records.get(tmp_path / "shared", "", "widget/doc/params@v1#t1")
+    assert md["found"] is True
+    assert md["table_format"] == "markdown"
+    assert md["text"] == "- [t1.r1] service.param.depth: 5\n- [t1.r2] onError: RESET_ON_ERROR"
+
+    multi = records.get(tmp_path / "shared", "", "widget/doc/params@v1", sections=["t1"])
+    assert multi["found"] is True
+    assert multi["text"].endswith(
+        "Columns: Parameter, Default\n"
+        "- [t1.r1] service.param.depth: 5\n- [t1.r2] onError: RESET_ON_ERROR")
+
+    raw = records.get(tmp_path / "shared", "", "widget/doc/params@v1#t1", table_format="json")
+    assert raw["table_format"] == "json"
+    assert len(raw["rows"]) == 2
+    assert raw["rows"][0]["fields"]["Parameter"] == "service.param.depth"
+
+
+def test_get_record_mode_auto_inlines_small_doc_and_falls_back_to_outline_for_large_doc(tmp_path):
+    # Small document (<= 16 KB): mode="auto" returns full clean body AND outline in 1 call.
+    small = get(f"{DESIGN}@v1.10")
+    assert small["found"] is True
+    assert small["inline_full"] is True
+    assert small["text_bytes"] == len(small["text"].encode("utf-8"))
+    assert small["text"].startswith("## 1 Purpose {#purpose}")
+    assert "type: document" not in small["text"]  # YAML frontmatter stripped
+    assert len(small["sections"]) == 3 and len(small["tables"]) == 1
+
+    # mode="outline" preserves outline-only response (no inlined text).
+    outline = get(f"{DESIGN}@v1.10", mode="outline")
+    assert "text" not in outline and "inline_full" not in outline
+    assert len(outline["sections"]) == 3 and outline["text_bytes"] == small["text_bytes"]
+
+    # Large document (> 16 KB): mode="auto" returns outline + text_bytes + inline_full=False + hint.
+    doc_dir = tmp_path / "shared" / "widget" / "documents" / "large-spec" / "v1"
+    doc_dir.mkdir(parents=True)
+    big_para = "Parameter detail line for throughput calibration.\n" * 400  # ~20 KB
+    body = f"## 1 Overview {{#overview}}\n\n{big_para}\n## 2 Details {{#details}}\n\nFinal note.\n"
+    (doc_dir / "record.yaml").write_text(
+        "type: document-record\n"
+        "id: widget/doc/large-spec\n"
+        "version: v1\n"
+        "cite: widget/doc/large-spec@v1\n"
+        "source:\n  files: [large-spec.md]\n"
+        "sections:\n"
+        "- id: overview\n  cite: widget/doc/large-spec@v1#overview\n  title: Overview\n  level: 1\n  parent: null\n"
+        "- id: details\n  cite: widget/doc/large-spec@v1#details\n  title: Details\n  level: 1\n  parent: null\n"
+        "tables: []\nfigures: []\n",
+        encoding="utf-8",
+    )
+    (doc_dir / "text.md").write_text(f"---\nid: widget/doc/large-spec\n---\n\n{body}", encoding="utf-8")
+    (doc_dir / "rows.jsonl").write_text("", encoding="utf-8")
+    (doc_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+
+    auto_large = records.get(tmp_path / "shared", "", "widget/doc/large-spec@v1")
+    assert auto_large["found"] is True
+    assert auto_large["inline_full"] is False
+    assert "text" not in auto_large
+    assert auto_large["text_bytes"] == len(body.encode("utf-8"))
+    assert auto_large["text_bytes"] > 16_000
+    assert "mode='full'" in auto_large["hint"] and "sections=[...]" in auto_large["hint"]
+    assert [s["id"] for s in auto_large["sections"]] == [
+        "widget/doc/large-spec@v1#overview", "widget/doc/large-spec@v1#details"
+    ]
+
+    # mode="full" pages the complete frontmatter-stripped body without loss.
+    pages, offset = [], 0
+    while offset is not None:
+        page = records.get(
+            tmp_path / "shared", "", "widget/doc/large-spec@v1",
+            mode="full", offset=offset, max_chars=8000,
+        )
+        assert page["found"] is True
+        assert len(page["text"]) <= 8000
+        pages.append(page["text"])
+        offset = page.get("next_offset")
+    assert len(pages) >= 3
+    assert "".join(pages) == body
+
+
+@pytest.mark.parametrize("size, inlined", [(16 * 1024, True), (16 * 1024 + 1, False)])
+def test_auto_mode_inlines_a_body_of_up_to_16_kib_and_no_more(tmp_path, size, inlined):
+    doc_dir = tmp_path / "shared" / "widget" / "documents" / "edge" / "v1"
+    doc_dir.mkdir(parents=True)
+    (doc_dir / "record.yaml").write_text(
+        "type: document-record\nid: widget/doc/edge\nversion: v1\ncite: widget/doc/edge@v1\n"
+        "source:\n  files: [edge.md]\nsections: []\ntables: []\nfigures: []\n",
+        encoding="utf-8",
+    )
+    head = "## 1 Edge {#edge}\n\n"
+    body = head + "x" * (size - len(head) - 1) + "\n"
+    assert len(body.encode("utf-8")) == size
+    (doc_dir / "text.md").write_text(f"---\nid: widget/doc/edge\n---\n\n{body}", encoding="utf-8")
+    (doc_dir / "rows.jsonl").write_text("", encoding="utf-8")
+    (doc_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+
+    found = records.get(tmp_path / "shared", "", "widget/doc/edge@v1")
+    assert found["inline_full"] is inlined
+    assert ("text" in found) is inlined
+    assert found["text_bytes"] == size
+
+
+def test_get_record_multi_section_fetch_order_truncation_unknown_and_scope():
+    # Fetches multiple sections + table in requested order with per-element headers.
+    multi = get(f"{DESIGN}@v1.10", sections=["purpose", "paint-curing", "t1"])
+    assert multi["found"] is True
+    assert multi["type"] == "sections"
+    assert multi["sections_returned"] == ["purpose", "paint-curing", "t1"]
+    assert multi["table_format"] == "markdown"
+    assert "truncated_sections" not in multi
+    assert "unknown_sections" not in multi
+    text = multi["text"]
+    assert text.index("#purpose") < text.index("#paint-curing") < text.index("#t1")
+    assert "| t1.r1 | sprocket | WID_SPROCKET_QUEUE | StoreSprocketBatch |" in text
+
+    # Same call with table_format="json" renders table as JSON inside multi-section response.
+    multi_json = get(f"{DESIGN}@v1.10", sections=["purpose", "t1"], table_format="json")
+    assert multi_json["table_format"] == "json"
+    assert '"WID_SPROCKET_QUEUE"' in multi_json["text"]
+
+    # Budget overflow reports truncated_sections accurately.
+    tight = get(f"{DESIGN}@v1.10", sections=["purpose", "queue-table", "t1"], max_chars=180)
+    assert tight["found"] is True
+    assert len(tight["text"]) <= 180
+    assert tight["sections_returned"] == ["purpose"]
+    assert tight["truncated_sections"] == ["queue-table", "t1"]
+
+    # Partial unknown sections reported cleanly alongside valid sections.
+    partial = get(f"{DESIGN}@v1.10", sections=["purpose", "no-such-section"])
+    assert partial["found"] is True
+    assert partial["sections_returned"] == ["purpose"]
+    assert partial["unknown_sections"] == ["no-such-section"]
+
+    # All unknown sections return found=False with unknown_sections.
+    all_unknown = get(f"{DESIGN}@v1.10", sections=["ghost-1", "ghost-2"])
+    assert all_unknown["found"] is False
+    assert all_unknown["unknown_sections"] == ["ghost-1", "ghost-2"]
+
+    # Only bare section and table ids are accepted: other elements and prefixed spellings are not.
+    mixed = get(f"{DESIGN}@v1.10", sections=["purpose", "t1.r1"])
+    assert mixed["sections_returned"] == ["purpose"]
+    assert mixed["unsupported_sections"] == ["t1.r1"]
+    prefixed = get(f"{DESIGN}@v1.10", sections=["#purpose", f"{DESIGN}@v1.10#purpose"])
+    assert prefixed["found"] is False
+    assert prefixed["unknown_sections"] == ["#purpose", f"{DESIGN}@v1.10#purpose"]
+
+    # Out-of-scope client record with sections=[...] never leaks existence.
+    out_of_scope = get(f"{DESIGN}@v1.10", client="beta", sections=["purpose"])
+    assert out_of_scope == {"id": f"{DESIGN}@v1.10", "found": False,
+                            "reason": "there is no record alpha/doc/widget-design"}
+
+
+def test_multi_section_fetch_keeps_unrequested_subsections_of_a_requested_parent(tmp_path):
+    shutil.copytree(FIXTURES, tmp_path / "records")
+    shared, clients = tmp_path / "records" / "shared", tmp_path / "records" / "clients"
+    version = clients / "alpha" / "documents" / "widget-design" / "v1.10"
+    header = (version / "record.yaml").read_text(encoding="utf-8")
+    cite = f"{DESIGN}@v1.10#drying"
+    (version / "record.yaml").write_text(header.replace(
+        "tables:\n", f"- id: drying\n  cite: {cite}\n  number: '4.2'\n  title: Drying\n"
+                      "  level: 2\n  parent: queue-table\ntables:\n", 1), encoding="utf-8")
+    with (version / "text.md").open("a", encoding="utf-8") as text:
+        text.write("\n\n### 4.2 Drying {#drying}\n\nRacks hold widgets overnight.\n")
+
+    def multi(sections):
+        return records.get(shared, clients, f"{DESIGN}@v1.10", client="alpha",
+                           sections=sections)["text"]
+
+    only_parent_and_one_child = multi(["queue-table", "drying"])
+    assert "Each part has one queue." in only_parent_and_one_child
+    assert "A painted widget cures" in only_parent_and_one_child
+    assert only_parent_and_one_child.count("Racks hold widgets overnight.") == 1
+    parent_block = only_parent_and_one_child.split("=== ")[1]
+    assert "A painted widget cures" in parent_block
+    assert "Racks hold widgets overnight." not in parent_block
+
+    both_children = multi(["queue-table", "paint-curing", "drying"])
+    assert both_children.count("A painted widget cures") == 1
+    assert both_children.count("Racks hold widgets overnight.") == 1
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"mode": "raw"},
+    {"table_format": "csv"},
+    {"sections": []},
+    {"sections": ["   "]},
+])
+def test_get_record_rejects_invalid_new_parameters(kwargs):
+    with pytest.raises(ValueError):
+        get(f"{DESIGN}@v1.10", **kwargs)
+
+
+def test_get_record_rejects_sections_combined_with_anchor():
+    with pytest.raises(ValueError, match="anchor"):
+        get(f"{DESIGN}@v1.10#purpose", sections=["purpose"])
 
 
 @pytest.mark.parametrize("record_id, parts", [

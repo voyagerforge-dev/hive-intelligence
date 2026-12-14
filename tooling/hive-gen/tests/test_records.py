@@ -7,10 +7,12 @@ from hivegen.records import (
     Library,
     RecordError,
     Unresolved,
+    extract_record_anchors,
     ids_in,
     parse_id,
     record_roots,
     require_shared_records,
+    strip_frontmatter,
 )
 from tests.recordbuild import diagram, document, mapping
 
@@ -386,3 +388,82 @@ def test_a_renumbered_diagram_edge_is_not_a_change_and_a_redirected_one_is(corpu
     assert changed(corpus, "acme/diagram/flow@v1#e1") is None
     assert changed(corpus, "acme/diagram/flow@v1#e2")
     assert changed(corpus, "acme/diagram/flow@v1#n3") is None
+
+
+# -- frontmatter stripping & technical anchors --------------------------------------------------
+
+def test_strip_frontmatter_removes_leading_yaml_only():
+    raw = (
+        "---\n"
+        "type: document\n"
+        "id: widget/doc/spec\n"
+        "converter:\n"
+        "  via: reader-service\n"
+        "  url: http://reader.internal/v1/read/file\n"
+        "  api_version: v1\n"
+        "---\n\n"
+        "## 1 Overview {#overview}\n\n"
+        "Body text.\n\n"
+        "---\n\n"
+        "After thematic break.\n"
+    )
+    body = strip_frontmatter(raw)
+    assert body.startswith("## 1 Overview {#overview}")
+    assert "reader-service" not in body
+    assert "/v1/read/file" not in body
+    assert "After thematic break." in body
+    assert strip_frontmatter("Plain body without frontmatter.\n") == (
+        "Plain body without frontmatter.\n"
+    )
+
+
+def test_extract_record_anchors_strips_frontmatter_markdown_anchors_and_figure_ocr():
+    raw_text_md = (
+        "---\n"
+        "type: document\n"
+        "converter:\n"
+        "  endpoint: /v1/read/file\n"
+        "  api_version: v2\n"
+        "  engine_name: SyntheticOcrEngine\n"
+        "---\n\n"
+        "## 1 Configuration {#config-section-alpha}\n\n"
+        "Call `/api/v1/params/save` and set `service.param.depth` and `allowDuplicateScan`.\n"
+        "Failures return `ERR::1010` when `PKG _ PKG _ ExportJob` is active.\n"
+        "This is _italic_ prose and should stay untouched.\n"
+        "Old value {--REMOVED_LEGACY_QUEUE--} replaced by {++ACTIVE_WORK_QUEUE++}.\n\n"
+        "Table t1 {#t1}\n\n"
+        "| row | Key | Value |\n"
+        "|---|---|---|\n"
+        "| t1.r1 | carrier.cancelEndPoint | StoreSprocketBatch |\n\n"
+        "[[figure fig01]]\n"
+        "Diagram: widget/diagram/flow@v1\n"
+        "Caption: Architecture overview\n"
+        "Text in the picture: OCR_ONLY_NOISE_TOKEN; /ocr/only/path; FakeOcrClassName\n"
+    )
+    rows = [{"fields": {"Key": "carrier.cancelEndPoint", "Value": "StoreSprocketBatch"}}]
+    anchors = extract_record_anchors(raw_text_md, rows, max_anchors=12)
+    assert "/api/v1/params/save" in anchors
+    assert "service.param.depth" in anchors
+    assert "ERR::1010" in anchors
+    assert "PKG_PKG_ExportJob" in anchors
+    assert "ACTIVE_WORK_QUEUE" in anchors
+    assert "carrier.cancelEndPoint" in anchors
+    assert "StoreSprocketBatch" in anchors
+    assert "allowDuplicateScan" in anchors
+    # Frontmatter metadata must never leak.
+    for leaked in ("/v1/read/file", "api_version", "SyntheticOcrEngine"):
+        assert leaked not in anchors
+    # Markdown anchors, row IDs, deleted text, and uncorroborated figure OCR must never leak.
+    for forbidden in (
+        "config-section-alpha", "t1.r1", "REMOVED_LEGACY_QUEUE",
+        "OCR_ONLY_NOISE_TOKEN", "/ocr/only/path", "FakeOcrClassName",
+    ):
+        assert forbidden not in anchors
+    # Respects max_anchors cap.
+    assert len(extract_record_anchors(raw_text_md, rows, max_anchors=4)) == 4
+
+
+def test_version_body_text_excludes_yaml_frontmatter(corpus):
+    version, _ = resolve(corpus, f"{DESIGN}@v1.2")
+    assert version.body_text.startswith("## 1 Purpose {#purpose}")
+    assert "sha256" not in version.body_text

@@ -454,7 +454,7 @@ of the job.
 
 ```text
 <job>/documents/<document>/<version>/
-    record.yaml    the source file and version, the converter, the counts, sections, tables and figures
+    record.yaml    the source file and version, the converter, the counts, `text_bytes`, up to eight technical `anchors`, sections, tables and figures
     text.md        the whole body text with section anchors, table row ids, figure marks and changes
     rows.jsonl     every table row below the column row, with its cells and its fields
     ledger.jsonl   every element and its state

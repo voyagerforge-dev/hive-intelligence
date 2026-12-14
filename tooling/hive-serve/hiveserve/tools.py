@@ -15,6 +15,10 @@ from hiveserve.candidates import (
     search_candidates,
 )
 from hiveserve.ranking import matching_words, tokenize
+from hiveserve.record_bridge import (
+    available_card_records,
+    format_available_records_notice,
+)
 from hiveserve.resolver import (
     browse_metadata,
     client_of_id,
@@ -198,21 +202,51 @@ def list_cards(concepts_dir, clients_dir=None, *, client: str | None = None,
     return {"cards": page, "next_after": ids[limit - 1] if len(ids) > limit else None}
 
 
-def get_card_text(concepts_dir, card_id: str, clients_dir=None, *, assets_dir=None) -> str:
+def get_card_text(
+    concepts_dir,
+    card_id: str,
+    clients_dir=None,
+    *,
+    assets_dir=None,
+    records_dir=None,
+) -> str:
     text = get_card(concepts_dir, card_id, clients_dir)
     if text is None:
         return f"No card found with id '{card_id}'."
-    if not assets_dir:
+    card_client = client_of_id(card_id)
+    want_assets = bool(assets_dir)
+    want_records = bool(records_dir or (card_client is not None and clients_dir))
+    if not want_assets and not want_records:
         return text
     try:
-        available = available_card_assets(assets_dir, parse_frontmatter(text),
-                                          client=client_of_id(card_id))
-    except Exception:  # the notice is optional and must never cost the caller the card text
-        logger.warning("no visual asset notice for card %r", card_id, exc_info=True)
+        frontmatter = parse_frontmatter(text)
+    except Exception:  # notices are optional and must never cost the caller the card text
+        logger.warning("could not parse frontmatter for card %r notices", card_id, exc_info=True)
         return text
-    if not available:
+    notices: list[str] = []
+    if want_assets:
+        try:
+            available = available_card_assets(assets_dir, frontmatter, client=card_client)
+        except Exception:  # the notice is optional and must never cost the caller the card text
+            logger.warning("no visual asset notice for card %r", card_id, exc_info=True)
+        else:
+            if available:
+                notices.append(format_available_assets_notice(available))
+    if want_records:
+        try:
+            summaries = available_card_records(
+                records_dir, clients_dir, frontmatter, client=card_client
+            )
+        except Exception:  # the notice is optional and must never cost the caller the card text
+            logger.warning("no source record notice for card %r", card_id, exc_info=True)
+        else:
+            if summaries:
+                notice = format_available_records_notice(summaries)
+                if notice:
+                    notices.append(notice)
+    if not notices:
         return text
-    return f"{text.rstrip('\r\n')}\n\n{format_available_assets_notice(available)}\n"
+    return f"{text.rstrip('\r\n')}\n\n" + "\n\n".join(notices) + "\n"
 
 
 def resolve_cards(concepts_dir, ids, depth: int = 1, max_cards: int = 8, max_chars: int | None = None,
