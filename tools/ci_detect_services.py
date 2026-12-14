@@ -28,7 +28,7 @@ _PACKAGE_DIR_RE = re.compile(r"^[a-z][a-z0-9/-]{1,127}$")
 # CI-relevant under a package root (and, outside one, as shared full-matrix inputs).
 # uv.lock is intentional: dependabot / lock-only dependency PRs must select the package.
 _RELEVANT_RE = re.compile(
-    r"(?:\.py$|/tests/|/pyproject\.toml$|(?:^|/)Dockerfile$|(?:^|/)uv\.lock$)"
+    r"(?:\.py$|/tests/|/pyproject\.toml$|(?:^|/)Dockerfile$|(?:^|/)uv\.lock$|(?:^|/)requirements-test\.txt$)"
 )
 
 _FULL_MATRIX_PATHS = frozenset(

@@ -37,7 +37,9 @@ caller-selected context into identity-bound authorization.
 
 ## Working on it
 
-Each package under `tooling/` is its own distribution with its own venv, `pyproject.toml` and tests.
+Each package under `tooling/` is its own distribution with its own venv, `pyproject.toml` and tests,
+except `hive-reader`, a standalone container service that ships as a Docker image and not as a wheel
+(no `[project]` table; tests install `requirements-test.txt`, settings are in `hive_reader/settings.py`).
 Where a package has settings, its `config.py` is the authority for them and its `.env.example` is
 what an operator copies. `hive-dbparse`, `hive-apispec` and `hive-ingest` are the exceptions: no
 `config.py`, no `.env.example` - they are configured on the command line (`hive-ingest` also reads
@@ -59,8 +61,8 @@ read degrades. Claim no retrieval quality for any model without a `calibrated_ga
 `python -m hiveserve.calibrate` ([the guide](docs/guides/calibrating-the-semantic-layer.md)).
 
 CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy` and `pytest` for packages selected by
-`tools/ci_detect_services.py`: package-local `.py`, `tests/`, `pyproject.toml`, `Dockerfile` and
-`uv.lock` changes select that package; CI-relevant inputs outside `tooling/` and the workflow itself
+`tools/ci_detect_services.py`: package-local `.py`, `tests/`, `pyproject.toml`, `Dockerfile`,
+`uv.lock` and `requirements-test.txt` changes select that package; CI-relevant inputs outside `tooling/` and the workflow itself
 select every package. Docs-only PRs still run the cheap `docs-check` job (`tools/check-docs.py`:
 links, version pins, released set, metadata, Mermaid structure); only `ci-ok` is required. It runs
 again on every push to `main`, where it never filters by changed paths - that run is what the

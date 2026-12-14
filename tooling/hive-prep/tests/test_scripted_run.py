@@ -1,7 +1,7 @@
-"""hive-prep is not deprecated: it stays the tool library and the route for scripted runs, so
-every command of that route still works and none of them says it is going away.
+"""hive-prep is deprecated and planned for removal in a later release, while every existing
+command keeps working for current consumers and emits a DeprecationWarning on startup.
 
-Source of the intent: "What still uses hive-prep" in docs/reference/hive-prep.md.
+Source of the intent: the deprecation recorded in docs/reference/hive-prep.md.
 """
 from __future__ import annotations
 
@@ -10,6 +10,11 @@ import subprocess
 import sys
 
 from hiveprep.cli import cli
+
+EXPECTED_WARNING = (
+    "hive-prep is deprecated and will be removed in a later release. "
+    "Use hive-ingest instead."
+)
 
 PLAN = """\
 scope: demo
@@ -25,7 +30,7 @@ exclude: []
 """
 
 
-def test_every_command_runs_in_a_scripted_run_without_a_deprecation_notice(tmp_path):
+def test_every_command_runs_in_a_scripted_run_and_emits_deprecation_warning(tmp_path):
     source = tmp_path / "source"
     (source / "db").mkdir(parents=True)
     (source / "db" / "allocate.sql").write_text("select 1;\n")
@@ -43,16 +48,17 @@ def test_every_command_runs_in_a_scripted_run_without_a_deprecation_notice(tmp_p
         ["stamp", "--plan", str(plan), "--atomic", str(atomic)],
         ["validate-atomic", str(atomic)],
     ]
-    # A command added to the group has to be added to the route, or be deprecated on purpose.
+    # Every command in the Click group is exercised end-to-end.
     assert sorted(args[0] for args in route) == sorted(cli.commands)
     env = {k: v for k, v in os.environ.items()
            if k not in ("CORPUS_PROFILE", "CORPUS_ROOT", "DOCLING_BASE", "PYTHONWARNINGS")}
 
     for args in route:
         run = subprocess.run(
-            [sys.executable, "-W", "always::DeprecationWarning", "-m", "hiveprep.cli", *args],
+            [sys.executable, "-m", "hiveprep.cli", *args],
             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
         assert run.returncode == 0, f"{args[0]}: {run.stdout}{run.stderr}"
-        assert "removed in a later release" not in run.stdout + run.stderr, args[0]
+        assert f"DeprecationWarning: {EXPECTED_WARNING}" in run.stderr, (args[0], run.stderr)
+        assert run.stderr.count("DeprecationWarning") == 1, (args[0], run.stderr)
 
     assert list(atomic.glob("*.md")), "the scripted run produced no atomic markdown"

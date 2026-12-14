@@ -4,6 +4,7 @@ that hive-gen distils into cards. Every stage writes files the next one reads, s
 pipeline is resumable and each intermediate state is inspectable on disk."""
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 
 import click
@@ -11,6 +12,11 @@ import yaml
 from rich.console import Console
 
 console = Console()
+
+DEPRECATION_NOTICE = (
+    "hive-prep is deprecated and will be removed in a later release. "
+    "Use hive-ingest instead."
+)
 
 
 @click.group()
@@ -289,5 +295,14 @@ def validate_atomic_cmd(atomic_dir, relations_out):
         raise SystemExit(1)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    # stacklevel=2 attributes the warning to the caller, which is `__main__` for the console
+    # script and for `python -m hiveprep.cli`. Python's default filters
+    # hide a DeprecationWarning attributed to an imported module, so without it an operator
+    # never sees this one.
+    warnings.warn(DEPRECATION_NOTICE, DeprecationWarning, stacklevel=2)
     cli()
+
+
+if __name__ == "__main__":
+    main()

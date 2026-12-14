@@ -1,0 +1,19 @@
+# Test, lint and type-check settings only: this service runs from its container image,
+# not as an installed PyPI package.
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+# Type-checking is opt-in per package in CI; this section opts hive-reader in.
+# `ignore_missing_imports` covers GPU runtime libraries (torch, transformers, pynvml,
+# huggingface_hub, uvicorn) that live in the container image and are not installed for unit tests.
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true

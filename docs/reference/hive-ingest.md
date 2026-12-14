@@ -1017,7 +1017,8 @@ the counts for all records of the job under `sheets`.
 
 ## Docling
 
-`hive-ingest` supports a unified remote reader (`--reader-url`, `--reader-api-key-file`).
+`hive-ingest` supports a unified remote reader (`--reader-url`, `--reader-api-key-file`), such as
+the self-hosted [`hive-reader`](../../tooling/hive-reader/README.md) service in this repository.
 It stays backwards-compatible with `--docling-url` and `--docling-api-key-file`.
 
 The client probes `GET /capabilities` first to read advertised features (`docling`, `clip`, `paddleocr_vl`) and pinned model versions.

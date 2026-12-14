@@ -54,6 +54,7 @@ def test_is_ci_relevant_includes_lockfile_and_source() -> None:
     assert is_ci_relevant("tooling/hive-serve/tests/test_x.py")
     assert is_ci_relevant("tooling/hive-serve/pyproject.toml")
     assert is_ci_relevant("tooling/hive-serve/Dockerfile")
+    assert is_ci_relevant("tooling/hive-reader/requirements-test.txt")
     assert not is_ci_relevant("tooling/hive-serve/README.md")
     assert not is_ci_relevant("docs/guides/serving-cards.md")
 
@@ -156,6 +157,7 @@ def test_discover_packages_matches_repo_layout() -> None:
     assert found, "expected tooling packages in this checkout"
     assert "tooling/hive-serve" in found
     assert "tooling/hive-author" in found
+    assert "tooling/hive-reader" in found
     for rel in found:
         assert (REPO_ROOT / rel / "pyproject.toml").is_file()
         assert rel.startswith("tooling/")

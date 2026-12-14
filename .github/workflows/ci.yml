@@ -113,7 +113,12 @@ jobs:
           PY
       - name: Install service + dev deps
         working-directory: ${{ matrix.svc }}
-        run: pip install -e ".[dev]"
+        run: |
+          if [ -f requirements-test.txt ] && ! grep -q '^\[project\]' pyproject.toml; then
+            pip install -r requirements-test.txt
+          else
+            pip install -e ".[dev]"
+          fi
       # `ruff check .` is layout-agnostic - services use either src/ or a named package
       # dir (hivegen/, hiveserve/, …). Ruff reads the nearest pyproject for config/excludes.
       - name: Lint (ruff)
@@ -154,12 +159,21 @@ jobs:
         run: |
           if [ -d tests ]; then pytest -v; else echo "no tests/ - skipping."; fi
       # Not every service ships a container (most Hive tooling packages are libraries).
+      # tooling/hive-reader builds on the multi-gigabyte CUDA vllm/vllm-openai base image,
+      # which requires a GPU runtime and exceeds hosted runner disk budgets, so CI verifies
+      # its API, parser, and GPU-arbiter unit tests without building that image.
       - name: Verify Dockerfile builds (only if present)
         working-directory: ${{ matrix.svc }}
         env:
           SVC: ${{ matrix.svc }}
         run: |
-          if [ -f Dockerfile ]; then docker build -t "${SVC##*/}:ci" .; else echo "no Dockerfile - skipping build."; fi
+          if [ "$SVC" = "tooling/hive-reader" ]; then
+            echo "skipping GPU base-image Docker build for $SVC on hosted CI runner."
+          elif [ -f Dockerfile ]; then
+            docker build -t "${SVC##*/}:ci" .
+          else
+            echo "no Dockerfile - skipping build."
+          fi
 
   # Repository-surface checks: docs/README/root-page links, version pins against the engine
   # version, the released set against tooling/, issue-form distribution lists, Mermaid

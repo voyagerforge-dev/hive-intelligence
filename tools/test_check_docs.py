@@ -415,6 +415,45 @@ def test_released_set_complete_is_clean(checker, tmp_path):
     assert checker.check_released_set(packages, "0.7.0") == []
 
 
+def test_released_set_allows_documented_standalone_container_service(checker, tmp_path):
+    packages = ["hive-gen", "hive-prep"]
+    forms = "vf-hive-gen\nvf-hive-prep\n"
+    _write(
+        tmp_path,
+        {
+            "README.md": (
+                "pip install vf-hive-gen\npip install vf-hive-prep\n"
+                "tooling/hive-reader\n"
+            ),
+            ".github/ISSUE_TEMPLATE/bug_report.yml": forms,
+            ".github/ISSUE_TEMPLATE/feature_request.yml": forms,
+            "tooling/hive-gen/pyproject.toml": _pyproject("vf-hive-gen"),
+            "tooling/hive-prep/pyproject.toml": _pyproject("vf-hive-prep"),
+            "tooling/hive-reader/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
+            "tooling/hive-reader/Dockerfile": "FROM scratch\n",
+        },
+    )
+    assert checker.check_released_set(packages, "0.7.0") == []
+
+
+def test_released_set_flags_standalone_service_missing_from_readme(checker, tmp_path):
+    packages = ["hive-gen"]
+    forms = "vf-hive-gen\n"
+    _write(
+        tmp_path,
+        {
+            "README.md": "pip install vf-hive-gen\n",
+            ".github/ISSUE_TEMPLATE/bug_report.yml": forms,
+            ".github/ISSUE_TEMPLATE/feature_request.yml": forms,
+            "tooling/hive-gen/pyproject.toml": _pyproject("vf-hive-gen"),
+            "tooling/hive-reader/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
+            "tooling/hive-reader/Dockerfile": "FROM scratch\n",
+        },
+    )
+    problems = checker.check_released_set(packages, "0.7.0")
+    assert any("tooling/hive-reader" in p for p in problems)
+
+
 # --- Package metadata -------------------------------------------------------
 
 

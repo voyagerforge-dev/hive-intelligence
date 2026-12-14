@@ -1,0 +1,95 @@
+"""The three model snapshots this service runs, each pinned to one Hugging Face commit.
+
+The service never downloads at run time: `fetch-models` puts each pinned snapshot into the
+model volume once, and `serve` runs with Hugging Face offline mode and refuses to start while
+a snapshot is missing. Changing a model means changing its commit here and fetching again.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class PinnedModel:
+    key: str
+    repo: str
+    commit: str
+    # Only these files are fetched; the repositories also carry weights for other
+    # frameworks that the service never reads.
+    files: tuple[str, ...]
+
+    @property
+    def version(self) -> str:
+        return f"{self.repo}@{self.commit}"
+
+    def snapshot(self, hub_cache: Path) -> Path:
+        return hub_cache / f"models--{self.repo.replace('/', '--')}" / "snapshots" / self.commit
+
+
+CLIP = PinnedModel(
+    key="clip",
+    repo="openai/clip-vit-large-patch14-336",
+    commit="ce19dc912ca5cd21c8a653c79e251e808ccabcd1",
+    files=(
+        "config.json",
+        "preprocessor_config.json",
+        "pytorch_model.bin",
+        "special_tokens_map.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "vocab.json",
+        "merges.txt",
+    ),
+)
+
+LAYOUT = PinnedModel(
+    key="layout",
+    repo="PaddlePaddle/PP-DocLayoutV3_safetensors",
+    commit="e4f489dc536556fc1be02b973ba06756e0d4a2ac",
+    files=("config.json", "model.safetensors", "preprocessor_config.json"),
+)
+
+PADDLEOCR_VL = PinnedModel(
+    key="paddleocr_vl",
+    repo="PaddlePaddle/PaddleOCR-VL-1.6",
+    commit="7eb299a0d1cc8368566523e2f75a2aea95033bb5",
+    files=(
+        "added_tokens.json",
+        "chat_template.jinja",
+        "config.json",
+        "configuration_paddleocr_vl.py",
+        "generation_config.json",
+        "image_processing_paddleocr_vl.py",
+        "model.safetensors",
+        "modeling_paddleocr_vl.py",
+        "preprocessor_config.json",
+        "processing_paddleocr_vl.py",
+        "processor_config.json",
+        "special_tokens_map.json",
+        "tokenizer.json",
+        "tokenizer.model",
+        "tokenizer_config.json",
+    ),
+)
+
+ALL = (CLIP, LAYOUT, PADDLEOCR_VL)
+
+
+def missing(hub_cache: Path) -> list[str]:
+    """Each pinned file that is not in the volume, as `repo@commit/file`."""
+    return [
+        f"{model.version}/{name}"
+        for model in ALL
+        for name in model.files
+        if not (model.snapshot(hub_cache) / name).is_file()
+    ]
+
+
+def fetch(hub_cache: Path) -> None:
+    from huggingface_hub import hf_hub_download
+
+    for model in ALL:
+        for name in model.files:
+            hf_hub_download(model.repo, name, revision=model.commit, cache_dir=hub_cache)

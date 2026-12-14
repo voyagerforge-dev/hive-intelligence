@@ -176,6 +176,9 @@ and profile discovery rules.
 
 ## hive-prep
 
+> **Deprecated.** These settings remain for existing consumers. See the
+> [deprecation notice](hive-prep.md).
+
 | Variable | Default | Notes |
 |---|---|---|
 | `CORPUS_ROOT` | empty | corpus-profile lookup hint only, and read from the environment, so it must be **exported**. The raw tree comes from the curation plan or the command argument. Not hive-gen's `CARD_CORPUS_ROOT` |
@@ -312,6 +315,29 @@ means that no server gets a file. See [the options](hive-ingest.md#run-it) and
 [Docling and the unified reader](hive-ingest.md#docling). A value that is not an `http` or `https`
 URL is refused, and so is an API key file that cannot be read or is empty. hive-ingest does not read
 hive-prep's `DOCLING_BASE`.
+
+## hive-reader
+
+A standalone container service, not a PyPI package: no `config.py`. Settings are read once from the
+environment by `hive_reader/settings.py`, and [`.env.example`](../../tooling/hive-reader/.env.example)
+is what an operator copies. See [the service README](../../tooling/hive-reader/README.md).
+
+| Variable | Default | Notes |
+|---|---|---|
+| `HIVE_READER_BIND_ADDRESS` | `127.0.0.1` | host address the compose file publishes port `5002` on. Read by `compose.example.yml`, not by the service. Keep it on loopback or a private network |
+| `HIVE_READER_API_KEY_FILE` | `/run/hive-reader-secrets/api-key` | file holding the key every request must send as `X-Api-Key`. If the file is absent or empty, no key is required |
+| `HIVE_READER_DOCLING_URL` | `http://docling:5001` | the docling-serve endpoint that document reads are forwarded to |
+| `HIVE_READER_HUB_CACHE` | `/models/hub` | model weights cache |
+| `HIVE_READER_MAX_PICTURE_BYTES` | `41943040` (40 MiB) | largest accepted picture upload; larger answers `413` |
+| `HIVE_READER_IDLE_UNLOAD_SECONDS` | `15` | idle time before a GPU model is unloaded |
+| `HIVE_READER_GPU_WAIT_SECONDS` | `120` | longest a request waits for free GPU memory before it answers `503` |
+| `HIVE_READER_CLIP_NEED_MIB` | `900` | free GPU memory (MiB) needed before the CLIP model is loaded |
+| `HIVE_READER_LAYOUT_NEED_MIB` | `1100` | the same, for the layout model |
+| `HIVE_READER_VLM_NEED_MIB` | `3200` | the same, to wake the vision-language model |
+| `HIVE_READER_VLM_START_NEED_MIB` | `4600` | the same, to start the vision-language model |
+| `HIVE_READER_VLM_PORT` | `8118` | local port of the vision-language model server |
+| `HIVE_READER_VLM_GPU_MEMORY_UTILIZATION` | `0.35` | share of GPU memory the vision-language model server may use |
+| `HIVE_READER_VLM_START_TIMEOUT_SECONDS` | `300` | longest wait for the vision-language model server to start |
 
 ## Settings that have no default on purpose
 

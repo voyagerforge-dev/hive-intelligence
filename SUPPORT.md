@@ -31,6 +31,8 @@ The distributions published to PyPI as one engine at one version.
 deprecated; see the [deprecation and replacement workflow](docs/reference/hive-zendesk.md).
 `vf-hive-author` is a deprecated issue-filing service; see the
 [deprecation notice](docs/reference/hive-author.md).
+`vf-hive-prep` is deprecated in favour of `vf-hive-ingest`; see the
+[deprecation notice](docs/reference/hive-prep.md).
 
 Support and fixes track the **current minor series on PyPI**.
 Older minors receive nothing; upgrading to the current minor is the supported path, and the
@@ -67,6 +69,9 @@ lives, and that is where fixes end up regardless.
 - **New features for `vf-hive-author`.** The only supported write route is the
   [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant); see the
   [deprecation notice](docs/reference/hive-author.md).
+- **New features for `vf-hive-prep`.** Use [`hive-ingest`](docs/reference/hive-ingest.md), which
+  does not yet extract legacy `.doc`, `.xls` and `.ppt` files and has no route for a scripted run without an assistant session; see
+  the [deprecation notice](docs/reference/hive-prep.md).
 - **New features for `hive-gen`'s model stages.** Taxonomy, assignment and distillation are
   deprecated; see
   [what is deprecated and what replaces it](docs/reference/hive-gen.md#deprecated-model-stages).
