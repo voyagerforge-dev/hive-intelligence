@@ -128,11 +128,11 @@ return exactly the eight retrieval tools.
 |---|---|
 | `resolver.py` | the core: id to file mapping, corpus index, cross-link traversal with isolation guards, corrections co-pull |
 | `tools.py` | transport-agnostic wrappers over the resolver, shared by both doors |
-| `ranking.py` | the keyword scorer behind `find_concepts` |
-| `candidates.py` | which cards `find_concepts` may return (scope, note state and date), the order of its hits, and the candidate union for the semantic layer |
+| `ranking.py` | BM25F + exact-identifier scorer behind `find_concepts` |
+| `candidates.py` | which cards `find_concepts` may return (scope, note state and date), the order of its hits, cited-record exact-ID propagation, and the candidate union for the semantic layer |
 | `semantic.py` | optional key-gated System One layer: privacy projection, facet routing, batched relevance reranking, circuit breaker, TTL cache, and consequential-judgment seams |
 | `dbobjects.py` | keyword search over the per-product database-object manifests; backs `find_db_objects` |
-| `records.py` | keyword search over [records](#records) and the read of one element, whole record or multiple sections; backs `find_records` and `get_record` |
+| `records.py` | BM25F + exact-identifier search over [records](#records) (with full table key-value indexing, `card_id` scoping and TTL-debounced stat checks) and the read of one element, whole record or multiple sections; backs `find_records` and `get_record` |
 | `record_bridge.py` | bounded `Available source records` notice for `get_card` (client-isolated, reads precomputed `record.yaml` anchors with cached fallback) |
 | `assets.py` | external [visual asset](#visual-assets) store, held-back deny lists, MIME checks and card notices; backs `get_asset` |
 | `ledger.py` | Postgres objectives, entries and personal memory, with enum validation and owner-scoped access |
@@ -286,13 +286,21 @@ required. An id without `#<element>` names the whole record.
 
 ### The two tools
 
-`find_records(query, client?, kind?, record?, limit?)` is a keyword search with the scorer of
-`find_db_objects`. It searches only the newest version of each record. `kind` is `doc`, `mapping`,
-`table` or `diagram`. `record` is a record id without a version. `limit` is 1 to 100, and 20 by
-default. Each hit has `id`, `type`, `record`, `version`, `title`, optional `client` and `section`
-(omitted when absent), and a short `preview` (a truncated string, or a `{column: value}` mapping
-for table and sheet rows). A hit with `pending_change` holds a tracked change that nobody accepted
-or rejected. The search does not look at deleted text.
+`find_records(query, client?, kind?, record?, card_id?, limit?)` ranks elements of the newest
+version of each record with BM25F field weights (record/section titles weighted highest, structured
+table key-value rows boosted over raw prose) plus exact-identifier boosts from
+`hivegen.exact_index`. Table and sheet rows are indexed as full `column: value` pairs without
+cell truncation during indexing, while wire `preview` values stay bounded (`_CELL = 200` chars per
+cell, `_PREVIEW = 300` chars for prose). `kind` is `doc`, `mapping`, `table` or `diagram`.
+`record` is a record id without a version. `card_id` restricts search to the source records cited
+in that card's `sources:` frontmatter (including versionless record ids matched against the newest
+version), enforcing strict client isolation: a client card (`clients/<client>/...`) requires that
+exact `client` (otherwise returning `[]`), and a shared card searches only shared records even when
+`client` is set. `limit` is 1 to 100, and 20 by default. Each hit has `id`, `type`, `record`,
+`version`, `title`, optional `client` and `section` (omitted when absent), and a short `preview`
+(a truncated string, or a `{column: value}` mapping for table and sheet rows). A hit with
+`pending_change` holds a tracked change that nobody accepted or rejected. The search does not look
+at deleted text.
 
 `get_record(record_id, client?, offset?, mode?, sections?, table_format?)` returns one element, multiple elements, or one version of a record.
 
@@ -320,8 +328,10 @@ cards advertise only shared records; client cards advertise shared records plus 
 records, each marked `[client=<client>]` so the caller knows what to pass as `client`; missing or out-of-scope citations are silently omitted. When no source records are configured or no cited
 record resolves, `get_card` output is unchanged.
 
-The server keeps a search index in memory for each context. It builds the index again when a record
-file changes. A record file that cannot be read makes the call fail with the name of the file.
+The server keeps a search index in memory for each context. Filesystem `stat()` freshness checks
+are debounced by a short TTL (`DEFAULT_STAT_TTL_SECONDS = 5.0`), rebuilding automatically once the
+TTL expires and a record file changed; `records.clear_cache()` invalidates immediately. A record
+file that cannot be read makes the call fail with the name of the file.
 
 [`hivegen-citation-lint`](hive-gen.md#the-citation-lint) checks the record ids that cards cite. It
 uses the same reader as these two tools.
@@ -417,12 +427,16 @@ a model or changes any existing connector reply.
 
 ## Search
 
-`find_concepts` scopes its candidates with `candidates.py` and scores them with `ranking.py`. It is deliberately small - no embeddings,
-no network, and no runtime dependency past the standard library. Ranking itself holds no state;
-with the [semantic layer](#semantic-layer-optional-off-by-default) off, the only process-local
-state on this path is the fingerprinted `load_index` cache described under
-[the resolver](#resolverpy-the-whole-retrieval-algorithm), which exists so a warm search does not
-re-parse every card.
+`find_concepts` scopes its candidates with `candidates.py` and scores them with `ranking.py` using
+BM25F field weights (`title`, `id`, `tags`/`facets`, `description` and cached body term
+frequencies) plus exact-identifier matches via `hivegen.exact_index.ExactIdentifierIndex`. When
+`RECORDS_DIR` (or client records under `CLIENTS_DIR`) is configured, exact identifiers from cited
+source records propagate onto their owning cards under strict `client_of_id` isolation (shared
+cards never receive client record identifiers). It stays pure CPU with no embeddings, no network,
+and no ML dependencies; with the [semantic layer](#semantic-layer-optional-off-by-default) off, the
+only process-local state on this path is the fingerprinted `load_index` cache described under
+[the resolver](#resolverpy-the-whole-retrieval-algorithm) and the TTL-debounced record exact-ID
+cache, which exist so a warm search does not re-parse every card or record.
 
 **`find_concepts` takes an optional `client`** (MCP only). With a client, search includes that
 project's current `memory` and `issue` cards alongside shared concepts. Without a client, including

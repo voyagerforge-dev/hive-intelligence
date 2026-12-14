@@ -128,13 +128,30 @@ def test_a_clients_setting_that_names_no_directory_leaves_shared_records_readabl
     assert records.get(SHARED, clients, SPROCKET_ROW, client="alpha")["found"] is False
 
 
-def test_a_change_on_disk_is_seen_by_the_next_search(tmp_path):
+def test_a_change_on_disk_is_seen_after_clear_cache_or_stat_ttl(tmp_path, monkeypatch):
     shutil.copytree(FIXTURES, tmp_path / "records")
     shared, clients = tmp_path / "records" / "shared", tmp_path / "records" / "clients"
+    clock = [100.0]
+    monkeypatch.setattr(records.time, "monotonic", lambda: clock[0])
+
     assert records.find(shared, clients, "sprocket", client="beta", record="beta/doc/gadget-design")
     shutil.rmtree(clients / "beta" / "documents")
+
+    # Within the stat TTL, warm calls reuse the cached index without re-walking disk.
+    clock[0] += records.DEFAULT_STAT_TTL_SECONDS / 2
+    assert records.find(shared, clients, "sprocket", client="beta", record="beta/doc/gadget-design")
+
+    # Once the stat TTL expires, the disk change is detected and the index rebuilds.
+    clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 0.1
     assert not records.find(shared, clients, "sprocket", client="beta",
                             record="beta/doc/gadget-design")
+
+    # clear_cache() always invalidates immediately regardless of TTL.
+    shutil.copytree(FIXTURES / "clients" / "beta" / "documents", clients / "beta" / "documents")
+    assert not records.find(shared, clients, "sprocket", client="beta",
+                            record="beta/doc/gadget-design")
+    records.clear_cache()
+    assert records.find(shared, clients, "sprocket", client="beta", record="beta/doc/gadget-design")
 
 
 # -- get_record ---------------------------------------------------------------------------------

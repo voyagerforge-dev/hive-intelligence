@@ -1,50 +1,62 @@
-"""Keyword ranking for `find_concepts`, the LLM-free concept-search door.
+"""BM25F + exact-identifier ranking for `find_concepts`, the LLM-free concept-search door.
 
-`find_concepts` used to score a card by counting how many raw whitespace-split query
-tokens appeared as *substrings* of its joined text. Measured over a real corpus with
-labelled questions, that scorer often matched the right card but left it out of the top 20,
-and it got worse as the corpus grew. Four things caused that, and this module fixes all
-four:
+Scores candidate concept cards with per-field saturated BM25F across metadata (`title`,
+`id`, `tags`/`facets`, `description`) and cached body term frequencies, combined with an
+in-memory `ExactIdentifierIndex` over both card-own technical identifiers and identifiers
+propagated from cited source records.
 
-* **Punctuation stuck to query tokens.** `"...in release 12?"` split on whitespace yields
-  `12?`, which matches nothing - and the discarded token is usually the most specific word
-  in the question. Tokenising on runs of letters and digits after lowercasing keeps it.
-* **No stopword removal.** `in`, `and`, `a` scored exactly as much as the topic word, so
-  the median question "matched" nearly the whole corpus.
-* **Substring containment.** `t in hay` let `at` match inside `catalogue` and `it` match
-  inside `activity`; whole-token matching is what a reader means by a word appearing.
-* **Undifferentiated integer scores.** Many rows tied, so the alphabetical
-  tie-break on id did most of the ordering. Inverse document frequency makes a rare word
-  worth more than a ubiquitous one, and sublinear term frequency rewards a row that says
-  the word repeatedly without letting repetition run away.
+Still deliberately absent: embeddings, a network call, any ML dependency, and any
+persistent state. Document frequencies are computed per call from the scoped candidate
+cards the caller passes in, so a product- or client-filtered search weights terms against
+that exact collection.
 
-Still deliberately absent: embeddings, a network call, any runtime dependency beyond the
-standard library, and any persistent state. Document frequencies are computed per call
-from the candidate cards the caller passes in, which is the collection actually being
-ranked - so a product-filtered search weights terms against that subset.
+Per-field saturation guarantees that repeating a word in a long card body can never
+outweigh a metadata match, and corpus-wide document frequency prevents a word common in
+metadata from gaining inflated IDF by being rare in bodies. Exact technical identifiers
+(for example `ERR::1010`, `service.buffered.scan.depth`, `SVC_EXPORT_PRINT`,
+`CLEAROBSORTLOCATION`, `/api/v1/params/save`, `OrderDocumentPreProcessor`, and
+colon-delimited hook paths) are matched by strict normalized equality via
+`hivegen.exact_index.ExactIdentifierIndex`.
 
-Body terms supplement metadata matches at half the smaller metadata/body idf weight, once
-per distinct word and only when metadata did not already match that word. Repeated prose
-cannot amplify a score, and adding a body does not change metadata's score component.
-The resolver caches immutable body terms so warm queries neither reread nor tokenize bodies.
-
-`find_db_objects` is not on this scorer: its rows are schema object names rather than prose,
-so reaching one by a fragment of a half-remembered name (`alloc` finding `ALLOCATION`) is what
-that door is for, and whole-token matching takes exactly that away. `hiveserve.dbobjects` has
-its own scorer that reuses `tokenize` from here and adds identifier splitting, a light stem
-and fragment matching.
+`find_db_objects` is not on this scorer: its rows are schema object names rather than
+prose, so reaching one by a fragment of a half-remembered name (`alloc` finding
+`ALLOCATION`) stays in `hiveserve.dbobjects`.
 """
 from __future__ import annotations
 
 import math
 import re
 from collections import Counter
+from collections.abc import Mapping
+
+from hivegen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
 
 # Any letter or digit, in any script: `[^\W_]` is `\w` without the underscore, so an
 # underscore keeps separating words (`SALES_ALLOC` is two terms) while CJK, Cyrillic, Greek
 # and accented Latin stop being discarded. An ASCII-only class silently made concept search
 # return nothing at all for a corpus not written in the Latin alphabet.
 _WORD = re.compile(r"[^\W_]+")
+
+# BM25F field weights and length-normalization parameters. Per-field saturation bounds a
+# body match below `W_BODY * (BM25_K1 + 1)` (= 1.10), so even massive body repetition
+# cannot displace a single metadata match (`description` >= 1.5, `title` >= 3.0).
+BM25_K1 = 1.2
+W_TITLE = 3.0
+W_ID = 2.5
+W_TAGS = 2.0
+W_DESC = 1.5
+W_BODY = 0.5
+B_TITLE = 0.5
+B_ID = 0.5
+B_TAGS = 0.5
+B_DESC = 0.5
+B_BODY = 0.75
+
+# Exact-identifier boosts (multiplied by smoothed exact-token IDF). Direct card mentions
+# outrank identifiers propagated from cited source records, and both strongly outrank
+# generic prose overlap.
+W_EXACT_OWN = 8.0
+W_EXACT_PROPAGATED = 6.0
 
 # A small fixed English function-word list. Deliberately not a linguistic stopword corpus:
 # these are the words that carried most of the old scorer's mass across the measured
@@ -100,51 +112,171 @@ def _card_tokens(card: dict) -> list[str]:
                               card.get("id") or "", *_facet_terms(card)]))
 
 
-def matching_words(query_terms: set[str], card: dict) -> list[str]:
-    """The distinct query words that would contribute to this card's score."""
-    searchable = set(_card_tokens(card)) | card.get("_body_terms", frozenset())
-    return sorted(query_terms.intersection(searchable))
+def _body_counter(card: dict) -> tuple[Mapping[str, int], int]:
+    """Return `(term_counts, total_length)` for a card's body, supporting cached tuples or sets."""
+    body_tf = card.get("_body_tf")
+    if isinstance(body_tf, tuple):
+        counts = dict(body_tf)
+        return counts, int(card.get("_body_len", sum(counts.values())))
+    if isinstance(body_tf, Mapping):
+        return body_tf, int(card.get("_body_len", sum(body_tf.values())))
+    body_terms = card.get("_body_terms")
+    if body_terms:
+        counts = {t: 1 for t in body_terms}
+        return counts, len(counts)
+    return {}, 0
+
+
+def _own_exact_ids(card: dict) -> frozenset[str]:
+    cached = card.get("_exact_ids")
+    if isinstance(cached, frozenset):
+        return cached
+    meta = " ".join([card.get("title") or "", card.get("description") or "", *_facet_terms(card)])
+    return extract_exact_identifiers(meta)
+
+
+def _propagated_exact_ids(card: dict) -> frozenset[str]:
+    cached = card.get("_propagated_exact_ids")
+    return cached if isinstance(cached, frozenset) else frozenset()
+
+
+def matching_words(query_terms: set[str], card: dict, query_exact: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """The distinct query words (and matched exact identifiers) that contribute to this card's score."""
+    searchable = set(_card_tokens(card)) | set(card.get("_body_terms", frozenset()))
+    matched = query_terms.intersection(searchable)
+    if query_exact:
+        exact_searchable = _own_exact_ids(card) | _propagated_exact_ids(card)
+        matched = matched | set(query_exact).intersection(exact_searchable)
+    return sorted(matched)
+
+
+def _bm25_tf(tf: int, field_len: int, avg_len: float, b: float) -> float:
+    if tf <= 0 or avg_len <= 0.0:
+        return 0.0
+    norm = 1.0 - b + b * (field_len / avg_len)
+    return (tf * (BM25_K1 + 1.0)) / (tf + BM25_K1 * norm)
+
+
+def _avg_nonempty(lengths: list[int]) -> float:
+    total = sum(lengths)
+    count = sum(1 for n in lengths if n > 0)
+    return (total / count) if count > 0 else 0.0
 
 
 def score_cards(query: str, cards: list[dict]) -> list[tuple[float, dict]]:
-    """Every card that matches `query`, with its score, in the order `cards` were given.
+    """Every card that matches `query`, with its BM25F + exact-ID score, in the order given.
 
-    Metadata uses title, description, id and `tags`/`facets` (see `_facet_terms`).
-    Cached body terms add missing query words without repetition or length boosts.
-    The caller orders the result:
-    `hiveserve.candidates.rank_search`
-    sorts by score and breaks ties deterministically.
+    Metadata uses `title`, `id`, `tags`/`facets` and `description` with distinct BM25F
+    field weights. Cached body term frequencies contribute with per-field saturation so
+    prose repetition cannot outweigh metadata. Exact technical identifiers (on the card
+    itself or propagated from cited source records) are scored through an in-memory
+    `ExactIdentifierIndex`.
 
-    A query of only stopwords (or only punctuation) has no terms and matches nothing, so
-    the result is empty rather than the whole collection.
+    The caller orders the result: `hiveserve.candidates.rank_search` sorts by score and
+    breaks ties deterministically.
+
+    A query of only stopwords (or only punctuation) has no terms and no exact identifiers,
+    so the result is empty rather than the whole collection.
     """
     terms = set(tokenize(query))
-    if not terms:
+    exact_query = extract_exact_identifiers(query)
+    if not terms and not exact_query:
         return []
 
-    counted = [(c, Counter(_card_tokens(c))) for c in cards]
-    total = len(counted)
+    total = len(cards)
     if not total:
         return []
 
+    # Prepare per-field token counters for each candidate card.
+    fields: list[tuple[dict, Counter[str], int, Counter[str], int, Counter[str], int, Counter[str], int, Mapping[str, int], int]] = []
+    title_lens: list[int] = []
+    id_lens: list[int] = []
+    tag_lens: list[int] = []
+    desc_lens: list[int] = []
+    body_lens: list[int] = []
     doc_freq: Counter[str] = Counter()
-    for _, tf in counted:
-        doc_freq.update(t for t in terms if t in tf)
 
-    # Smoothed idf, always positive: a term in every card still counts for something, a term
-    # in one card counts for much more. Sublinear tf keeps a card that repeats a word ahead of
-    # one that mentions it once without letting a long description win on repetition alone.
-    idf = {t: math.log((1 + total) / (1 + doc_freq[t])) + 1.0 for t in terms}
-    body_matches = [terms.intersection(card.get("_body_terms", frozenset())) for card, _ in counted]
-    body_freq = Counter(t for matched in body_matches for t in matched)
-    # A word common in metadata must not become a stronger signal merely by being rare in bodies.
-    body_idf = {t: min(idf[t], math.log((1 + total) / (1 + body_freq[t])) + 1.0) for t in terms}
+    for card in cards:
+        t_toks = tokenize(card.get("title"))
+        i_toks = tokenize(card.get("id"))
+        g_toks = tokenize(" ".join(_facet_terms(card)))
+        d_toks = tokenize(card.get("description"))
+        t_tf, i_tf, g_tf, d_tf = Counter(t_toks), Counter(i_toks), Counter(g_toks), Counter(d_toks)
+        b_tf, b_len = _body_counter(card)
 
-    hits = []
-    for (card, tf), matched in zip(counted, body_matches):
-        score = sum(idf[t] * (1.0 + math.log(tf[t])) for t in terms if t in tf)
-        # For the same word, even a single metadata occurrence outweighs its body contribution.
-        score += 0.5 * sum(body_idf[t] for t in sorted(matched) if t not in tf)
-        if score > 0:
+        t_len, i_len, g_len, d_len = len(t_toks), len(i_toks), len(g_toks), len(d_toks)
+        title_lens.append(t_len)
+        id_lens.append(i_len)
+        tag_lens.append(g_len)
+        desc_lens.append(d_len)
+        body_lens.append(b_len)
+
+        fields.append((card, t_tf, t_len, i_tf, i_len, g_tf, g_len, d_tf, d_len, b_tf, b_len))
+        if terms:
+            doc_freq.update(
+                t for t in terms
+                if (t in t_tf or t in i_tf or t in g_tf or t in d_tf or t in b_tf)
+            )
+
+    avg_title = _avg_nonempty(title_lens)
+    avg_id = _avg_nonempty(id_lens)
+    avg_tag = _avg_nonempty(tag_lens)
+    avg_desc = _avg_nonempty(desc_lens)
+    avg_body = _avg_nonempty(body_lens)
+
+    # Corpus-wide smoothed IDF across all fields prevents a word common in metadata from
+    # gaining an artificially high body IDF.
+    idf = {t: math.log((1.0 + total) / (1.0 + doc_freq[t])) + 1.0 for t in terms}
+
+    # Build lightweight exact-identifier inverted indexes only when the query actually
+    # contains exact technical identifiers, keeping pure natural-language queries fast.
+    own_matches: dict[str, frozenset[str]] = {}
+    prop_matches: dict[str, frozenset[str]] = {}
+    exact_idf: dict[str, float] = {}
+    if exact_query:
+        own_idx = ExactIdentifierIndex()
+        prop_idx = ExactIdentifierIndex()
+        exact_df: Counter[str] = Counter()
+        for card in cards:
+            cid = str(card.get("id") or "")
+            own = _own_exact_ids(card)
+            prop = _propagated_exact_ids(card)
+            own_idx.add(cid, own)
+            if prop:
+                prop_idx.add(cid, prop)
+            combined = own | prop
+            exact_df.update(tok for tok in exact_query if tok in combined)
+        for tok in exact_query:
+            exact_idf[tok] = math.log((1.0 + total) / (1.0 + exact_df[tok])) + 1.0
+        for tok in exact_query:
+            for cid in own_idx.lookup(tok):
+                own_matches[cid] = own_matches.get(cid, frozenset()) | {tok}
+            for cid in prop_idx.lookup(tok):
+                prop_matches[cid] = prop_matches.get(cid, frozenset()) | {tok}
+
+    hits: list[tuple[float, dict]] = []
+    for card, t_tf, t_len, i_tf, i_len, g_tf, g_len, d_tf, d_len, b_tf, b_len in fields:
+        score = 0.0
+        for t in terms:
+            term_score = (
+                W_TITLE * _bm25_tf(t_tf.get(t, 0), t_len, avg_title, B_TITLE)
+                + W_ID * _bm25_tf(i_tf.get(t, 0), i_len, avg_id, B_ID)
+                + W_TAGS * _bm25_tf(g_tf.get(t, 0), g_len, avg_tag, B_TAGS)
+                + W_DESC * _bm25_tf(d_tf.get(t, 0), d_len, avg_desc, B_DESC)
+                + W_BODY * _bm25_tf(b_tf.get(t, 0), b_len, avg_body, B_BODY)
+            )
+            if term_score > 0.0:
+                score += idf[t] * term_score
+
+        if exact_query:
+            cid = str(card.get("id") or "")
+            matched_own = own_matches.get(cid, frozenset())
+            matched_prop = prop_matches.get(cid, frozenset()) - matched_own
+            for tok in matched_own:
+                score += W_EXACT_OWN * exact_idf[tok]
+            for tok in matched_prop:
+                score += W_EXACT_PROPAGATED * exact_idf[tok]
+
+        if score > 0.0:
             hits.append((score, card))
     return hits

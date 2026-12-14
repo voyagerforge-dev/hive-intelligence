@@ -129,6 +129,7 @@ are not among the three deprecated stages.
 | `retopic.py` | re-topic a generic bucket in `ATOMIC_DIR` into a controlled guide-topic vocabulary |
 | `corrections.py` | record and card serialisation for corrections |
 | `records.py` | read [records](hive-serve.md#records): ids, client scope, elements and what a newer version changed. Shared with `hive-serve` |
+| `exact_index.py` | deterministic exact-identifier extractor (`extract_exact_identifiers`, `extract_table_row_identifiers`, spaced-identifier normalization) and in-memory `ExactIdentifierIndex` with strict token boundaries. Shared with `hive-serve` |
 | `memory.py` | record and card serialisation for client memory |
 | `run.py` | orchestrate the gate-aware pipeline (deprecated) |
 | `deprecation.py` | the notice on the [deprecated model stages](#deprecated-model-stages) |

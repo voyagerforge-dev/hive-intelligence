@@ -5,20 +5,32 @@ records, and diagrams. They are the same family as the database objects: generat
 the concept index, and reached only through their own two tools. `hivegen.records` reads them from
 disk, and decides which records a client context sees.
 
-`find` searches a manifest of the elements of the newest version of each record, with the scorer
-of `find_db_objects`. `get` returns one element of one version by its id. No embeddings, no network
-and no model call.
+`find` searches a BM25F + exact-identifier index of the elements of the newest version of each
+record (with full structured table `column: value` row indexing and optional `card_id` scoping).
+`get` returns one element of one version by its id. No embeddings, no network, and no model call.
 
-The manifest is built in memory, once for each context, and rebuilt when a record file changes.
+The manifest index is built in memory, once for each context, with filesystem stat checks
+debounced by `DEFAULT_STAT_TTL_SECONDS` and immediate invalidation via `clear_cache()`.
 """
 from __future__ import annotations
 
 import json
+import logging
+import math
 import re
 import threading
-from collections.abc import Iterator, Sequence
+import time
+from array import array
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from pathlib import Path
 from typing import Any, Literal
 
+import yaml
+from hivegen.exact_index import (
+    extract_exact_identifiers,
+    extract_table_row_identifiers,
+)
 from hivegen.records import (
     DIAGRAM,
     DOC,
@@ -26,6 +38,7 @@ from hivegen.records import (
     KINDS,
     Element,
     Library,
+    RecordError,
     Root,
     Unresolved,
     Version,
@@ -36,21 +49,50 @@ from hivegen.records import (
 )
 
 from hiveserve import dbobjects
+from hiveserve.ranking import STOPWORDS, tokenize
+from hiveserve.resolver import (
+    _is_record_text,
+    card_path,
+    client_of_id,
+    clients_base,
+    parse_frontmatter,
+)
+
+logger = logging.getLogger(__name__)
 
 MAX_LIMIT = 100
 DEFAULT_AUTO_INLINE_MAX_BYTES = 16 * 1024
+DEFAULT_STAT_TTL_SECONDS = 5.0
 RecordMode = Literal["auto", "outline", "full"]
 TableFormat = Literal["markdown", "json"]
 _VALID_MODES = ("auto", "outline", "full")
 _VALID_TABLE_FORMATS = ("markdown", "json")
 _PREVIEW = 300
 _CELL = 200
+
+# BM25F field weights for record element ranking: record/section titles weighted highest,
+# structured table/sheet key-value rows boosted over raw prose, plus strong exact-ID boosts.
+_BM25_K1 = 1.2
+_W_TITLE = 3.0
+_W_KV = 1.5
+_W_BODY = 1.0
+_B_TITLE = 0.5
+_B_KV = 0.5
+_B_BODY = 0.75
+_W_EXACT = 8.0
+
 _DELETED = re.compile(r"\{--.*?--\}", re.DOTALL)
 _INSERTED = re.compile(r"\{\+\+(.*?)\+\+\}", re.DOTALL)
 # A cell that is one technical name, such as `WID_GEAR` or `StoreGearBatch`.
 _IDENTIFIER = re.compile(r"\w+_\w+|[a-z]+[A-Z]\w*|(?:[A-Z][a-z0-9]+){2,}")
 # The lines of a section that are entries of their own: its tables and figures.
 _APART = re.compile(r"\||Table t\d+ \{#|\[\[figure |Caption: |Text in the picture: |Diagram: ")
+_CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+_RUN = re.compile(r"[^\W_]+")
+_PART = r"[^/@#\s]+"
+_VERSIONLESS_RECORD_ID = re.compile(
+    rf"(?:{_PART}/)*(?:doc|mapping|table|diagram)/{_PART}"
+)
 
 
 def _accepted(text: object) -> str:
@@ -68,16 +110,242 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[:limit]}..."
 
 
-# -- the manifest -----------------------------------------------------------------------------
+# -- card citation selectors ------------------------------------------------------------------
 
-def _entry(version: Version, element: Element, section: str, title: str, preview: object,
-           names: list[str], tags: list[str], text: list[str], pending: bool
-           ) -> tuple[tuple, list[str], str, str]:
+def extract_card_record_selectors(
+    frontmatter: Mapping[str, Any],
+) -> tuple[list[tuple[str | None, str]], set[str]]:
+    """Extract `(optional_cite, record_id)` pairs and the set of cited record ids from `sources:`.
+
+    Accepts bare strings or mappings with `ref`, supporting both full versioned record ids
+    (`<ns>/<kind>/<name>@<version>[#<anchor>]`) and versionless record ids
+    (`<ns>/<kind>/<name>`). Non-record sources (URLs, plain filenames, SQL paths) are ignored.
+    """
+    if not isinstance(frontmatter, Mapping):
+        return [], set()
+    sources = frontmatter.get("sources")
+    if sources is None:
+        return [], set()
+    items = sources if isinstance(sources, list) else [sources]
+    selectors: list[tuple[str | None, str]] = []
+    record_ids: set[str] = set()
+    seen: set[tuple[str | None, str]] = set()
+    for item in items:
+        raw = item.get("ref") if isinstance(item, Mapping) else item
+        if not isinstance(raw, str):
+            continue
+        stripped = raw.strip()
+        if not stripped or "://" in stripped:
+            continue
+        parsed = parse_id(stripped)
+        if parsed is not None:
+            pair: tuple[str | None, str] = (parsed.cite, parsed.record)
+            if pair not in seen:
+                seen.add(pair)
+                selectors.append(pair)
+            record_ids.add(parsed.record)
+            continue
+        bare = stripped.split("#", 1)[0].strip()
+        if _VERSIONLESS_RECORD_ID.fullmatch(bare):
+            pair = (None, bare)
+            if pair not in seen:
+                seen.add(pair)
+                selectors.append(pair)
+            record_ids.add(bare)
+    return selectors, record_ids
+
+
+# -- BM25F + Exact-ID manifest index ----------------------------------------------------------
+
+def _query_terms(query: str) -> list[str]:
+    """Stemmed query terms with stopwords and spoken question words dropped."""
+    return [dbobjects._stem(t) for t in dbobjects._terms(query)]
+
+
+def _field_term_counts(text: str) -> Counter[str]:
+    """Stemmed term frequencies for one indexed field, including camelCase/PascalCase parts."""
+    counts: Counter[str] = Counter()
+    if not text:
+        return counts
+    for token in tokenize(text):
+        if token not in dbobjects._QUESTION_WORDS:
+            counts[dbobjects._stem(token)] += 1
+    for run in _RUN.findall(text):
+        if run.islower() or run.isdigit():
+            continue
+        parts = [p.lower() for p in _CAMEL.findall(run)]
+        if len(parts) > 1:
+            for part in parts:
+                if len(part) > 1 and part not in STOPWORDS and part not in dbobjects._QUESTION_WORDS:
+                    counts[dbobjects._stem(part)] += 1
+    return counts
+
+
+class _RecordIndex:
+    """In-memory BM25F + exact-identifier inverted index over record elements."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple] = []
+        self.title_postings: dict[str, tuple[array, array]] = {}
+        self.kv_postings: dict[str, tuple[array, array]] = {}
+        self.body_postings: dict[str, tuple[array, array]] = {}
+        self.exact_postings: dict[str, array] = {}
+        self.title_len = array("I")
+        self.kv_len = array("I")
+        self.body_len = array("I")
+        self.doc_freq: dict[str, int] = {}
+        self._title_nonempty = 0
+        self._kv_nonempty = 0
+        self._body_nonempty = 0
+        self._title_total = 0
+        self._kv_total = 0
+        self._body_total = 0
+
+    def add_entry(
+        self,
+        row: tuple,
+        *,
+        title_text: str,
+        kv_text: str,
+        body_text: str,
+        exact_ids: frozenset[str],
+    ) -> None:
+        number = len(self.rows)
+        self.rows.append(row)
+
+        t_counts = _field_term_counts(title_text)
+        k_counts = _field_term_counts(kv_text)
+        b_counts = _field_term_counts(body_text)
+
+        t_len = sum(t_counts.values())
+        k_len = sum(k_counts.values())
+        b_len = sum(b_counts.values())
+        self.title_len.append(t_len)
+        self.kv_len.append(k_len)
+        self.body_len.append(b_len)
+        if t_len:
+            self._title_nonempty += 1
+            self._title_total += t_len
+        if k_len:
+            self._kv_nonempty += 1
+            self._kv_total += k_len
+        if b_len:
+            self._body_nonempty += 1
+            self._body_total += b_len
+
+        for counts, postings in (
+            (t_counts, self.title_postings),
+            (k_counts, self.kv_postings),
+            (b_counts, self.body_postings),
+        ):
+            for term, tf in counts.items():
+                pair = postings.get(term)
+                if pair is None:
+                    postings[term] = pair = (array("I"), array("I"))
+                pair[0].append(number)
+                pair[1].append(tf)
+
+        seen_terms = set(t_counts) | set(k_counts) | set(b_counts)
+        for term in seen_terms:
+            self.doc_freq[term] = self.doc_freq.get(term, 0) + 1
+
+        for tok in exact_ids:
+            posting = self.exact_postings.get(tok)
+            if posting is None:
+                self.exact_postings[tok] = posting = array("I")
+            posting.append(number)
+
+    def rank(self, query: str, keep: Callable[[tuple], bool], limit: int) -> list[tuple]:
+        terms = sorted(set(_query_terms(query)))
+        exact_query = extract_exact_identifiers(query)
+        total = len(self.rows)
+        if not total or (not terms and not exact_query):
+            return []
+
+        avg_title = (self._title_total / self._title_nonempty) if self._title_nonempty else 0.0
+        avg_kv = (self._kv_total / self._kv_nonempty) if self._kv_nonempty else 0.0
+        avg_body = (self._body_total / self._body_nonempty) if self._body_nonempty else 0.0
+
+        scores: dict[int, float] = {}
+        matched_terms: dict[int, int] = {}
+
+        field_specs = (
+            (self.title_postings, self.title_len, avg_title, _W_TITLE, _B_TITLE),
+            (self.kv_postings, self.kv_len, avg_kv, _W_KV, _B_KV),
+            (self.body_postings, self.body_len, avg_body, _W_BODY, _B_BODY),
+        )
+
+        for term in terms:
+            df = self.doc_freq.get(term, 0)
+            if df == 0:
+                continue
+            idf = math.log((1.0 + total) / (1.0 + df)) + 1.0
+            term_docs: set[int] = set()
+            for postings, lengths, avg_len, weight, b in field_specs:
+                pair = postings.get(term)
+                if pair is None or avg_len <= 0.0:
+                    continue
+                doc_ids, tfs = pair
+                for idx in range(len(doc_ids)):
+                    doc_id = doc_ids[idx]
+                    tf = tfs[idx]
+                    norm = 1.0 - b + b * (lengths[doc_id] / avg_len)
+                    bm25 = (tf * (_BM25_K1 + 1.0)) / (tf + _BM25_K1 * norm)
+                    scores[doc_id] = scores.get(doc_id, 0.0) + idf * weight * bm25
+                    term_docs.add(doc_id)
+            for doc_id in term_docs:
+                matched_terms[doc_id] = matched_terms.get(doc_id, 0) + 1
+
+        exact_hits: set[int] = set()
+        for tok in exact_query:
+            posting = self.exact_postings.get(tok)
+            if not posting:
+                continue
+            exact_idf = math.log((1.0 + total) / (1.0 + len(posting))) + 1.0
+            boost = _W_EXACT * exact_idf
+            for doc_id in posting:
+                scores[doc_id] = scores.get(doc_id, 0.0) + boost
+                exact_hits.add(doc_id)
+
+        denom = max(1, len(terms))
+        ranked: list[tuple[float, str, int]] = []
+        for doc_id, base_score in scores.items():
+            row = self.rows[doc_id]
+            if not keep(row):
+                continue
+            if terms:
+                coverage = matched_terms.get(doc_id, 0) / denom
+                if doc_id in exact_hits:
+                    coverage = max(coverage, 1.0)
+                final_score = base_score * (0.5 + 0.5 * coverage)
+            else:
+                final_score = base_score
+            ranked.append((-final_score, row[0] or "", doc_id))
+
+        ranked.sort()
+        return [self.rows[doc_id] for _, _, doc_id in ranked[:limit]]
+
+
+def _entry(
+    version: Version,
+    element: Element,
+    section: str,
+    title: str,
+    preview: object,
+    title_parts: list[str],
+    kv_parts: list[str],
+    body_parts: list[str],
+    pending: bool,
+) -> tuple[tuple, str, str, str, frozenset[str]]:
     cite = version.cite if element.anchor is None else f"{version.cite}#{element.anchor}"
     row = (cite, element.type, version.kind, version.record, version.version, version.client,
            section, title, preview, pending)
     record_name = version.record.replace("/", " ")
-    return row, names, " ".join([record_name, section, *tags]), " ".join(text)
+    title_text = " ".join(part for part in [record_name, section, *title_parts] if part)
+    kv_text = " ".join(part for part in kv_parts if part)
+    body_text = " ".join(part for part in body_parts if part)
+    exact_ids = extract_exact_identifiers("\n".join(p for p in (title_text, kv_text, body_text) if p))
+    return row, title_text, kv_text, body_text, exact_ids
 
 
 def _cells(fields: dict) -> dict[str, str]:
@@ -87,20 +355,35 @@ def _cells(fields: dict) -> dict[str, str]:
 
 
 def _row_entry(version: Version, element: Element, section: str, key: str, tags: list[str],
-               extra: list[str]) -> tuple | None:
+               extra: list[str]) -> tuple[tuple, str, str, str, frozenset[str]] | None:
     fields = element.data.get("fields") or {}
     cells = _cells(fields)
     if not cells:
         return None
     values = list(cells.values())
     leading = [key] if key else values[:2]
-    names = leading + [v for v in values if _IDENTIFIER.fullmatch(v) and v not in leading]
-    return _entry(version, element, section, _cut(" - ".join(leading), _CELL),
-                  {k: _cut(v, _CELL) for k, v in cells.items()},
-                  names, [*tags, *cells], [*values, *extra], _pending(fields))
+    # Keep wire-output title & preview bounded, while indexing every `column: value` pair whole.
+    wire_title = _cut(" - ".join(leading), _CELL)
+    wire_preview = {k: _cut(v, _CELL) for k, v in cells.items()}
+    title_names = [
+        *leading,
+        *(v for v in values if _IDENTIFIER.fullmatch(v) and v not in leading),
+    ]
+    kv_pairs = [f"{k}: {v}" for k, v in cells.items()]
+    return _entry(
+        version,
+        element,
+        section,
+        wire_title,
+        wire_preview,
+        title_names,
+        [*tags, *kv_pairs],
+        extra,
+        _pending(fields),
+    )
 
 
-def _document_entries(version: Version) -> Iterator[tuple]:
+def _document_entries(version: Version) -> Iterator[tuple[tuple, str, str, str, frozenset[str]]]:
     for section in version.elements("section"):
         anchor = str(section.anchor)
         title = _accepted(section.data.get("title") or "") or "front matter"
@@ -108,8 +391,10 @@ def _document_entries(version: Version) -> Iterator[tuple]:
         lines = text.split("\n")[0 if anchor == FRONT_MATTER else 1:]
         body = " ".join(_accepted("\n".join(
             line for line in lines if not _APART.match(line))).split())
-        yield _entry(version, section, title, title, _cut(body, _PREVIEW), [title], [], [body],
-                     _pending(text))
+        yield _entry(
+            version, section, title, title, _cut(body, _PREVIEW),
+            [title], [], [body], _pending(text),
+        )
     for row in version.elements("row"):
         section = version.section_title(row.data.get("section"))
         found = _row_entry(version, row, section, "", [], [])
@@ -121,12 +406,14 @@ def _document_entries(version: Version) -> Iterator[tuple]:
         if not (caption or labels):
             continue
         section = version.section_title(figure.data.get("section"))
-        yield _entry(version, figure, section, caption or "figure",
-                     _cut("; ".join(labels), _PREVIEW), [caption], ["figure"], labels,
-                     _pending(figure.data))
+        yield _entry(
+            version, figure, section, caption or "figure",
+            _cut("; ".join(labels), _PREVIEW),
+            [caption], ["figure", caption], labels, _pending(figure.data),
+        )
 
 
-def _sheet_entries(version: Version) -> Iterator[tuple]:
+def _sheet_entries(version: Version) -> Iterator[tuple[tuple, str, str, str, frozenset[str]]]:
     for row in version.elements("sheet row"):
         if row.data.get("kind") == "header":
             continue
@@ -139,7 +426,7 @@ def _sheet_entries(version: Version) -> Iterator[tuple]:
             yield found
 
 
-def _diagram_entries(version: Version) -> Iterator[tuple]:
+def _diagram_entries(version: Version) -> Iterator[tuple[tuple, str, str, str, frozenset[str]]]:
     found: list[tuple[Element, str, list[str]]] = []
     for kind in ("node", "edge", "label", "diagram row"):
         for element in version.elements(kind):
@@ -160,34 +447,49 @@ def _diagram_entries(version: Version) -> Iterator[tuple]:
                 found.append((element, title, [title, *detail]))
     name = version.location.name.replace("-", " ")
     everything = [text for _, _, texts in found for text in texts]
-    yield _entry(version, version.element(None), "", name, _cut("; ".join(everything), _PREVIEW),
-                 [name], ["diagram"], everything, False)
+    yield _entry(
+        version, version.element(None), "", name, _cut("; ".join(everything), _PREVIEW),
+        [name], ["diagram"], everything, False,
+    )
     for element, title, texts in found:
         if title.strip():
-            yield _entry(version, element, "", _cut(title, _CELL),
-                         _cut("; ".join(texts[1:]), _PREVIEW), [texts[0]], ["diagram"], texts,
-                         False)
+            yield _entry(
+                version, element, "", _cut(title, _CELL),
+                _cut("; ".join(texts[1:]), _PREVIEW),
+                [title, texts[0]], ["diagram", *texts[:2]], texts, False,
+            )
 
 
-def _build(roots: list[Root]) -> dbobjects.Index:
+def _build(roots: list[Root]) -> _RecordIndex:
     versions: dict[tuple[str, str], list[Version]] = {}
     for root in roots:
         for location in locations(root):
             version = Version(location)
             versions.setdefault((version.kind, version.record), []).append(version)
-    index = dbobjects.Index()
+    index = _RecordIndex()
     for _, held in sorted(versions.items()):
         for version in newest(held):
             entries = (_document_entries(version) if version.kind == DOC
                        else _diagram_entries(version) if version.kind == DIAGRAM
                        else _sheet_entries(version))
-            for row, names, tags, text in entries:
-                index.add_entry(row, names, tags, text, identifiers_in_description=True)
+            for row, title_text, kv_text, body_text, exact_ids in entries:
+                index.add_entry(
+                    row,
+                    title_text=title_text,
+                    kv_text=kv_text,
+                    body_text=body_text,
+                    exact_ids=exact_ids,
+                )
     return index
 
 
 _cache_lock = threading.Lock()
-_cache: dict[tuple, tuple[tuple, dbobjects.Index]] = {}
+# key -> (checked_monotonic_ts, signature, index)
+_cache: dict[tuple, tuple[float, tuple, _RecordIndex]] = {}
+# key -> (checked_monotonic_ts, signature, (by_cite, by_record))
+_exact_id_cache: dict[
+    tuple, tuple[float, tuple, tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]]
+] = {}
 
 
 def _signature(roots: list[Root]) -> tuple:
@@ -204,39 +506,283 @@ def _signature(roots: list[Root]) -> tuple:
     return tuple(found)
 
 
-def _index_for(roots: list[Root]) -> dbobjects.Index:
-    """The manifest index of one context, rebuilt when a record file changes."""
+def _index_for(roots: list[Root]) -> _RecordIndex:
+    """The manifest index of one context, rebuilt when a record file changes.
+
+    Filesystem stat checks are debounced by `DEFAULT_STAT_TTL_SECONDS` so warm searches
+    do not walk disk on every call; `clear_cache()` invalidates immediately.
+    """
     key = tuple((str(root.path), root.client) for root in roots)
-    signature = _signature(roots)
+    now = time.monotonic()
     with _cache_lock:                       # single flight: one parse, however many callers
         hit = _cache.get(key)
-        if hit is None or hit[0] != signature:
-            hit = _cache[key] = (signature, _build(roots))
-        return hit[1]
+        if hit is not None and (now - hit[0]) < DEFAULT_STAT_TTL_SECONDS:
+            return hit[2]
+        signature = _signature(roots)
+        if hit is not None and hit[1] == signature:
+            _cache[key] = (now, signature, hit[2])
+            return hit[2]
+        built = _build(roots)
+        _cache[key] = (now, signature, built)
+        return built
+
+
+def _version_exact_ids(version: Version) -> frozenset[str]:
+    """Extract all exact technical identifiers from one record version (body + full table rows)."""
+    if version.kind == DOC:
+        body_ids = extract_exact_identifiers(version.body_text, skip_figure_ocr=True)
+        row_ids = extract_table_row_identifiers(version.rows)
+        return body_ids | row_ids
+    if version.kind == DIAGRAM:
+        parts: list[str] = []
+        for kind in ("node", "edge", "label", "diagram row"):
+            for element in version.elements(kind):
+                data = element.data
+                if (data.get("review") or {}).get("state") == "rejected":
+                    continue
+                for field in ("label", "text", "from_label", "to_label"):
+                    val = data.get(field)
+                    if val:
+                        parts.append(str(val))
+                for seq_key in ("detail", "cells"):
+                    for item in data.get(seq_key) or ():
+                        parts.append(str(item))
+        return extract_exact_identifiers("\n".join(parts))
+    found = set(extract_table_row_identifiers(version.rows))
+    for row in version.rows:
+        field_name = row.get("field")
+        if field_name:
+            found.update(extract_exact_identifiers(str(field_name)))
+        for comment in row.get("comments") or ():
+            if isinstance(comment, Mapping) and comment.get("text"):
+                found.update(extract_exact_identifiers(str(comment["text"])))
+    return frozenset(found)
+
+
+def _build_exact_id_maps(
+    roots: list[Root],
+) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+    """Build `(by_cite, by_record)` exact-identifier maps over `roots`."""
+    versions: dict[tuple[str, str], list[Version]] = {}
+    for root in roots:
+        for location in locations(root):
+            try:
+                version = Version(location)
+                key = (version.kind, version.record)
+            except (RecordError, OSError):
+                logger.warning("skipping unreadable record at %s during exact-id propagation",
+                               location.path)
+                continue
+            versions.setdefault(key, []).append(version)
+
+    by_cite: dict[str, frozenset[str]] = {}
+    by_record: dict[str, frozenset[str]] = {}
+    for _, held in sorted(versions.items()):
+        newest_cites = {v.cite for v in newest(held)}
+        record_union: set[str] = set()
+        record_name = held[0].record
+        for version in held:
+            try:
+                ids = _version_exact_ids(version)
+            except (RecordError, OSError):
+                logger.warning("skipping unreadable record %s during exact-id propagation",
+                               version.cite)
+                continue
+            if ids:
+                by_cite[version.cite] = ids
+                if version.cite in newest_cites:
+                    record_union.update(ids)
+        if record_union:
+            by_record[record_name] = frozenset(record_union)
+    return by_cite, by_record
+
+
+def _exact_id_maps_for(
+    roots: list[Root],
+) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+    if not roots:
+        return {}, {}
+    key = tuple((str(root.path), root.client) for root in roots)
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _exact_id_cache.get(key)
+        if hit is not None and (now - hit[0]) < DEFAULT_STAT_TTL_SECONDS:
+            return hit[2]
+        signature = _signature(roots)
+        if hit is not None and hit[1] == signature:
+            _exact_id_cache[key] = (now, signature, hit[2])
+            return hit[2]
+        built = _build_exact_id_maps(roots)
+        _exact_id_cache[key] = (now, signature, built)
+        return built
+
+
+def propagate_record_exact_ids(
+    cards: list[dict],
+    records_dir: object = None,
+    clients_dir: object = None,
+    *,
+    client: str | None = None,
+) -> list[dict]:
+    """Attach `_propagated_exact_ids` from cited source records onto scoped candidate cards.
+
+    Strictly enforces client isolation via `client_of_id`:
+    - Shared cards (`client_of_id(id) is None`) ONLY receive exact identifiers from shared
+      records under `records_dir`, NEVER from any client record under `clients_dir`.
+    - Client cards (`client_of_id(id) == client`) receive exact identifiers from shared
+      records plus that exact client's records under `clients_dir/<client>/`.
+    """
+    has_records = bool(records_dir and str(records_dir).strip())
+    has_client = bool(client is not None and clients_dir and str(clients_dir).strip())
+    if not cards or (not has_records and not has_client):
+        return cards
+
+    shared_roots = record_roots(records_dir, "", client=None) if has_records else []
+    client_only_roots = (
+        [r for r in record_roots("", clients_dir, client=client) if r.client == client]
+        if has_client
+        else []
+    )
+    if not shared_roots and not client_only_roots:
+        return cards
+
+    shared_by_cite, shared_by_record = _exact_id_maps_for(shared_roots)
+    client_by_cite, client_by_record = _exact_id_maps_for(client_only_roots)
+    if not shared_by_cite and not shared_by_record and not client_by_cite and not client_by_record:
+        return cards
+
+    enriched: list[dict] = []
+    for card in cards:
+        selectors, _ = extract_card_record_selectors(card)
+        if not selectors:
+            enriched.append(card)
+            continue
+        card_client = client_of_id(str(card.get("id") or ""))
+        if card_client is not None and card_client != client:
+            enriched.append(card)
+            continue
+        propagated: set[str] = set()
+        for cite, rec in selectors:
+            if cite is not None:
+                if cite in shared_by_cite:
+                    propagated.update(shared_by_cite[cite])
+                if card_client is not None and cite in client_by_cite:
+                    propagated.update(client_by_cite[cite])
+            else:
+                if rec in shared_by_record:
+                    propagated.update(shared_by_record[rec])
+                if card_client is not None and rec in client_by_record:
+                    propagated.update(client_by_record[rec])
+        if propagated:
+            updated = dict(card)
+            updated["_propagated_exact_ids"] = frozenset(propagated)
+            enriched.append(updated)
+        else:
+            enriched.append(card)
+    return enriched
 
 
 def clear_cache() -> None:
-    """Forget every built manifest. For tests and for a deliberate reload."""
+    """Forget every built manifest and record exact-ID map. For tests and deliberate reload."""
     with _cache_lock:
         _cache.clear()
+        _exact_id_cache.clear()
+
+
+def _resolve_card_scope(
+    concepts_dir: object,
+    clients_dir: object,
+    card_id: str,
+    client: str | None,
+) -> tuple[str | None, set[str]] | None:
+    """Resolve `card_id` to `(card_client, cited_record_ids)` under strict client isolation.
+
+    Returns `None` (fail-closed) when `card_id` is out of `client`'s scope, missing,
+    traverses outside its root, or cites no source records.
+    """
+    cleaned = card_id.strip()
+    if not cleaned:
+        return None
+    card_client = client_of_id(cleaned)
+    if card_client is not None and card_client != client:
+        return None
+    if ".." in cleaned.split("/"):
+        return None
+
+    path: Path | None
+    if card_client is not None:
+        cdir = clients_base(clients_dir)
+        if cdir is None:
+            return None
+        base = cdir.resolve()
+        candidate = (base / f"{cleaned[len('clients/'):]}.md").resolve()
+        path = (
+            candidate
+            if (base == candidate or base in candidate.parents)
+            and candidate.exists()
+            and not _is_record_text(candidate)
+            else None
+        )
+    else:
+        if concepts_dir is None or not str(concepts_dir).strip():
+            raise ValueError("CONCEPTS_DIR must name an existing directory when card_id is set")
+        cpath = Path(str(concepts_dir).strip()).expanduser()
+        if not cpath.is_dir():
+            raise ValueError("CONCEPTS_DIR must name an existing directory when card_id is set")
+        path = card_path(cpath, cleaned, clients_dir=None)
+
+    if path is None:
+        return None
+    try:
+        frontmatter = parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    _, cited_records = extract_card_record_selectors(frontmatter)
+    if not cited_records:
+        return None
+    return card_client, cited_records
 
 
 def find(records_dir, clients_dir, query: str, client: str | None = None,
-         kind: str | None = None, record: str | None = None, limit: int = 20) -> list[dict]:
-    """The elements that answer `query`, best first, among the records that `client` sees."""
+         kind: str | None = None, record: str | None = None, limit: int = 20,
+         card_id: str | None = None, concepts_dir=None) -> list[dict]:
+    """The elements that answer `query`, best first, among the records that `client` sees.
+
+    When `card_id` is provided, restricts search to source records cited in that card's
+    `sources:` frontmatter, strictly enforcing client isolation (fail-closed if `card_id`
+    belongs to another client, is missing, or cites no resolvable records).
+    """
     if kind is not None and kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}")
     if not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be 1 to {MAX_LIMIT}")
+
+    card_scope: tuple[str | None, set[str]] | None = None
+    if card_id is not None:
+        card_scope = _resolve_card_scope(concepts_dir, clients_dir, card_id, client)
+        if card_scope is None:
+            return []
+
     roots = record_roots(records_dir, clients_dir, client)
-    if not roots or not dbobjects.has_terms(query):
+    if not roots or (not _query_terms(query) and not extract_exact_identifiers(query)):
         return []
 
     def keep(row: tuple) -> bool:
-        return (kind is None or row[2] == kind) and (record is None or row[3] == record)
+        if kind is not None and row[2] != kind:
+            return False
+        if record is not None and row[3] != record:
+            return False
+        if card_scope is not None:
+            scoped_client, cited_records = card_scope
+            if row[3] not in cited_records:
+                return False
+            # Shared cards may never match client records, even when `client` is passed.
+            if scoped_client is None and row[5] is not None:
+                return False
+        return True
 
     hits = []
-    for row in dbobjects.rank(_index_for(roots), query, keep, limit):
+    for row in _index_for(roots).rank(query, keep, limit):
         cite, element, _, held, version, owner, section, title, preview, pending = row
         hit = {"id": cite, "type": element, "record": held, "version": version, "client": owner,
                "section": section or None, "title": title, "preview": preview}

@@ -346,8 +346,8 @@ def test_retrieval_profile_serves_only_retrieval_tools_and_needs_no_ledger(tmp_p
     assert all(t.annotations.readOnlyHint is True for t in tools)
     assert [h["id"] for h in shared] == ["widget/calibration-routine"]
     # Client context is still retrieval context here, exactly as in the full profile.
-    assert [h["id"] for h in scoped] == ["clients/alpha/memory/calibration-override",
-                                         "widget/calibration-routine",
+    assert [h["id"] for h in scoped] == ["widget/calibration-routine",
+                                         "clients/alpha/memory/calibration-override",
                                          "clients/alpha/issues/1001-tolerance-drift"]
 
 
