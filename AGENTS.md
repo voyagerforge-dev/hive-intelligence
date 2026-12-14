@@ -61,8 +61,8 @@ read degrades. Claim no retrieval quality for any model without a `calibrated_ga
 `python -m hiveserve.calibrate` ([the guide](docs/guides/calibrating-the-semantic-layer.md)).
 
 CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy` and `pytest` for packages selected by
-`tools/ci_detect_services.py`: package-local `.py`, `tests/`, `pyproject.toml`, `Dockerfile` and
-`uv.lock` changes select that package; CI-relevant inputs outside `tooling/` and the workflow itself
+`tools/ci_detect_services.py`: package-local `.py`, `tests/`, `pyproject.toml`, `Dockerfile`,
+`uv.lock` and `requirements-test.txt` changes select that package; CI-relevant inputs outside `tooling/` and the workflow itself
 select every package. Docs-only PRs still run the cheap `docs-check` job (`tools/check-docs.py`:
 links, version pins, released set, metadata, Mermaid structure); only `ci-ok` is required. It runs
 again on every push to `main`, where it never filters by changed paths - that run is what the
