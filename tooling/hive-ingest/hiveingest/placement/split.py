@@ -35,7 +35,6 @@ from hivegen.records import (
     doc_body_bytes,
     is_concept_card,
     parse_id,
-    record_roots,
     strip_frontmatter,
 )
 from hivegen.records import MIN_SUBSTANTIVE_DOC_BYTES as _MIN_SUBSTANTIVE_DOC_BYTES
@@ -47,11 +46,11 @@ from hiveingest.names import shown
 from hiveingest.placement import elements, state
 from hiveingest.placement.corpus import (
     CLIENTS,
-    SOURCES,
     Card,
     Corpus,
     PlacementError,
     Scope,
+    corpus_record_roots,
     read_card,
 )
 
@@ -99,24 +98,16 @@ class SourceDoc:
     cite: str
     title: str = ""
     section_titles: tuple[str, ...] = ()
-    body: str = ""
     body_bytes: int = 0
-    stub: bool = False
     size_known: bool = True
     body_loader: Callable[[], str] | None = field(default=None, compare=False, repr=False)
 
     def text(self) -> str:
         """The body text, read from the record only when a split needs it."""
-        if self.body or self.body_loader is None:
-            return self.body
-        return self.body_loader()
+        return "" if self.body_loader is None else self.body_loader()
 
-    def is_stub(self, *, min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES) -> bool:
-        if self.stub:
-            return True
-        if not self.size_known:
-            return False
-        return self.body_bytes < min_substantive_bytes
+    def is_stub(self) -> bool:
+        return self.size_known and self.body_bytes < MIN_SUBSTANTIVE_DOC_BYTES
 
 
 @dataclass(frozen=True)
@@ -166,7 +157,6 @@ class SplitPlan:
 
     card: str
     max_docs: int
-    min_substantive_bytes: int
     substantive_count: int
     stub_count: int
     fan_in_exceeded: bool
@@ -178,7 +168,6 @@ class SplitPlan:
         return {
             "card": self.card,
             "max_docs": self.max_docs,
-            "min_substantive_bytes": self.min_substantive_bytes,
             "substantive_count": self.substantive_count,
             "stub_count": self.stub_count,
             "fan_in_exceeded": self.fan_in_exceeded,
@@ -188,37 +177,7 @@ class SplitPlan:
         }
 
 
-def make_source_doc(
-    record: str,
-    *,
-    cite: str | None = None,
-    title: str = "",
-    section_titles: Sequence[str] = (),
-    body: str = "",
-    body_bytes: int | None = None,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
-) -> SourceDoc:
-    """Construct a `SourceDoc`, stripping leading YAML frontmatter before measuring body bytes."""
-    stripped = strip_frontmatter(body)
-    measured = len(stripped.encode("utf-8")) if body_bytes is None else body_bytes
-    fallback_title = record.rsplit("/", 1)[-1].replace("-", " ").replace("_", " ").strip()
-    return SourceDoc(
-        record=record,
-        cite=cite or f"{record}@v1",
-        title=title.strip() or fallback_title,
-        section_titles=tuple(s.strip() for s in section_titles if s and s.strip()),
-        body=stripped,
-        body_bytes=measured,
-        stub=measured < min_substantive_bytes,
-        size_known=True,
-    )
-
-
-def source_doc_from_version(
-    version: Version,
-    *,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
-) -> SourceDoc:
+def source_doc_from_version(version: Version) -> SourceDoc:
     """Build a `SourceDoc` from an on-disk `hivegen.records.Version`."""
     sections = tuple(
         str(section.get("title") or "").strip()
@@ -253,7 +212,6 @@ def source_doc_from_version(
         title=title,
         section_titles=sections,
         body_bytes=measured,
-        stub=size_known and measured < min_substantive_bytes,
         size_known=size_known,
         body_loader=load_body if has_text else None,
     )
@@ -590,8 +548,6 @@ def _human_title(parent_id: str, parent_title: str | None) -> str:
 
 def _deduplicate_docs(
     docs: Sequence[SourceDoc],
-    *,
-    min_substantive_bytes: int,
 ) -> tuple[list[SourceDoc], list[SourceDoc]]:
     """Deduplicate by base `record` id and partition into sorted `(substantive, stubs)`."""
     by_record: dict[str, SourceDoc] = {}
@@ -601,17 +557,15 @@ def _deduplicate_docs(
             by_record[doc.record] = doc
             continue
         # Prefer substantive over stub, then larger body_bytes, then lexicographically later cite.
-        prev_key = (not prev.is_stub(min_substantive_bytes=min_substantive_bytes),
-                    prev.body_bytes, prev.cite)
-        cand_key = (not doc.is_stub(min_substantive_bytes=min_substantive_bytes),
-                    doc.body_bytes, doc.cite)
+        prev_key = (not prev.is_stub(), prev.body_bytes, prev.cite)
+        cand_key = (not doc.is_stub(), doc.body_bytes, doc.cite)
         if cand_key > prev_key:
             by_record[doc.record] = doc
 
     substantive: list[SourceDoc] = []
     stubs: list[SourceDoc] = []
     for doc in sorted(by_record.values(), key=lambda d: (d.record, d.cite)):
-        if doc.is_stub(min_substantive_bytes=min_substantive_bytes):
+        if doc.is_stub():
             stubs.append(doc)
         else:
             substantive.append(doc)
@@ -623,13 +577,12 @@ def plan_split(
     docs: Sequence[SourceDoc],
     *,
     max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
     embedder: Embedder | None = None,
     parent_title: str | None = None,
 ) -> SplitPlan:
     """Build a deterministic Hub + Child Sub-Concept Split Plan for `parent_id`.
 
-    Stub documents strictly under `min_substantive_bytes` (default 400 bytes of frontmatter-stripped
+    Stub documents strictly under `MIN_SUBSTANTIVE_DOC_BYTES` (400 bytes of frontmatter-stripped
     body) are excluded from the fan-in count and assigned to the hub card's `overview_documents`.
     When `len(substantive_docs) <= max_docs`, returns a plan with `fan_in_exceeded=False` and no
     children. When `len(substantive_docs) > max_docs`, partitions the substantive documents with
@@ -638,12 +591,8 @@ def plan_split(
     """
     if max_docs < 1:
         raise PlacementError(f"max_docs must be at least 1, got {max_docs}")
-    if min_substantive_bytes < 0:
-        raise PlacementError(
-            f"min_substantive_bytes must be non-negative, got {min_substantive_bytes}"
-        )
 
-    substantive, stubs = _deduplicate_docs(docs, min_substantive_bytes=min_substantive_bytes)
+    substantive, stubs = _deduplicate_docs(docs)
     hub_title = _human_title(parent_id, parent_title)
     overview = tuple(doc.cite for doc in stubs)
     method = "tfidf_ward" if embedder is None else "embedder_ward"
@@ -652,7 +601,6 @@ def plan_split(
         return SplitPlan(
             card=parent_id,
             max_docs=max_docs,
-            min_substantive_bytes=min_substantive_bytes,
             substantive_count=len(substantive),
             stub_count=len(stubs),
             fan_in_exceeded=False,
@@ -702,7 +650,6 @@ def plan_split(
     return SplitPlan(
         card=parent_id,
         max_docs=max_docs,
-        min_substantive_bytes=min_substantive_bytes,
         substantive_count=len(substantive),
         stub_count=len(stubs),
         fan_in_exceeded=True,
@@ -737,16 +684,11 @@ def _resolve_doc_version(libraries: Sequence[Library], record_id: RecordId) -> V
     return None
 
 
-def _doc_from_id(
-    libraries: Sequence[Library],
-    record_id: RecordId,
-    *,
-    min_substantive_bytes: int,
-) -> SourceDoc:
+def _doc_from_id(libraries: Sequence[Library], record_id: RecordId) -> SourceDoc:
     version = _resolve_doc_version(libraries, record_id)
     if version is not None:
         try:
-            return source_doc_from_version(version, min_substantive_bytes=min_substantive_bytes)
+            return source_doc_from_version(version)
         except (RecordError, OSError):
             pass
     fallback_title = record_id.name.replace("-", " ").replace("_", " ").strip()
@@ -754,10 +696,7 @@ def _doc_from_id(
         record=record_id.record,
         cite=record_id.cite,
         title=fallback_title,
-        section_titles=(),
-        body="",
         body_bytes=0,
-        stub=False,
         size_known=False,
     )
 
@@ -791,7 +730,6 @@ def _collect_job_target_docs(
     libraries: Sequence[Library],
     *,
     cards_by_id: Mapping[str, Card] | None = None,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
 ) -> list[tuple[str, str | None, list[SourceDoc]]]:
     """Collect `(card_id, card_title, docs)` for each settled target in `job`."""
     grouped: dict[str, list[RecordId]] = {}
@@ -828,7 +766,7 @@ def _collect_job_target_docs(
             continue
         record_ids = [*_card_cited_doc_ids(front), *grouped[chosen]]
         docs = [
-            _doc_from_id(libraries, rid, min_substantive_bytes=min_substantive_bytes)
+            _doc_from_id(libraries, rid)
             for rid in record_ids
         ]
         targets.append((chosen, parent_title, docs))
@@ -842,20 +780,17 @@ def evaluate_job_fan_in(
     *,
     cards_by_id: Mapping[str, Card] | None = None,
     max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
     embedder: Embedder | None = None,
 ) -> list[SplitPlan]:
     """Return deterministic Hub + Child `SplitPlan`s for every target in `job` exceeding `max_docs`."""
     plans: list[SplitPlan] = []
     for card_id, parent_title, docs in _collect_job_target_docs(
         job, scope, libraries, cards_by_id=cards_by_id,
-        min_substantive_bytes=min_substantive_bytes,
     ):
         plan = plan_split(
             card_id,
             docs,
             max_docs=max_docs,
-            min_substantive_bytes=min_substantive_bytes,
             embedder=embedder,
             parent_title=parent_title,
         )
@@ -884,7 +819,6 @@ def job_fan_in(
     job: Job,
     *,
     max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
     embedder: Embedder | None = None,
 ) -> FanIn:
     """Evaluate fan-in for a job from its saved `placement.json` without scanning all corpus cards.
@@ -908,19 +842,15 @@ def job_fan_in(
         return FanIn(unchecked=f"the corpus {shown(corpus_root)} of the job is not a directory")
     is_client = (corpus_root / CLIENTS / scope_name).is_dir()
     scope = Scope(scope_name, is_client)
-    shared = corpus_root / SOURCES
-    corpus_roots = record_roots(
-        shared if shared.is_dir() else "",
-        corpus_root / CLIENTS,
-        scope.name if scope.client else None,
-    )
-    libraries = [elements.job_library(job.ledger_path.parent), Library(corpus_roots)]
+    libraries = [
+        elements.job_library(job.ledger_path.parent),
+        Library(corpus_record_roots(corpus_root, scope.name if scope.client else None)),
+    ]
     return FanIn(plans=tuple(evaluate_job_fan_in(
         job,
         scope,
         libraries,
         max_docs=max_docs,
-        min_substantive_bytes=min_substantive_bytes,
         embedder=embedder,
     )))
 
@@ -936,14 +866,9 @@ def _unique_docs_for_card(
     card: Card,
     libraries: Sequence[Library],
     extra_ids: Iterable[RecordId] = (),
-    *,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
 ) -> list[SourceDoc]:
     record_ids = [*_card_cited_doc_ids(card.front), *extra_ids]
-    return [
-        _doc_from_id(libraries, rid, min_substantive_bytes=min_substantive_bytes)
-        for rid in record_ids
-    ]
+    return [_doc_from_id(libraries, rid) for rid in record_ids]
 
 
 def plan_corpus_splits(
@@ -954,7 +879,6 @@ def plan_corpus_splits(
     job_id: str | None = None,
     card: str | None = None,
     max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
     embedder: Embedder | None = None,
 ) -> dict[str, object]:
     """Plan deterministic Hub + Child splits for every over-cap card in a corpus (and optional job).
@@ -963,10 +887,6 @@ def plan_corpus_splits(
     """
     if max_docs < 1:
         raise PlacementError(f"max_docs must be at least 1, got {max_docs}")
-    if min_substantive_bytes < 0:
-        raise PlacementError(
-            f"min_substantive_bytes must be non-negative, got {min_substantive_bytes}"
-        )
 
     held = Corpus(str(corpus))
     job: Job | None = None
@@ -1045,17 +965,11 @@ def plan_corpus_splits(
     for item in cards:
         checked += 1
         extra = job_doc_ids_by_target.get(item.id, ())
-        docs = _unique_docs_for_card(
-            item,
-            libs_for(item.client),
-            extra,
-            min_substantive_bytes=min_substantive_bytes,
-        )
+        docs = _unique_docs_for_card(item, libs_for(item.client), extra)
         plan = plan_split(
             item.id,
             docs,
             max_docs=max_docs,
-            min_substantive_bytes=min_substantive_bytes,
             embedder=embedder,
             parent_title=item.title,
         )
@@ -1067,7 +981,6 @@ def plan_corpus_splits(
         "scope": scope,
         "job": job_id,
         "max_docs": max_docs,
-        "min_substantive_bytes": min_substantive_bytes,
         "cards_checked": checked,
         "fan_in_exceeded_count": len(plans),
         "fan_in_exceeded": bool(plans),

@@ -83,15 +83,10 @@ def _front_and_references(path: Path) -> tuple[dict[str, object], list[str]]:
     return front_map, [ref.strip() for ref in refs if isinstance(ref, str)]
 
 
-def _count_substantive_docs(
-    library: Library,
-    refs: list[str],
-    *,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
-) -> tuple[int, int]:
+def _count_substantive_docs(library: Library, refs: list[str]) -> tuple[int, int]:
     """Return `(substantive_docs, stub_docs)` across unique cited document records.
 
-    Document records whose frontmatter-stripped body is strictly under `min_substantive_bytes`
+    Document records whose frontmatter-stripped body is strictly under `MIN_SUBSTANTIVE_DOC_BYTES`
     are ignored as stubs when record text is accessible; when a record cannot be resolved on disk,
     fall back to counting the unique cited document record as substantive.
     """
@@ -111,7 +106,7 @@ def _count_substantive_docs(
                 sizes.append(doc_body_bytes(version))
             except (Unresolved, RecordError, OSError):
                 unresolved = True
-        if unresolved or (sizes and max(sizes) >= min_substantive_bytes):
+        if unresolved or (sizes and max(sizes) >= MIN_SUBSTANTIVE_DOC_BYTES):
             substantive += 1
         else:
             stubs += 1
@@ -154,9 +149,6 @@ def lint(
     concepts_dir: Path,
     clients_dir: Path | None = None,
     records_dir: Path | None = None,
-    *,
-    max_substantive_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_WARN,
-    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
 ) -> Report:
     report = Report()
     libraries: dict[str | None, Library] = {}
@@ -179,17 +171,15 @@ def lint(
         report.citations += cited
         report.citing += bool(cited)
         if is_concept_card(front, client):
-            substantive, stubs = _count_substantive_docs(
-                library, refs, min_substantive_bytes=min_substantive_bytes,
-            )
-            if substantive > max_substantive_docs:
+            substantive, stubs = _count_substantive_docs(library, refs)
+            if substantive > DEFAULT_MAX_SUBSTANTIVE_DOCS_WARN:
                 stub_note = (
-                    f"; ignored {stubs} stub(s) < {min_substantive_bytes} bytes"
+                    f"; ignored {stubs} stub(s) < {MIN_SUBSTANTIVE_DOC_BYTES} bytes"
                     if stubs else ""
                 )
                 report.warnings.append(
                     f"{card}: cites {substantive} substantive source documents "
-                    f"(limit {max_substantive_docs}{stub_note}): "
+                    f"(limit {DEFAULT_MAX_SUBSTANTIVE_DOCS_WARN}{stub_note}): "
                     "consider splitting into a hub and child sub-concept cards"
                 )
     return report

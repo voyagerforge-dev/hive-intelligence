@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 from hivegen.links import validate_link_entries
+from hivegen.records import strip_frontmatter
 
 from hiveingest.cli import main
 from hiveingest.jobs import JobStore
@@ -23,6 +24,26 @@ from tests import corpusbuild as c
 from tests.doclingjson import Doc
 from tests.fake_docling import FakeServe, serving
 from tests.test_server import drive
+
+
+def make_source_doc(
+    record: str,
+    *,
+    cite: str | None = None,
+    title: str = "",
+    section_titles: tuple[str, ...] = (),
+    body: str = "",
+) -> split.SourceDoc:
+    """A `SourceDoc` whose text is held in memory, measured after frontmatter is stripped."""
+    stripped = strip_frontmatter(body)
+    return split.SourceDoc(
+        record=record,
+        cite=cite or f"{record}@v1",
+        title=title.strip() or record.rsplit("/", 1)[-1].replace("-", " "),
+        section_titles=section_titles,
+        body_bytes=len(stripped.encode("utf-8")),
+        body_loader=lambda: stripped,
+    )
 
 
 def _substantive_body(topic: str, keywords: list[str]) -> str:
@@ -47,7 +68,7 @@ def _synthetic_topics() -> list[split.SourceDoc]:
         for i in range(5):
             rec = f"widgets/doc/{group_name}-spec-{i + 1:02d}"
             docs.append(
-                split.make_source_doc(
+                make_source_doc(
                     rec,
                     cite=f"{rec}@v1",
                     title=f"{group_name.title()} Specification {i + 1}",
@@ -119,19 +140,19 @@ def test_stub_documents_under_400_bytes_are_excluded_even_with_large_frontmatter
     stub_body = large_frontmatter + "Short TOC stub only."
     assert len(stub_body.encode("utf-8")) > split.MIN_SUBSTANTIVE_DOC_BYTES
 
-    stub_doc = split.make_source_doc("widgets/doc/toc-index", body=stub_body)
-    assert stub_doc.stub is True
+    stub_doc = make_source_doc("widgets/doc/toc-index", body=stub_body)
+    assert stub_doc.is_stub() is True
     assert stub_doc.body_bytes < split.MIN_SUBSTANTIVE_DOC_BYTES
 
     substantive = [
-        split.make_source_doc(
+        make_source_doc(
             f"widgets/doc/guide-{i}",
             body=_substantive_body(f"guide {i}", ["routing", "dispatch", "lane"]),
         )
         for i in range(split.DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD)
     ]
     extra_stubs = [
-        split.make_source_doc(f"widgets/doc/stub-{i}", body="Index page.")
+        make_source_doc(f"widgets/doc/stub-{i}", body="Index page.")
         for i in range(5)
     ]
 
@@ -147,7 +168,7 @@ def test_stub_documents_under_400_bytes_are_excluded_even_with_large_frontmatter
 def test_over_cap_emits_hub_and_child_split_plan_with_every_child_within_cap():
     docs = _synthetic_topics()
     stubs = [
-        split.make_source_doc("widgets/doc/overview-index", body="Table of contents."),
+        make_source_doc("widgets/doc/overview-index", body="Table of contents."),
     ]
     plan = split.plan_split(
         "widgets/platform-operations",
@@ -204,7 +225,7 @@ def test_split_planner_is_deterministic_across_runs_and_input_permutations():
 
 def test_pluggable_embedder_seam_drives_ward_partitioning():
     docs = [
-        split.make_source_doc(
+        make_source_doc(
             f"widgets/doc/item-{i:02d}",
             body=_substantive_body(f"generic item {i}", ["alpha", "common", "shared"]),
         )
@@ -240,7 +261,7 @@ def test_pluggable_embedder_seam_drives_ward_partitioning():
 ])
 def test_malformed_embedder_output_is_refused(bad_vectors):
     docs = [
-        split.make_source_doc(
+        make_source_doc(
             f"widgets/doc/d-{i}", body=_substantive_body(f"d-{i}", ["token", "sample"]),
         )
         for i in range(7)
@@ -255,7 +276,7 @@ def test_malformed_embedder_output_is_refused(bad_vectors):
 
 def test_degenerate_identical_documents_still_partition_within_cap():
     docs = [
-        split.make_source_doc(
+        make_source_doc(
             f"widgets/doc/same-{i:02d}",
             title="Identical",
             body=_substantive_body("identical", ["same", "text"]),
@@ -274,7 +295,7 @@ def test_zero_embeddings_are_serialized_or_written_to_disk(tmp_path):
     cites = []
     for idx, doc in enumerate(_synthetic_topics()[:9]):
         cites.append(_write_doc_record(root / "sources" / "widgets", doc.record, "v1",
-                                       doc.title, doc.body))
+                                       doc.title, doc.text()))
     c.card(
         root,
         "widgets/platform-ops",
@@ -583,7 +604,7 @@ def test_plan_splits_refuses_unreadable_saved_job_settings(tmp_path, capsys, hel
 def test_credential_lines_of_a_body_never_reach_plan_labels():
     secret = "3fa8c9d2e4b7"
     docs = [
-        split.make_source_doc(
+        make_source_doc(
             f"widgets/doc/billing-{i}",
             title=f"Billing {i}",
             body=_substantive_body(f"billing {i}", ["invoice", "ledger", "settlement"]),
@@ -591,7 +612,7 @@ def test_credential_lines_of_a_body_never_reach_plan_labels():
         for i in range(6)
     ]
     docs.append(
-        split.make_source_doc(
+        make_source_doc(
             "widgets/doc/payment-gateway",
             title="Payment Gateway",
             body=f"api_key = {secret}\n" + _substantive_body("gateway", ["gateway", "payment"]),
@@ -623,8 +644,8 @@ def test_credential_scan_is_bounded_by_the_representation_not_the_body(monkeypat
         split, "holds_credentials", lambda lines: calls.extend(lines) or real(lines)
     )
     line = "Retry behavior and queue defaults are documented here in detail."
-    plain = split.make_source_doc("widgets/doc/huge", body="\n".join([line] * 50_000))
-    tailed = split.make_source_doc(
+    plain = make_source_doc("widgets/doc/huge", body="\n".join([line] * 50_000))
+    tailed = make_source_doc(
         "widgets/doc/huge", body="\n".join([line] * 50_000 + ["api_key = 3fa8c9d2e4b7"])
     )
 
@@ -643,7 +664,7 @@ def test_body_text_is_read_only_for_targets_over_the_cap(tmp_path, monkeypatch):
     root = tmp_path / "corpus"
     docs = _synthetic_topics()
     cites = [
-        _write_doc_record(root / "sources" / "widgets", d.record, "v1", d.title, d.body)
+        _write_doc_record(root / "sources" / "widgets", d.record, "v1", d.title, d.text())
         for d in docs[:8]
     ]
     for name, held in (("widgets/small", cites[:3]), ("widgets/large", cites)):
@@ -707,7 +728,7 @@ def test_cli_and_mcp_plan_splits_emit_json_and_refuse_bad_input(tmp_path, capsys
             doc.record,
             "v1",
             doc.title,
-            doc.body,
+            doc.text(),
         )
         for doc in _synthetic_topics()[:8]
     ]

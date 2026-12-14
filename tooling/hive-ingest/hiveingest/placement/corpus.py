@@ -109,6 +109,12 @@ def _folders(directory: Path) -> list[str]:
     return sorted(p.name for p in directory.iterdir() if p.is_dir() and not p.name.startswith("."))
 
 
+def corpus_record_roots(root: Path, client: str | None) -> list[Root]:
+    """The records roots of the corpus at `root` that the context of `client` sees."""
+    shared = root / SOURCES
+    return record_roots(shared if shared.is_dir() else "", root / CLIENTS, client)
+
+
 class Corpus:
     """A corpus folder, as it is on disk."""
 
@@ -172,8 +178,7 @@ class Corpus:
 
     def record_roots(self, client: str | None) -> list[Root]:
         """The records roots of the corpus that the context of `client` sees."""
-        shared = self.root / SOURCES
-        return record_roots(shared if shared.is_dir() else "", self.root / CLIENTS, client)
+        return corpus_record_roots(self.root, client)
 
     def library(self, client: str | None) -> Library:
         return Library(self.record_roots(client))
