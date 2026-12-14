@@ -545,9 +545,9 @@ def _plain_text(data: bytes) -> Probe:
 
 
 def _json(data: bytes) -> Probe:
-    parsed = json.loads(decoded(data))
-    formatted = json.dumps(parsed, indent=2, ensure_ascii=False)
-    lines = formatted.splitlines()
+    text = decoded(data)
+    json.loads(text)
+    lines = text.splitlines()
     return Probe(paragraphs=tuple(t for line in lines for t in [collapse(line)] if t))
 
 

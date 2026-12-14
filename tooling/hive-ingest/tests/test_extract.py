@@ -547,3 +547,20 @@ def test_a_pinned_json_file_extracts_into_a_masked_document_record_without_docli
     assert s.SECRET not in (out / "docling.json").read_text(encoding="utf-8")
     assert s.SECRET not in json.dumps(summary)
     assert coverage(store, job)["documents"]["records"] == 1
+
+
+def test_a_pinned_json_record_keeps_the_source_text(store, tmp_path):
+    root = tmp_path / "json-verbatim"
+    source = '{"a": 1, "a": 2, "price": 10.50, "rate": 1.10}'
+    b.write(root / "prices.json", source)
+    b.write(root / "hive-ingest-routing.toml",
+            '[[pin]]\npath = "*.json"\nhandler = "document"\n')
+
+    job = scanned(store, root)
+    no_reader = DoclingReader(None, LocalDocling(version=lambda: None))
+    summary = extract_documents(store, job, no_reader, namespace="acme")
+
+    assert (summary["extracted"], summary["failed"]["count"]) == (1, 0)
+    (row,) = summary["documents"]["listed"]
+    text = (directory(store, job, row) / "text.md").read_text(encoding="utf-8")
+    assert source in text
