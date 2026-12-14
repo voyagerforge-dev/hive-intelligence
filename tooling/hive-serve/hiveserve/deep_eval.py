@@ -1,8 +1,8 @@
 """Generic, corpus-agnostic multi-turn raw-source evaluation harness (`hiveserve eval-deep`).
 
 Runs multi-turn assistant conversations over live in-process `hive-serve` retrieval tools
-(`find_concepts`, `get_card`, `resolve`, `find_db_objects`, `get_db_object`, `find_records`,
-`get_record`, and `get_asset` when `ASSETS_DIR` is configured), then grades the complete
+(`list_concepts`, `find_concepts`, `get_card`, `resolve`, `find_db_objects`, `get_db_object`,
+`find_records`, `get_record`, and `get_asset` when `ASSETS_DIR` is configured), then grades the complete
 transcript directly against raw source records loaded via `hivegen.records.Library` and/or
 validated relative corpus files.
 

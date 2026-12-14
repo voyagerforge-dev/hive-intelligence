@@ -23,6 +23,7 @@ Set the corpus paths before you run an evaluation. Each setting matches
 - `CLIENTS_DIR`: optional client memory directory. Ignored unless you pass `--client`.
 - `ANTHROPIC_API_KEY`: required for live Anthropic Messages API runs. The harness never prints or
   logs this key.
+- `ANTHROPIC_BASE_URL`: optional Messages API base URL. The default is `https://api.anthropic.com`.
 
 ## Run a deep evaluation
 
