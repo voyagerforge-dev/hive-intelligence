@@ -458,7 +458,7 @@ Promotion (or publication from Hive App) lands cards in `concepts/<product>/`, a
 | **Version facet** | `scripts/version_apply.py` | derives `version` from source-reference years. No model, no gate |
 | **Regime facet** | `scripts/regime_apply.py` | stamps a within-product either-or facet from a human-reviewed classification; drives the cross-regime expansion guard |
 | **Conformance** | `hivegen-conformance-pass` | sets `resource`, adds `timestamp`, regenerates `## Related` and `# Citations` |
-| **Citation lint** | `hivegen-citation-lint` | resolves every record id cited in `sources:` and flags records whose newest version changed |
+| **Citation lint** | `hivegen-citation-lint` | resolves every record id cited in `sources:` and flags records whose newest version changed; warns when a concept card cites more than 8 substantive documents |
 | **Index** | `hivegen-index-generate` | writes the root and per-product `index.md` progressive-disclosure listings |
 
 This takes the corpus from *formally* conformant (parseable frontmatter) to *idiomatically*

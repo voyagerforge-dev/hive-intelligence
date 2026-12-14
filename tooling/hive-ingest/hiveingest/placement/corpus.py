@@ -90,7 +90,7 @@ class Card:
         return bool(self.front.get("open_items")) or bool(_OPEN_QUESTION.search(self.text))
 
 
-def _card(path: Path, card_id: str, client: str | None, product: str | None) -> Card:
+def read_card(path: Path, card_id: str, client: str | None, product: str | None) -> Card:
     try:
         text = path.read_text(encoding="utf-8")
         found = _FRONT_MATTER.match(text)
@@ -107,6 +107,12 @@ def _folders(directory: Path) -> list[str]:
     if not directory.is_dir():
         return []
     return sorted(p.name for p in directory.iterdir() if p.is_dir() and not p.name.startswith("."))
+
+
+def corpus_record_roots(root: Path, client: str | None) -> list[Root]:
+    """The records roots of the corpus at `root` that the context of `client` sees."""
+    shared = root / SOURCES
+    return record_roots(shared if shared.is_dir() else "", root / CLIENTS, client)
 
 
 class Corpus:
@@ -137,7 +143,7 @@ class Corpus:
                     or not path.resolve().is_relative_to(base)):
                 continue
             product = relative.parts[0] if len(relative.parts) > 1 else None
-            card = _card(path, relative.with_suffix("").as_posix(), None, product)
+            card = read_card(path, relative.with_suffix("").as_posix(), None, product)
             if card.front.get("status") != "draft":
                 yield card
 
@@ -150,7 +156,7 @@ class Corpus:
                             base):
                         continue
                     card_id = f"{CLIENTS}/{path.relative_to(base).with_suffix('').as_posix()}"
-                    card = _card(path, card_id, client, None)
+                    card = read_card(path, card_id, client, None)
                     if card.front.get("status") != "draft":
                         yield card
 
@@ -172,8 +178,7 @@ class Corpus:
 
     def record_roots(self, client: str | None) -> list[Root]:
         """The records roots of the corpus that the context of `client` sees."""
-        shared = self.root / SOURCES
-        return record_roots(shared if shared.is_dir() else "", self.root / CLIENTS, client)
+        return corpus_record_roots(self.root, client)
 
     def library(self, client: str | None) -> Library:
         return Library(self.record_roots(client))

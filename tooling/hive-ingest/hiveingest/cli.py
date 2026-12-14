@@ -37,6 +37,7 @@ from hiveingest.placement.changes import pending_changes, write_changes
 from hiveingest.placement.corpus import PlacementError
 from hiveingest.placement.gaps import find_gaps
 from hiveingest.placement.place import place_record
+from hiveingest.placement.split import DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD, plan_corpus_splits
 from hiveingest.reader import READER_URL_SETTING, ReaderClient
 from hiveingest.reference import ReferenceError, build_reference
 from hiveingest.registry import ClaimConflictError
@@ -198,6 +199,18 @@ def _parser() -> argparse.ArgumentParser:
         "--reference", default=None,
         help="compiled reference index, published decisions.jsonl, or corpus directory with "
              "ingest-runs/ for cross-run decision reuse")
+    splits = commands.add_parser(
+        "plan-splits",
+        help="plan deterministic hub-and-child sub-concept splits for cards over the source "
+             "fan-in cap, with no model")
+    splits.add_argument("corpus", help="root folder of the corpus")
+    splits.add_argument("--scope", help="a client or a product; without it, the whole corpus")
+    splits.add_argument("--job", help="optional ingest job id to include placed documents from")
+    splits.add_argument("--card", help="optional concept card id to plan splits for")
+    splits.add_argument(
+        "--max-docs", type=int, default=DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
+        help="maximum substantive source documents per card "
+             f"(default {DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD})")
     ref_build = commands.add_parser(
         "build-reference",
         help="compile published decisions.jsonl files into a compact per-kind reference index")
@@ -337,6 +350,15 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "place":
         return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
                             model=args.model, reference=args.reference)
+    if args.command == "plan-splits":
+        return plan_corpus_splits(
+            args.corpus,
+            scope=args.scope,
+            store=store if args.job else None,
+            job_id=args.job,
+            card=args.card,
+            max_docs=args.max_docs,
+        )
     if args.command == "build-reference":
         return build_reference(args.sources, args.out)
     if args.command == "replay-calibrate":

@@ -26,7 +26,7 @@ from hiveingest.ladder import (
 )
 from hiveingest.masking import message
 from hiveingest.names import shown
-from hiveingest.placement import state
+from hiveingest.placement import split, state
 from hiveingest.summary import LIST_LIMIT, ladder_counts
 
 PENDING_LIMIT = 5
@@ -35,7 +35,10 @@ _TEXT_CHARS = 4000
 _WITHHELD_NOTE = "it reads like it holds a credential: do not open it"
 
 
-def _waiting(decision: Decision) -> dict[str, object]:
+def _waiting(
+    decision: Decision,
+    plans_by_target: Mapping[str, split.SplitPlan] | None = None,
+) -> dict[str, object]:
     excerpt = bounded(decision.placement["element"], _EXCERPT_BYTES)
     if state.needs_target(decision):
         allowed_targets = list(decision.options)
@@ -77,6 +80,12 @@ def _waiting(decision: Decision) -> dict[str, object]:
         "holding": decision.placement["holding"], "allowed": state.allowed(decision),
         "record": shown(decision.view),
         "excerpt": excerpt}
+    plan = (plans_by_target or {}).get(chosen)
+    if plan is not None:
+        entry["fan_in_exceeded"] = True
+        entry["split_required"] = True
+        entry["substantive_docs"] = plan.substantive_count
+        entry["fan_in_cap"] = plan.max_docs
     if card is None:
         return {**entry, "card": None}
     if card["withheld"]:
@@ -95,9 +104,12 @@ def pending_changes(store: JobStore, job_id: str,
         raise LadderError(f"the limit must be 1 or more, got {limit}")
     job = store.load(job_id)
     waiting = [d for d in state.placements(job.decisions) if state.waits_for_change(d)]
+    fan_in = split.job_fan_in(store, job)
+    plans_by_target = {plan.card: plan for plan in fan_in.plans}
     return {"job": job_id, "count": len(waiting),
-            "changes": [_waiting(d) for d in waiting[:limit]],
-            "not_listed": max(0, len(waiting) - limit)}
+            "changes": [_waiting(d, plans_by_target) for d in waiting[:limit]],
+            "not_listed": max(0, len(waiting) - limit),
+            **fan_in.report()}
 
 
 def _text(decision: Decision, given: Mapping[str, object], name: str) -> str:
@@ -219,5 +231,6 @@ def write_changes(store: JobStore, job_id: str,
     return {"job": job_id, "written": written, "skipped": skipped, "disputed": disputed,
             "outcomes": state.counts(found)["outcomes"],
             "changes_waiting": sum(1 for d in found if state.waits_for_change(d)),
+            **split.job_fan_in(store, job).report(),
             **state.unplaced_summary(job, limit=LIST_LIMIT),
             **ladder_counts(job)}

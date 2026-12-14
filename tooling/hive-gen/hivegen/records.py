@@ -35,6 +35,8 @@ DOC, MAPPING, TABLE, DIAGRAM = "doc", "mapping", "table", "diagram"
 KINDS = {DOC: "documents", MAPPING: "mappings", TABLE: "tables", DIAGRAM: "diagrams"}
 RECORD, TEXT, ROWS, LEDGER = "record.yaml", "text.md", "rows.jsonl", "ledger.jsonl"
 FRONT_MATTER = "front-matter"
+# Document records with fewer frontmatter-stripped body bytes are treated as stubs/index pages.
+MIN_SUBSTANTIVE_DOC_BYTES = 400
 
 # libyaml reads a few thousand record headers in a moment; the pure parser does not.
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -120,6 +122,24 @@ def strip_frontmatter(text: str) -> str:
     """Return record markdown without its leading YAML frontmatter block."""
     match = _YAML_FRONTMATTER.match(text)
     return text[match.end():] if match is not None else text
+
+
+def is_concept_card(front: Mapping[str, Any], client: str | None) -> bool:
+    """Whether a card is a concept card: its `type`, or, with none, whether it is outside a client."""
+    raw_type = front.get("type")
+    if isinstance(raw_type, str) and raw_type.strip():
+        return raw_type.strip().casefold() == "concept"
+    return client is None
+
+
+def doc_body_bytes(version: Version) -> int:
+    """UTF-8 byte length of a document record's frontmatter-stripped body."""
+    if version.kind != DOC:
+        return 0
+    header_bytes = version.header.get("text_bytes")
+    if isinstance(header_bytes, int) and not isinstance(header_bytes, bool) and header_bytes >= 0:
+        return header_bytes
+    return len(version.body_text.encode("utf-8"))
 
 
 def _normalize_spaced_identifiers(text: str) -> str:
