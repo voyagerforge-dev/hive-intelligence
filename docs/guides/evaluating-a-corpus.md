@@ -152,6 +152,8 @@ A silent model failure is an absent measurement, not a low score:
   that scenario's remaining turns, records the HTTP status and the provider's error message in
   `answer_error` or `judge_api_error`, and repeats the first message in `summary.json`
   (`model_errors`) and in the diagnostic.
+- The harness does not call the judge for a scenario whose assistant reply was empty. That row has no
+  verdict, so it never enters the score, hallucination or gap totals.
 - If the assistant keeps requesting tools until the round limit for a turn, the turn is recorded as
   `rounds_exhausted`. That is not an empty reply: the scenario cannot pass, and the count appears
   in `summary.json`, but the run does not fail.

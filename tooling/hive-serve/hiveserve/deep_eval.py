@@ -1516,23 +1516,29 @@ def run_scenario(
             break
 
     # Grade the conversation directly against the verbatim raw sources.
-    spend.check()
-    judge_system = build_judge_system_prompt(suite)
-    judge_user = _build_judge_user_prompt(scenario, turn_logs, tool_trace, raw_sources)
-    judge_schema = build_judge_schema(suite.scored_dimensions)
-    jresp = judge_llm.create(
-        system=judge_system,
-        messages=[{"role": "user", "content": judge_user}],
-        max_tokens=max_tokens_judge,
-        json_schema=judge_schema,
-    )
-    spend.charge(judge_llm.model, jresp.usage)
-    verdict, judge_empty, judge_error = parse_judge_verdict(jresp.text, suite.scored_dimensions)
+    verdict: dict[str, Any] | None = None
+    judge_empty = False
+    judge_error: str | None = None
+    judge_api_error: str | None = None
+    if not answer_empty:
+        spend.check()
+        judge_system = build_judge_system_prompt(suite)
+        judge_user = _build_judge_user_prompt(scenario, turn_logs, tool_trace, raw_sources)
+        judge_schema = build_judge_schema(suite.scored_dimensions)
+        jresp = judge_llm.create(
+            system=judge_system,
+            messages=[{"role": "user", "content": judge_user}],
+            max_tokens=max_tokens_judge,
+            json_schema=judge_schema,
+        )
+        spend.charge(judge_llm.model, jresp.usage)
+        judge_api_error = jresp.error
+        verdict, judge_empty, judge_error = parse_judge_verdict(jresp.text, suite.scored_dimensions)
 
     hallucinations = list(verdict["hallucinations"]) if verdict else []
     gaps = list(verdict["card_vs_raw_source_gaps"]) if verdict else []
     overall_pass = (
-        bool(verdict["overall_pass"]) if verdict and not answer_empty and not rounds_exhausted else False
+        bool(verdict["overall_pass"]) if verdict and not rounds_exhausted else False
     )
 
     return {
@@ -1561,7 +1567,7 @@ def run_scenario(
         "answer_error": answer_error,
         "rounds_exhausted": rounds_exhausted,
         "judge_empty": judge_empty,
-        "judge_api_error": jresp.error,
+        "judge_api_error": judge_api_error,
         "judge_error": judge_error,
         "verdict": verdict,
         "hallucinations": hallucinations,

@@ -1051,6 +1051,11 @@ def test_api_error_after_a_preamble_round_is_an_absent_measurement(tmp_path, cap
     row = res["results"][0]
     assert row["turns"][0]["assistant"] == ""
     assert row["answer_empty"] is True
+    assert row["verdict"] is None
+    assert row["judge_empty"] is False
+    assert res["summary"]["judge_empty"] == 0
+    assert res["summary"]["total_gaps"] == 0
+    assert res["summary"]["dimension_mean_score"] == {d: 0.0 for d in deep_eval.DEFAULT_SCORED_DIMENSIONS}
     assert row["overall_pass"] is False
     assert res["summary"]["failed"] is True
     with pytest.raises(SystemExit) as exc:
