@@ -2071,7 +2071,7 @@ any person verdict on a correction.
 hiveingest plan-splits /path/to/corpus [--scope NAME] [--job JOB] [--card ID] [--max-docs 6]
 ```
 
-Placement enforces a default soft cap of **6** substantive source documents per target concept card
+Placement applies a default soft cap of **6** substantive source documents per target concept card
 (`DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD = 6`). The cap applies only to cards of `type: concept`, as in
 `citation-lint`; a card with no `type` counts as a concept only outside a client folder. Memory and
 issue cards are never split, and a `new concept` placement names no card, so it is never counted. Multiple elements from the same document record count
