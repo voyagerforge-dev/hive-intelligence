@@ -232,7 +232,7 @@ def _build(roots: list[Root]) -> _Manifest:
 
 _cache_lock = threading.Lock()
 # key -> (checked_monotonic_ts, signature, built)
-_cache: dict[tuple, tuple[float, tuple, _Manifest]] = {}
+_cache: dict[tuple, tuple[float, tuple, _Manifest | _Failed]] = {}
 
 
 def _signature(roots: list[Root]) -> tuple:
@@ -249,24 +249,36 @@ def _signature(roots: list[Root]) -> tuple:
     return tuple(found)
 
 
+class _Failed(NamedTuple):
+    error: Exception
+
+
 def _cached(cache: dict, roots: list[Root], build: Callable[[list[Root]], Any]) -> Any:
     """What `build` makes of `roots`, rebuilt when a record file changes.
 
     The files are stat-ed at most once in `DEFAULT_STAT_TTL_SECONDS`, so a warm call does not walk
-    the disk; `clear_cache()` drops everything at once."""
+    the disk; `clear_cache()` drops everything at once. A record that cannot be read fails the
+    build, and that failure is kept like a result: it is raised again until a record file changes,
+    so a broken record costs one parse and not one for each call."""
     key = tuple((str(root.path), root.client) for root in roots)
     now = time.monotonic()
     with _cache_lock:                       # single flight: one parse, however many callers
         hit = cache.get(key)
         if hit is not None and (now - hit[0]) < DEFAULT_STAT_TTL_SECONDS:
-            return hit[2]
-        signature = _signature(roots)
-        if hit is not None and hit[1] == signature:
-            cache[key] = (now, signature, hit[2])
-            return hit[2]
-        built = build(roots)
-        cache[key] = (now, signature, built)
-        return built
+            built = hit[2]
+        else:
+            signature = _signature(roots)
+            if hit is not None and hit[1] == signature:
+                built = hit[2]
+            else:
+                try:
+                    built = build(roots)
+                except (RecordError, OSError) as error:
+                    built = _Failed(error)
+            cache[key] = (now, signature, built)
+    if isinstance(built, _Failed):
+        raise built.error
+    return built
 
 
 def _index_for(roots: list[Root]) -> _Manifest:
@@ -307,9 +319,8 @@ def propagate_record_exact_ids(
     try:
         shared = _index_for(shared_roots).by_record if shared_roots else None
         own = _index_for(client_only_roots).by_record if client_only_roots else None
-    except (RecordError, OSError):
-        logger.warning("skipping cited-record exact identifiers: a record cannot be read",
-                       exc_info=True)
+    except (RecordError, OSError) as error:
+        logger.warning("skipping cited-record exact identifiers: %s", error)
         return cards
     if shared is None and own is None:
         return cards

@@ -332,7 +332,10 @@ record resolves, `get_card` output is unchanged.
 The server keeps a search index in memory for each context. Filesystem `stat()` freshness checks
 are debounced by a short TTL (`DEFAULT_STAT_TTL_SECONDS = 5.0`), rebuilding automatically once the
 TTL expires and a record file changed; `records.clear_cache()` invalidates immediately. A record
-file that cannot be read makes the call fail with the name of the file.
+file that cannot be read makes `find_records` and `get_record` fail with the name of the file, and
+the failure is kept until a record file changes or `records.clear_cache()` is called, so it costs
+one parse and not one for each call. `find_concepts` does not fail on it: it logs the problem and
+ranks without cited-record identifiers until the record is fixed.
 
 [`hivegen-citation-lint`](hive-gen.md#the-citation-lint) checks the record ids that cards cite. It
 uses the same reader as these two tools.

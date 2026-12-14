@@ -17,6 +17,7 @@ from pathlib import Path
 import anyio
 import pytest
 import yaml
+from hivegen.records import RecordError
 
 from hiveserve import records, tools
 from hiveserve.config import Settings
@@ -715,7 +716,9 @@ def test_stat_signature_is_debounced_within_ttl_across_many_docs(
     assert sig_calls == 3
 
 
-def test_an_unreadable_record_does_not_stop_concept_search(tmp_path):
+def test_an_unreadable_record_costs_one_parse_and_does_not_stop_concept_search(
+    tmp_path, monkeypatch
+):
     concepts = tmp_path / "concepts"
     shared_records = tmp_path / "records"
     cite = _write_doc_record(
@@ -723,11 +726,37 @@ def test_an_unreadable_record_does_not_stop_concept_search(tmp_path):
         sections=[("s1", "Codes", "Handles CLEAROBSORTLOCATION.")],
     )
     _write_doc_record(shared_records / "core", "core", "broken", "v1")
-    (shared_records / "core" / "documents" / "broken" / "v1" / "record.yaml").write_text(
-        ": : not yaml [", encoding="utf-8")
+    broken = shared_records / "core" / "documents" / "broken" / "v1" / "record.yaml"
+    broken.write_text(": : not yaml [", encoding="utf-8")
     _write_card(concepts, "core/good-card", title="Good Card", sources=[cite])
     _write_card(concepts, "core/other", title="Other Card about CLEAROBSORTLOCATION usage")
 
-    hits = [h["id"] for h in tools.find_concepts(concepts, "CLEAROBSORTLOCATION",
-                                                 records_dir=shared_records)]
-    assert "core/other" in hits
+    builds = 0
+    real_build = records._build
+
+    def counting_build(roots):
+        nonlocal builds
+        builds += 1
+        return real_build(roots)
+
+    monkeypatch.setattr(records, "_build", counting_build)
+    clock = [1000.0]
+    monkeypatch.setattr(records.time, "monotonic", lambda: clock[0])
+
+    def search():
+        return [h["id"] for h in tools.find_concepts(concepts, "CLEAROBSORTLOCATION",
+                                                     records_dir=shared_records)]
+
+    assert search() == ["core/other"]
+    clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 1
+    assert search() == ["core/other"]
+    assert builds == 1
+
+    with pytest.raises(RecordError):
+        records.find(shared_records, "", "CLEAROBSORTLOCATION")
+    assert builds == 1
+
+    _write_doc_record(shared_records / "core", "core", "broken", "v1")
+    clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 1
+    assert set(search()) == {"core/other", "core/good-card"}
+    assert builds == 2
