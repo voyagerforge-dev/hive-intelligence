@@ -675,8 +675,9 @@ def test_max_spend_circuit_breaker_halts_before_next_scenario(tmp_path):
         ],
     )
 
-    # Scenario 1 costs: assistant 10,000 in ($0.03) + 2,000 out ($0.03) = $0.06,
-    # judge 5,000 in ($0.075) + 1,000 out ($0.075) = $0.15 => total $0.21 > cap $0.10.
+    # Scenario 1 costs at default rates (sonnet-5-5: $2/$10, opus-5-5: $4/$20 per 1M):
+    # assistant 10,000 in ($0.02) + 2,000 out ($0.02) = $0.04,
+    # judge 5,000 in ($0.02) + 1,000 out ($0.02) = $0.04 => total $0.08 > cap $0.05.
     ans = StubLLM(
         "claude-sonnet-5-5",
         [
@@ -706,7 +707,7 @@ def test_max_spend_circuit_breaker_halts_before_next_scenario(tmp_path):
         records_dir=paths["records"],
         answer_llm=ans,
         judge_llm=jdg,
-        max_spend=0.10,
+        max_spend=0.05,
     )
     summary = res["summary"]
     assert summary["budget_exceeded"] is True
@@ -1585,3 +1586,397 @@ def test_anthropic_http_client_parses_response_and_hides_api_key(monkeypatch):
         cache_creation_input_tokens=10,
         cache_read_input_tokens=5,
     )
+
+
+# -- 8. Pillar 3 retrieval wiring, ephemeral prompt caching, tool schemas & pricing -----------
+
+
+def test_find_concepts_passes_records_dir_and_routes_cited_record_exact_identifiers(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    # Add an exact identifier that lives ONLY in the cited source record, not in any card text.
+    _write_doc_record(
+        paths["records"] / "widget-core",
+        "widget-core",
+        "calibration-guide",
+        "v1",
+        "Calibration fails with error `ZXQ_DRIFT_FAULT_771` when sensor drift exceeds 2%.",
+    )
+    # Add a second shared record NOT cited by calibration-routine.
+    _write_doc_record(
+        paths["records"] / "widget-core",
+        "widget-core",
+        "other-manual",
+        "v1",
+        "Unrelated diagnostic code `ZXQ_UNCITED_CODE_552`.",
+    )
+
+    executor = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        clients_dir=paths["clients"],
+        records_dir=paths["records"],
+        client=None,
+    )
+    _, hits_json, _ = executor.execute("find_concepts", {"query": "ZXQ_DRIFT_FAULT_771"})
+    hits = json.loads(hits_json)
+    assert hits, "expected cited-record exact identifier to route to owning concept card"
+    assert hits[0]["id"] == "widget-core/calibration-routine"
+
+    # An identifier in an uncited record does not route to calibration-routine.
+    _, uncited_json, _ = executor.execute("find_concepts", {"query": "ZXQ_UNCITED_CODE_552"})
+    assert json.loads(uncited_json) == []
+
+    # Without records_dir, the identifier only in the source record does not match any card.
+    executor_no_records = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        records_dir="",
+        client=None,
+    )
+    _, no_rec_json, _ = executor_no_records.execute("find_concepts", {"query": "ZXQ_DRIFT_FAULT_771"})
+    assert json.loads(no_rec_json) == []
+
+
+def test_find_records_card_id_scopes_to_cited_records_and_enforces_client_isolation(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    # Add a second shared record containing the same token, NOT cited by calibration-routine.
+    _write_doc_record(
+        paths["records"] / "widget-core",
+        "widget-core",
+        "secondary-guide",
+        "v1",
+        "Secondary guide also mentions `WID_RETRY_QUEUE` for batch workers.",
+    )
+    # Update client memory cards to cite their respective client records.
+    for cname, secret in (("acme-erp", "ACME_SECRET_TOKEN_991"), ("beta-corp", "BETA_SECRET_TOKEN_882")):
+        (paths["clients"] / cname / "memory" / "override.md").write_text(
+            f"---\ntitle: {cname} Override\ndescription: Client memory for {cname} calibration.\n"
+            f"type: memory\nproduct: widget-core\nstatus: approved\n"
+            f"sources:\n  - {cname}/doc/client-spec@v1\n---\n"
+            f"Confidential marker: {secret}\n",
+            encoding="utf-8",
+        )
+
+    # 1. Shared-only executor: card_id scopes strictly to calibration-guide, excluding secondary-guide.
+    shared_exec = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        clients_dir=paths["clients"],
+        records_dir=paths["records"],
+        client=None,
+    )
+    _, unscoped_json, _ = shared_exec.execute("find_records", {"query": "WID_RETRY_QUEUE"})
+    unscoped_records = {h["record"] for h in json.loads(unscoped_json)}
+    assert unscoped_records == {"widget-core/doc/calibration-guide", "widget-core/doc/secondary-guide"}
+
+    _, scoped_json, _ = shared_exec.execute(
+        "find_records",
+        {"query": "WID_RETRY_QUEUE", "card_id": "widget-core/calibration-routine"},
+    )
+    scoped_hits = json.loads(scoped_json)
+    assert scoped_hits
+    assert {h["record"] for h in scoped_hits} == {"widget-core/doc/calibration-guide"}
+
+    # Shared-only executor refuses a client card_id (fail-closed, empty hits).
+    _, blocked_shared_json, _ = shared_exec.execute(
+        "find_records",
+        {"query": "ACME_SECRET_TOKEN_991", "card_id": "clients/acme-erp/memory/override"},
+    )
+    assert json.loads(blocked_shared_json) == []
+
+    # 2. Client-scoped executor: own client card_id resolves own record; other client is refused.
+    acme_exec = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        clients_dir=paths["clients"],
+        records_dir=paths["records"],
+        client="acme-erp",
+    )
+    _, own_json, _ = acme_exec.execute(
+        "find_records",
+        {"query": "ACME_SECRET_TOKEN_991", "card_id": "clients/acme-erp/memory/override"},
+    )
+    own_hits = json.loads(own_json)
+    assert own_hits
+    assert {h["record"] for h in own_hits} == {"acme-erp/doc/client-spec"}
+
+    _, cross_client_json, _ = acme_exec.execute(
+        "find_records",
+        {"query": "BETA_SECRET_TOKEN_882", "card_id": "clients/beta-corp/memory/override"},
+    )
+    assert json.loads(cross_client_json) == []
+
+
+def test_anthropic_http_client_attaches_ephemeral_cache_control_without_mutating_inputs(monkeypatch):
+    sent_bodies: list[dict[str, Any]] = []
+
+    def _fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float):
+        sent_bodies.append(json)
+        return httpx.Response(
+            200,
+            json={
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": "cached ok"}],
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 50,
+                    "cache_creation_input_tokens": 400,
+                    "cache_read_input_tokens": 1000,
+                },
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+    client = AnthropicHTTPClient("sk-ant-test", "claude-sonnet-5-5", base_url="https://api.example.invalid")
+
+    tools_in: list[dict[str, Any]] = [
+        {"name": "find_concepts", "description": "search cards", "input_schema": {"type": "object"}},
+        {"name": "get_record", "description": "read record", "input_schema": {"type": "object"}},
+    ]
+    messages_str: list[dict[str, Any]] = [
+        {"role": "user", "content": "First question"},
+    ]
+
+    # Call 1: string user message + two tools
+    resp1 = client.create(system="System prompt text", messages=messages_str, tools=tools_in)
+    assert resp1.text == "cached ok"
+
+    body1 = sent_bodies[0]
+    assert body1["system"] == [
+        {
+            "type": "text",
+            "text": "System prompt text",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ]
+    assert "cache_control" not in body1["tools"][0]
+    assert body1["tools"][1]["cache_control"] == {"type": "ephemeral"}
+    assert body1["messages"] == [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": "First question",
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+        }
+    ]
+    # Inputs must not be mutated in place
+    assert "cache_control" not in tools_in[0]
+    assert "cache_control" not in tools_in[1]
+    assert messages_str == [{"role": "user", "content": "First question"}]
+
+    # Call 2: multi-turn conversation ending in tool_result list blocks
+    messages_multi: list[dict[str, Any]] = [
+        {"role": "user", "content": "First question"},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "tu_1", "name": "find_concepts", "input": {"query": "x"}}],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "tu_1", "content": [{"type": "text", "text": "r1"}]},
+                {"type": "tool_result", "tool_use_id": "tu_2", "content": [{"type": "text", "text": "r2"}]},
+            ],
+        },
+    ]
+    client.create(system="System prompt text", messages=messages_multi, tools=tools_in)
+    body2 = sent_bodies[1]
+    # Earlier user message has no cache_control; only the final block of the latest user message does.
+    assert body2["messages"][0] == {"role": "user", "content": "First question"}
+    assert "cache_control" not in body2["messages"][2]["content"][0]
+    assert body2["messages"][2]["content"][1]["cache_control"] == {"type": "ephemeral"}
+    # Caller's tool_result dicts must remain unmutated
+    assert "cache_control" not in messages_multi[2]["content"][0]
+    assert "cache_control" not in messages_multi[2]["content"][1]
+
+    # Call 3: no tools (e.g. judge call) omits tools and still caches system + user message
+    client.create(system="Judge system", messages=[{"role": "user", "content": "Grade this"}], tools=None)
+    body3 = sent_bodies[2]
+    assert "tools" not in body3
+    assert body3["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert body3["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_spend_tracker_prices_cache_tokens_and_records_per_scenario_and_summary_usage(tmp_path):
+    # Verify updated default rates
+    assert deep_eval.MODEL_PRICES["claude-sonnet-5-5"] == (2.0, 10.0)
+    assert deep_eval.MODEL_PRICES["claude-opus-5-5"] == (4.0, 20.0)
+    assert deep_eval.resolve_model_price("claude-sonnet-5-5") == (2.0, 10.0)
+    assert deep_eval.resolve_model_price("claude-opus-5-5") == (4.0, 20.0)
+    assert deep_eval.resolve_model_price("claude-sonnet-5-5-20260929") == (2.0, 10.0)
+    assert deep_eval.resolve_model_price("claude-opus-5-5-20260929") == (4.0, 20.0)
+
+    # Verify exact cache write (1.25x input) and cache read (0.10x input) math
+    tracker = deep_eval.SpendTracker(cap=50.0)
+    sonnet_cost = tracker.charge(
+        "claude-sonnet-5-5",
+        TokenUsage(
+            input_tokens=100_000,
+            output_tokens=50_000,
+            cache_creation_input_tokens=200_000,
+            cache_read_input_tokens=1_000_000,
+        ),
+    )
+    # 100k*$2 + 200k*$2*1.25 + 1M*$2*0.10 + 50k*$10 = $0.20 + $0.50 + $0.20 + $0.50 = $1.40
+    assert sonnet_cost == pytest.approx(1.40)
+
+    opus_cost = tracker.charge(
+        "claude-opus-5-5",
+        TokenUsage(
+            input_tokens=100_000,
+            output_tokens=25_000,
+            cache_creation_input_tokens=100_000,
+            cache_read_input_tokens=500_000,
+        ),
+    )
+    # 100k*$4 + 100k*$4*1.25 + 500k*$4*0.10 + 25k*$20 = $0.40 + $0.50 + $0.20 + $0.50 = $1.60
+    assert opus_cost == pytest.approx(1.60)
+    assert tracker.total == pytest.approx(3.00)
+    assert tracker.tokens["claude-sonnet-5-5"] == {
+        "input": 100_000,
+        "cache_write": 200_000,
+        "cache_read": 1_000_000,
+        "output": 50_000,
+        "calls": 1,
+    }
+
+    # Verify per-scenario results.jsonl, summary.json, and report.md all record cache usage cleanly
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "cache_usage.jsonl",
+        [
+            {
+                "id": "cu-01",
+                "title": "Cache usage scenario",
+                "turns": ["Turn 1", "Turn 2"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM(
+        "claude-sonnet-5-5",
+        [
+            ModelResponse(
+                text="Answer 1",
+                usage=TokenUsage(
+                    input_tokens=1000,
+                    output_tokens=200,
+                    cache_creation_input_tokens=4000,
+                    cache_read_input_tokens=0,
+                ),
+            ),
+            ModelResponse(
+                text="Answer 2",
+                usage=TokenUsage(
+                    input_tokens=500,
+                    output_tokens=300,
+                    cache_creation_input_tokens=0,
+                    cache_read_input_tokens=4000,
+                ),
+            ),
+        ],
+    )
+    jdg = StubLLM(
+        "claude-opus-5-5",
+        [
+            ModelResponse(
+                text=json.dumps(_valid_verdict()),
+                usage=TokenUsage(
+                    input_tokens=2000,
+                    output_tokens=400,
+                    cache_creation_input_tokens=1000,
+                    cache_read_input_tokens=0,
+                ),
+            )
+        ],
+    )
+    out_dir = tmp_path / "cache-usage-out"
+    res = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=out_dir,
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=jdg,
+    )
+    row = json.loads((out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert row["tokens_by_model"]["claude-sonnet-5-5"] == {
+        "input": 1500,
+        "cache_write": 4000,
+        "cache_read": 4000,
+        "output": 500,
+        "calls": 2,
+    }
+    assert row["tokens_by_model"]["claude-opus-5-5"] == {
+        "input": 2000,
+        "cache_write": 1000,
+        "cache_read": 0,
+        "output": 400,
+        "calls": 1,
+    }
+    assert res["summary"]["tokens_by_model"] == row["tokens_by_model"]
+    # Expected cost:
+    # sonnet: (1500*2 + 4000*2*1.25 + 4000*2*0.10 + 500*10) / 1e6 = (3000 + 10000 + 800 + 5000) / 1e6 = 0.0188
+    # opus: (2000*4 + 1000*4*1.25 + 400*20) / 1e6 = (8000 + 5000 + 8000) / 1e6 = 0.021
+    assert row["cost_usd"] == pytest.approx(0.0398)
+    assert res["summary"]["spend_usd"] == pytest.approx(0.0398)
+    report_md = (out_dir / "report.md").read_text(encoding="utf-8")
+    assert "4,000" in report_md
+
+
+def test_tool_definitions_align_with_mcp_app_and_default_max_tokens_answer_is_8192(tmp_path):
+    assert deep_eval.DEFAULT_MAX_TOKENS_ANSWER == 8192
+
+    paths = _seed_synthetic_corpus(tmp_path)
+    executor = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        assets_dir=paths["assets"],
+    )
+    defs = {d["name"]: d for d in executor.tool_definitions()}
+
+    # get_record documents mode="auto" (16 KB auto-inline), @<version>, sections, table_format="markdown"
+    get_record_def = defs["get_record"]
+    get_record_desc = get_record_def["description"]
+    assert 'mode="auto"' in get_record_desc
+    assert "16 KB" in get_record_desc
+    assert "@<version>" in get_record_desc
+    assert "sections=" in get_record_desc
+    assert 'table_format="markdown"' in get_record_desc
+    assert "@<version>" in get_record_def["input_schema"]["properties"]["record_id"]["description"]
+    assert "16 KB" in get_record_def["input_schema"]["properties"]["mode"]["description"]
+
+    # find_records exposes card_id and explains scoping to card's cited sources
+    find_records_def = defs["find_records"]
+    assert "card_id" in find_records_def["input_schema"]["properties"]
+    assert find_records_def["input_schema"]["properties"]["card_id"]["type"] == "string"
+    assert "card_id" in find_records_def["description"]
+
+    # find_concepts and get_card descriptions reflect Pillar 3 / mcp_app behavior
+    assert "cited source records" in defs["find_concepts"]["description"]
+    assert "Available source records" in defs["get_card"]["description"]
+
+    # run_deep_eval passes max_tokens=8192 to answer_llm by default
+    sc = _write_scenarios(
+        paths["eval"] / "maxtok.jsonl",
+        [
+            {
+                "id": "mt-01",
+                "title": "Max tokens check",
+                "turns": ["Summarize calibration."],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM("claude-sonnet-5-5", [ModelResponse(text="Calibration summary.")])
+    jdg = StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))])
+    run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "maxtok-out",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=jdg,
+    )
+    assert ans.calls[0]["max_tokens"] == 8192

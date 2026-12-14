@@ -94,8 +94,8 @@ dimensions:
   - name: raw_source_fidelity
     description: "Make zero claims that contradict the raw source records."
 prices:
-  claude-sonnet-5-5: [3.0, 15.0]
-  claude-opus-5-5: [15.0, 75.0]
+  claude-sonnet-5-5: [2.0, 10.0]
+  claude-opus-5-5: [4.0, 20.0]
 ```
 
 When `suite_config.yaml` is omitted, `eval-deep` uses generic defaults for the five rubric
