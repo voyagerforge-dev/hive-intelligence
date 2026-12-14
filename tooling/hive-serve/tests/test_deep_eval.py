@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx
 import pytest
 
@@ -34,6 +35,7 @@ from hiveserve.deep_eval import (
     run_cli,
     run_deep_eval,
 )
+from hiveserve.mcp_app import build_mcp
 
 # Minimal valid 1x1 PNG (magic bytes verified by hiveserve.assets.detect_image_mime).
 TINY_PNG = (
@@ -1936,26 +1938,27 @@ def test_tool_definitions_align_with_mcp_app_and_default_max_tokens_answer_is_81
     )
     defs = {d["name"]: d for d in executor.tool_definitions()}
 
-    # get_record documents mode="auto" (16 KB auto-inline), @<version>, sections, table_format="markdown"
-    get_record_def = defs["get_record"]
-    get_record_desc = get_record_def["description"]
-    assert 'mode="auto"' in get_record_desc
-    assert "16 KB" in get_record_desc
-    assert "@<version>" in get_record_desc
-    assert "sections=" in get_record_desc
-    assert 'table_format="markdown"' in get_record_desc
-    assert "@<version>" in get_record_def["input_schema"]["properties"]["record_id"]["description"]
-    assert "16 KB" in get_record_def["input_schema"]["properties"]["mode"]["description"]
+    mcp = build_mcp(
+        Settings(
+            _env_file=None,
+            tool_profile="retrieval",
+            concepts_dir=str(paths["concepts"]),
+            records_dir=str(paths["records"]),
+            assets_dir=str(paths["assets"]),
+        ),
+        None,
+    )
+    served = {t.name: t.inputSchema for t in anyio.run(mcp.list_tools)}
 
-    # find_records exposes card_id and explains scoping to card's cited sources
-    find_records_def = defs["find_records"]
-    assert "card_id" in find_records_def["input_schema"]["properties"]
-    assert find_records_def["input_schema"]["properties"]["card_id"]["type"] == "string"
-    assert "card_id" in find_records_def["description"]
-
-    # find_concepts and get_card descriptions reflect Pillar 3 / mcp_app behavior
-    assert "cited source records" in defs["find_concepts"]["description"]
-    assert "Available source records" in defs["get_card"]["description"]
+    for name, schema in served.items():
+        assert name in defs, name
+        exposed = defs[name]["input_schema"]
+        served_props = {k: v for k, v in schema.get("properties", {}).items() if k != "client"}
+        assert set(exposed.get("properties", {})) == set(served_props), name
+        assert set(exposed.get("required", [])) == set(schema.get("required", [])) - {"client"}, name
+        for prop, spec in served_props.items():
+            if "enum" in spec:
+                assert exposed["properties"][prop].get("enum") == spec["enum"], (name, prop)
 
     # run_deep_eval passes max_tokens=8192 to answer_llm by default
     sc = _write_scenarios(
