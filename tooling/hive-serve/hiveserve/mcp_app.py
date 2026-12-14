@@ -196,8 +196,9 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
                      limit: int = 20) -> list[dict]:
         """Search records: source documents, field mappings, tables and diagrams, kept whole
         beside the cards. Use this for an exact value, a table row, a mapped field or a diagram
-        edge. Hits are BM25F + exact-identifier matches in the newest version of each record.
-        Pass `client` to include that client's records. `kind` keeps one of doc, mapping, table
+        edge. Hits are ranked in the newest version of each record with the scorer of
+        `find_db_objects` (a half-remembered name of four or more letters still matches) plus a
+        boost for an exact technical identifier of the query. Pass `client` to include that client's records. `kind` keeps one of doc, mapping, table
         or diagram, `record` keeps one record by its id without a version, and `card_id` scopes
         the search to only the source records cited in that card's `sources:` frontmatter
         (enforcing strict client isolation). Load a hit with `get_record`."""

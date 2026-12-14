@@ -51,7 +51,6 @@ from hivegen.records import (
 
 from hiveserve import dbobjects
 from hiveserve.resolver import (
-    _is_record_text,
     card_path,
     client_of_id,
     clients_base,
@@ -458,23 +457,11 @@ def _resolve_card_scope(
     card_client = client_of_id(cleaned)
     if card_client is not None and card_client != client:
         return None
-    if ".." in cleaned.split("/"):
-        return None
-
     path: Path | None
     if card_client is not None:
-        cdir = clients_base(clients_dir)
-        if cdir is None:
+        if clients_base(clients_dir) is None:
             return None
-        base = cdir.resolve()
-        candidate = (base / f"{cleaned[len('clients/'):]}.md").resolve()
-        path = (
-            candidate
-            if (base == candidate or base in candidate.parents)
-            and candidate.exists()
-            and not _is_record_text(candidate)
-            else None
-        )
+        path = card_path(None, cleaned, clients_dir)
     else:
         if concepts_dir is None or not str(concepts_dir).strip():
             raise ValueError("CONCEPTS_DIR must name an existing directory when card_id is set")

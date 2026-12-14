@@ -6,7 +6,7 @@ Covers:
 2. Card-scoped `find_records(query, card_id=...)` with strict cross-client refusal and
    versionless record matching.
 3. Full structured table key-value row indexing past 200 characters while keeping wire
-   previews bounded, plus BM25F table-KV boost over prose.
+   previews bounded, plus the exact-identifier boost over prose.
 4. TTL-debounced `_signature()` stat checks.
 """
 from __future__ import annotations
@@ -632,9 +632,9 @@ def test_full_table_row_indexed_past_200_chars_with_bounded_wire_preview(tmp_pat
     # Token located > 330 chars into a table cell MUST be indexed and retrieved.
     hits = records.find(shared_records, "", "ERR::1010")
     assert hits and hits[0]["id"] == "core/doc/table-spec@v1#t1.r1"
-    # Spaced PDF identifier past 330 chars MUST also match cleanly.
-    hits_spaced = records.find(shared_records, "", "SVC_EXPORT_PRINT")
-    assert hits_spaced and hits_spaced[0]["id"] == "core/doc/table-spec@v1#t1.r1"
+    # A second identifier in the same long cell MUST also match.
+    hits_second = records.find(shared_records, "", "SVC_EXPORT_PRINT")
+    assert hits_second and hits_second[0]["id"] == "core/doc/table-spec@v1#t1.r1"
 
     # Wire output preview remains bounded (<= 203 chars per cell with "...").
     preview_desc = hits[0]["preview"]["Description"]
@@ -649,7 +649,7 @@ def test_full_table_row_indexed_past_200_chars_with_bounded_wire_preview(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# 4. TTL-debounced stat() check & warm latency regression
+# 4. TTL-debounced stat() check
 # ---------------------------------------------------------------------------
 
 def test_stat_signature_is_debounced_within_ttl_across_many_docs(
