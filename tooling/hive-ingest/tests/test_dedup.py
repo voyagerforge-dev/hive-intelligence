@@ -91,12 +91,12 @@ def test_pairwise_scan_on_1000_synthetic_docs():
     for idx in range(998):
         tokens = rng.choices(vocab, k=80)
         sh = shingle_tokens(tokens)
-        signatures.append(DocumentSignature(f"corpus/doc-{idx:04d}.md", simhash64(sh), sh, 80))
+        signatures.append(DocumentSignature(f"corpus/doc-{idx:04d}.md", simhash64(sh), sh))
 
     # Plant 1 exact duplicate and 1 near-duplicate (>= 0.90 Jaccard).
     exact_source = signatures[10]
     signatures.append(
-        DocumentSignature("archive/doc-0010-copy.md", exact_source.simhash, exact_source.shingles, 80)
+        DocumentSignature("archive/doc-0010-copy.md", exact_source.simhash, exact_source.shingles)
     )
     base_tokens = [f"sharedword{i:03d}" for i in range(80)]
     near_a = signature("space-a/runbook.md", " ".join(base_tokens))
@@ -189,6 +189,30 @@ def test_tokenize_handles_empty_and_short_text():
     assert signature("short.md", "only three words") is None
 
 
+def test_tokenize_keeps_accented_and_non_latin_words_whole():
+    assert tokenize("Café Ünïcode") == ["café", "ünïcode"]
+    assert tokenize("Резервное копирование данных, 2026") == [
+        "резервное", "копирование", "данных", "2026"]
+    assert tokenize("日本語 テキスト") == ["日本語", "テキスト"]
+
+
+def test_scan_flags_identical_non_latin_documents(tmp_path):
+    folder = tmp_path / "ingest"
+    body = "# Руководство\n\n" + " ".join(f"процедура{i:02d} резервного копирования" for i in range(20))
+    b.write(folder / "space-a" / "guide.md", body)
+    b.write(folder / "space-b" / "guide.md", body)
+
+    store = JobStore(tmp_path / "jobs")
+    nd = scan_folder(folder, store)["near_duplicates"]
+
+    assert nd["checked"] == 2
+    assert nd["count"] == 1
+    (pair,) = nd["pairs"]
+    assert (pair["left"], pair["right"]) == ("space-a/guide.md", "space-b/guide.md")
+    assert pair["jaccard"] == 1.0
+    assert pair["exact"] is True
+
+
 def _shingle_set(prefix: str) -> frozenset[str]:
     return frozenset(f"{prefix}{i:03d} word" for i in range(60))
 
@@ -202,12 +226,12 @@ def test_near_duplicates_are_found_in_a_large_collection_beyond_simhash_banding_
     flipped = base ^ sum(1 << (8 * byte) for byte in range(8))
     assert hamming_distance(base, flipped) == 8
     signatures = [
-        DocumentSignature("space-a/doc.md", base, shingles, 60),
-        DocumentSignature("space-b/doc.md", flipped, shingles, 60),
+        DocumentSignature("space-a/doc.md", base, shingles),
+        DocumentSignature("space-b/doc.md", flipped, shingles),
     ]
     for idx in range(2_100):
         filler = _shingle_set(f"filler{idx:04d}x")
-        signatures.append(DocumentSignature(f"fill/{idx:04d}.md", rng.getrandbits(64), filler, 60))
+        signatures.append(DocumentSignature(f"fill/{idx:04d}.md", rng.getrandbits(64), filler))
 
     pairs = find_near_duplicates(signatures, threshold=DEFAULT_THRESHOLD)
 

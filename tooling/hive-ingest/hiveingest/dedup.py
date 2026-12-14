@@ -32,7 +32,7 @@ SCAN_DOC_FORMATS = frozenset({"docx", "pdf", "html", "markdown", "text", "json"}
 
 _MAX_RAW_BYTES = 256 * 1024
 _MAX_EXTRACTED_CHARS = 64 * 1024
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+_TOKEN_RE = re.compile(r"[^\W_]+")
 _W_TEXT = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"
 
 # Precomputed +/-1 bit weights for each byte value 0..255 (LSB first).
@@ -48,7 +48,6 @@ class DocumentSignature:
     doc_id: str
     simhash: int
     shingles: frozenset[str]
-    token_count: int
     sha256: str | None = None
 
 
@@ -171,7 +170,6 @@ def signature(
         doc_id=doc_id,
         simhash=simhash64(shingles),
         shingles=shingles,
-        token_count=len(tokens),
         sha256=sha256,
     )
 
@@ -198,7 +196,6 @@ def find_near_duplicates(
     signatures: Sequence[DocumentSignature],
     *,
     threshold: float = DEFAULT_THRESHOLD,
-    max_hamming: int | None = None,
 ) -> list[NearDuplicate]:
     """Find all document pairs meeting `threshold` exact shingle Jaccard similarity."""
     if not (0.0 < threshold <= 1.0):
@@ -206,9 +203,7 @@ def find_near_duplicates(
     if len(signatures) < 2:
         return []
     ordered = sorted(signatures, key=lambda sig: sig.doc_id)
-    limit = hamming_threshold(threshold) if max_hamming is None else max_hamming
-    if limit < 0 or limit > 64:
-        raise ValueError(f"max_hamming must be between 0 and 64, got {limit}")
+    limit = hamming_threshold(threshold)
 
     found: list[NearDuplicate] = []
     for i, j, dist in _candidate_pairs(ordered, max_hamming=limit):
@@ -349,8 +344,6 @@ def scan_near_duplicates(
     entries: Sequence[Mapping[str, object]],
     *,
     threshold: float = DEFAULT_THRESHOLD,
-    shingle_size: int = DEFAULT_SHINGLE_SIZE,
-    min_tokens: int = DEFAULT_MIN_TOKENS,
     keep: int,
 ) -> dict[str, object]:
     """Flag exact and near-duplicate document pairs across a scanned ingest folder.
@@ -372,8 +365,6 @@ def scan_near_duplicates(
         sig = signature(
             relative,
             text,
-            shingle_size=shingle_size,
-            min_tokens=min_tokens,
             sha256=str(digest) if isinstance(digest, str) else None,
         )
         if sig is not None:
