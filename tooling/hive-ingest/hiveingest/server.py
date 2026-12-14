@@ -31,6 +31,7 @@ from hiveingest.placement.changes import write_changes as job_write
 from hiveingest.placement.corpus import PlacementError
 from hiveingest.placement.gaps import find_gaps as corpus_gaps
 from hiveingest.placement.place import place_record as job_place
+from hiveingest.placement.split import DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD, plan_corpus_splits
 from hiveingest.reference import ReferenceError
 from hiveingest.routing import decide as run_ladder
 from hiveingest.scan import ScanError, scan_folder
@@ -70,7 +71,9 @@ INSTRUCTIONS = (
     "what Jev does not settle goes directly to pending_changes with ranked candidate cards, not "
     "to pending_decisions. Read each card in pending_changes and call write_changes until none "
     "waits: when needs_target is true, supply target together with change and text (or target "
-    "'duplicate, skip' with a reason and no prose change). A correction goes to the person queue. "
+    "'duplicate, skip' with a reason and no prose change). When fan_in_exceeded is true, follow "
+    "the hub-and-child split plan (or call plan_splits) rather than stuffing more than 6 "
+    "substantive source documents into one flat card. A correction goes to the person queue. "
     "Placement writes nothing into the corpus. "
     "Report the gaps and the left-out elements that the summaries list first: list_elements and "
     "list_diagram_elements page through all of them. Only a person restores a left-out element "
@@ -278,6 +281,37 @@ def build_server(store: JobStore, reader: DoclingReader,
         absolute("corpus folder", corpus, PlacementError)
         absolute("eval report folder", eval_reports, PlacementError)
         return await anyio.to_thread.run_sync(corpus_gaps, corpus, scope, eval_reports)
+
+    @server.tool()
+    async def plan_splits(
+        corpus: str,
+        scope: str | None = None,
+        job: str | None = None,
+        card: str | None = None,
+        max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
+    ) -> dict[str, object]:
+        """Plan deterministic hub-and-child sub-concept splits for cards whose substantive source
+        documents exceed max_docs (default 6, ignoring stub records under 400 body bytes).
+
+        corpus: absolute path of the root folder of the corpus. It is only read.
+        scope: optional client or product of the corpus. Without it, checks the whole corpus.
+        job: optional ingest job id to include placed documents (including 'new concept' batches).
+        card: optional card id (or 'new concept') to check specifically.
+        max_docs: maximum substantive source documents per card (default 6).
+        Writes nothing to disk and persists zero embeddings.
+        """
+        absolute("corpus folder", corpus, PlacementError)
+        return await anyio.to_thread.run_sync(
+            partial(
+                plan_corpus_splits,
+                corpus,
+                scope=scope,
+                store=store if job else None,
+                job_id=job,
+                card=card,
+                max_docs=max_docs,
+            )
+        )
 
     @server.tool()
     async def place_record(job: str, corpus: str, scope: str,

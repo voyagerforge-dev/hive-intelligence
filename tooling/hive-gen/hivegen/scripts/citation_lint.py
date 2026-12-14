@@ -1,7 +1,8 @@
 """Lint the record ids that cards cite in `sources:`. Errors (exit 1): a cited id that does not
 resolve in the context of its card, such as a made-up id or a version that the record does not
-have. A cited element that a newer version of its record changed is flagged SOURCE CHANGED, for a
-person to review: a flag does not fail the run. No model is called.
+have. A cited element that a newer version of its record changed is flagged SOURCE CHANGED, and a
+concept card citing more than 8 substantive document records is flagged WARNING, for a person to
+review: neither flag fails the run. No model is called.
 Usage: hivegen-citation-lint <concepts_dir> [--clients DIR] [--records DIR]"""
 import argparse
 import re
@@ -13,17 +14,22 @@ import yaml
 
 from hivegen.corpus import require_dir
 from hivegen.records import (
+    DOC,
     KINDS,
+    MIN_SUBSTANTIVE_DOC_BYTES,
     RECORD,
     Library,
     RecordError,
     RecordId,
     Unresolved,
+    doc_body_bytes,
     ids_in,
     parse_id,
     record_roots,
     require_shared_records,
 )
+
+DEFAULT_MAX_SUBSTANTIVE_DOCS_WARN = 8
 
 _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _FRONT_MATTER = re.compile(
@@ -38,6 +44,7 @@ _NO_VERSION = re.compile(
 class Report:
     errors: list[str] = field(default_factory=list)
     changed: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     cards: int = 0
     citing: int = 0
     citations: int = 0
@@ -61,17 +68,65 @@ def _cards(concepts: Path, clients: Path | None) -> Iterator[tuple[str, str | No
             yield f"{kind}{prefix}{relative.with_suffix('').as_posix()}", client, path
 
 
-def _references(path: Path) -> list[str]:
-    """The refs of the `sources:` of a card. Raises ValueError when the card cannot be read."""
+def _front_and_references(path: Path) -> tuple[dict[str, object], list[str]]:
+    """(front matter dict, refs of `sources:`) of a card. Raises ValueError if unreadable."""
     try:
         found = _FRONT_MATTER.match(path.read_text(encoding="utf-8"))
         front = yaml.load(found[1], Loader=_LOADER) if found else None
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
         raise ValueError(f"front matter cannot be read: {type(error).__name__}") from error
-    sources = front.get("sources") if isinstance(front, dict) else None
+    front_map = front if isinstance(front, dict) else {}
+    sources = front_map.get("sources")
     items = sources if isinstance(sources, list) else [sources]
     refs = (item.get("ref") if isinstance(item, dict) else item for item in items)
-    return [ref.strip() for ref in refs if isinstance(ref, str)]
+    return front_map, [ref.strip() for ref in refs if isinstance(ref, str)]
+
+
+def _references(path: Path) -> list[str]:
+    """The refs of the `sources:` of a card. Raises ValueError when the card cannot be read."""
+    return _front_and_references(path)[1]
+
+
+def _is_concept_card(front: dict[str, object], client: str | None) -> bool:
+    raw_type = front.get("type")
+    if isinstance(raw_type, str) and raw_type.strip():
+        return raw_type.strip().casefold() == "concept"
+    return client is None
+
+
+def _count_substantive_docs(
+    library: Library,
+    refs: list[str],
+    *,
+    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
+) -> tuple[int, int]:
+    """Return `(substantive_docs, stub_docs)` across unique cited document records.
+
+    Document records whose frontmatter-stripped body is strictly under `min_substantive_bytes`
+    are ignored as stubs when record text is accessible; when a record cannot be resolved on disk,
+    fall back to counting the unique cited document record as substantive.
+    """
+    by_record: dict[str, list[RecordId]] = {}
+    for ref in refs:
+        record_id = parse_id(ref)
+        if record_id is not None and record_id.kind == DOC:
+            by_record.setdefault(record_id.record, []).append(record_id)
+    substantive = 0
+    stubs = 0
+    for record_ids in by_record.values():
+        sizes: list[int] = []
+        unresolved = False
+        for record_id in record_ids:
+            try:
+                version = library.find(record_id)
+                sizes.append(doc_body_bytes(version))
+            except (Unresolved, RecordError, OSError):
+                unresolved = True
+        if unresolved or (sizes and max(sizes) >= min_substantive_bytes):
+            substantive += 1
+        else:
+            stubs += 1
+    return substantive, stubs
 
 
 def _unversioned(library: Library, ref: str) -> bool:
@@ -106,8 +161,14 @@ def _check(library: Library, card: str, ref: str, report: Report) -> bool:
     return True
 
 
-def lint(concepts_dir: Path, clients_dir: Path | None = None,
-         records_dir: Path | None = None) -> Report:
+def lint(
+    concepts_dir: Path,
+    clients_dir: Path | None = None,
+    records_dir: Path | None = None,
+    *,
+    max_substantive_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_WARN,
+    min_substantive_bytes: int = MIN_SUBSTANTIVE_DOC_BYTES,
+) -> Report:
     report = Report()
     libraries: dict[str | None, Library] = {}
     concepts = Path(concepts_dir).resolve()
@@ -115,7 +176,7 @@ def lint(concepts_dir: Path, clients_dir: Path | None = None,
     for card, client, path in _cards(concepts, clients):
         report.cards += 1
         try:
-            refs = _references(path)
+            front, refs = _front_and_references(path)
         except ValueError as error:
             report.errors.append(f"{card}: {error}")
             continue
@@ -124,16 +185,32 @@ def lint(concepts_dir: Path, clients_dir: Path | None = None,
         if client not in libraries:
             # A card cites what its own context sees: shared records, and those of its client.
             libraries[client] = Library(record_roots(records_dir, clients, client))
-        cited = sum([_check(libraries[client], card, ref, report) for ref in refs])
+        library = libraries[client]
+        cited = sum([_check(library, card, ref, report) for ref in refs])
         report.citations += cited
         report.citing += bool(cited)
+        if _is_concept_card(front, client):
+            substantive, stubs = _count_substantive_docs(
+                library, refs, min_substantive_bytes=min_substantive_bytes,
+            )
+            if substantive > max_substantive_docs:
+                stub_note = (
+                    f"; ignored {stubs} stub(s) < {min_substantive_bytes} bytes"
+                    if stubs else ""
+                )
+                report.warnings.append(
+                    f"{card}: cites {substantive} substantive source documents "
+                    f"(limit {max_substantive_docs}{stub_note}): "
+                    "consider splitting into a hub and child sub-concept cards"
+                )
     return report
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="hivegen-citation-lint",
-        description="Resolve every record id that cards cite, and flag changed sources.")
+        description="Resolve every record id that cards cite, flag changed sources, "
+                    "and warn on high source-document fan-in.")
     ap.add_argument("concepts_dir", help="the corpus concepts/ tree")
     ap.add_argument("--clients", metavar="DIR",
                     help="the corpus clients/ tree: its cards, and the records of each client")
@@ -154,11 +231,13 @@ def main(argv: list[str] | None = None) -> int:
         report.errors.append(f"{concepts}: there is no card to lint")
     for line in report.changed:
         print(f"SOURCE CHANGED {line}")
+    for line in report.warnings:
+        print(f"WARNING {line}")
     for line in report.errors:
         print(f"ERROR {line}")
     print(f"citation_lint: {report.cards} cards, {report.citations} record citations in "
           f"{report.citing} cards: {len(report.errors)} errors, "
-          f"{len(report.changed)} source changed")
+          f"{len(report.changed)} source changed, {len(report.warnings)} warnings")
     return 1 if report.errors else 0
 
 

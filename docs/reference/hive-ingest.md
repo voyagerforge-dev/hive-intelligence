@@ -74,6 +74,7 @@ hiveingest coverage <job>
 | `gaps <corpus> [--scope NAME] [--eval-reports DIR]` | prints the [gap map](#the-gap-map) of a corpus |
 | `build-links <corpus> [--apply]` | proposes [deterministic typed links](#typed-links) across corpus cards without a model; writes them only with `--apply` |
 | `place <job> <element> ... --corpus DIR --scope NAME [--model ID] [--reference PATH]` | [places](#placement) elements of records in a corpus |
+| `plan-splits <corpus> [--scope NAME] [--job JOB] [--card ID] [--max-docs N] [--format json\|yaml]` | plans deterministic [hub-and-child sub-concept splits](#source-fan-in-cap-and-split-planning) for cards over the substantive source fan-in cap (default 6), with no model |
 | `build-reference <source> ... --out FILE` | compiles published `decisions.jsonl` files or corpus `ingest-runs/` into a compact per-kind [reference index](#reusing-published-decision-records) |
 | `replay-calibrate <decisions.jsonl> --model ID --out FILE` | replays saved person/Claude decisions against a candidate exact Jev model, writing per-kind precision and proposed calibration floors |
 | `changes <job> [--limit N]` | prints the placements that wait for a target or [a change](#changes) (`--limit` defaults to 5) |
@@ -118,8 +119,9 @@ claude mcp add hive-ingest -- hiveingest --docling-url http://127.0.0.1:5001 ser
 | `person_queue` | `job` | the items for a person, each with the path of its draft card |
 | `run_apispec` | `job`, `out`, `product`, optional `id_prefix` | the counts of the [API records](#api-specifications) |
 | `find_gaps` | `corpus`, optional `scope`, `eval_reports` | the [gap map](#the-gap-map): counts and short lists |
-| `place_record` | `job`, `corpus`, `scope`, `elements`, optional `reference` | counts of the [placements](#placement) and the first ten |
-| `pending_changes` | `job`, optional `limit` | a few placements that wait for a target or [a change](#changes) |
+| `place_record` | `job`, `corpus`, `scope`, `elements`, optional `reference` | counts of the [placements](#placement), the first ten, and any [split plans](#source-fan-in-cap-and-split-planning) when a target exceeds the fan-in cap |
+| `plan_splits` | `corpus`, optional `scope`, optional `job`, optional `card`, optional `max_docs` | deterministic [hub-and-child split plans](#source-fan-in-cap-and-split-planning) for cards over the source fan-in cap; writes nothing and persists zero embeddings |
+| `pending_changes` | `job`, optional `limit` | a few placements that wait for a target or [a change](#changes), plus any [split plans](#source-fan-in-cap-and-split-planning) when a target exceeds the fan-in cap |
 | `write_changes` | `job`, `changes` | counts after the changes and deferred targets. One bad item applies none |
 
 The two paths of `scan_folder`, the `out` folder of `run_apispec`, the `corpus` folder, the
@@ -2061,6 +2063,38 @@ It also records the target, outcome (including `waiting for card writer`), chang
 any person verdict on a correction.
 `decisions.jsonl` keeps each step, as for every decision of the ladder.
 
+### Source fan-in cap and split planning
+
+```bash
+hiveingest plan-splits /path/to/corpus [--scope NAME] [--job JOB] [--card ID] [--max-docs 6] [--format json|yaml]
+```
+
+Placement enforces a default soft cap of **6** substantive source documents per target concept card
+(`DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD = 6`). Multiple elements from the same document record count
+as one source document. Stub or table-of-contents document records whose frontmatter-stripped body is
+strictly under **400** UTF-8 bytes (`MIN_SUBSTANTIVE_DOC_BYTES = 400`) do not count toward the cap
+and are routed to the parent hub card's `overview_documents`.
+
+When a target card (either an existing card plus newly placed documents, or a `new concept` batch)
+exceeds the cap, `place`, `changes` and `write` set `fan_in_exceeded: true` and include a
+deterministic **Hub + Child Sub-Concept Split Plan** in `split_plans` (and mark affected entries in
+`changes` with `split_required: true`):
+
+- The default zero-ML splitter (`tfidf_ward`) builds transient in-RAM TF-IDF vectors (unigram +
+  bigram, sublinear TF, L2-normalized) from each document's title, top 8 section titles and first
+  2,000 frontmatter-stripped body characters, then partitions them with exact recursive Ward
+  (minimum-variance) bisection until every child sub-concept holds at most `max_docs` substantive
+  documents.
+- `hiveingest.placement.split.Embedder` defines a pluggable `Callable[[Sequence[str]], Sequence[Sequence[float]]]`
+  seam so alternative embedders can drive the same recursive Ward splitter without changing the
+  split-plan contract.
+- Each plan names one parent **hub card** (`overview_documents` + closed-vocabulary typed `links:`
+  pointing to each child) and **child sub-concept cards** named `<parent>--<slug>` with deterministic
+  slugs derived from each cluster's most distinctive terms and a `part_of` link back to the hub.
+- **Zero-embeddings invariant:** Transient vectors live only in RAM during split planning and are
+  discarded immediately after partitioning; no embedding is ever persisted to disk or included in
+  any split plan, card, record or job ledger. `plan-splits` is strictly read-only.
+
 ## API specifications
 
 ```bash
@@ -2237,7 +2271,7 @@ creates each job directory with access for its owner only.
 | `reference.py` | compile and query published corpus decision records with authority ranking, cancellation and safety guards |
 | `replay.py` | replay saved person/Claude decisions from `decisions.jsonl` to calibrate a candidate Jev model |
 | `queues.py`, `drafts.py` | the decisions for Claude, the person queue and its draft cards |
-| `placement/` | the corpus reader, the gap map, the technical names, the candidate cards, the placement question, the changes and the placement ledger |
+| `placement/` | the corpus reader, the gap map, the technical names, the candidate cards, the placement question, the changes, the placement ledger and the source fan-in guard / hub-and-child split planner (`split.py`) |
 | `links.py` | deterministic cross-tier typed link builder (`build-links`) and verbatim quote verification (`verify_proposed_link`) |
 | `jobs.py` | the job store |
 | `summary.py` | the run summary |

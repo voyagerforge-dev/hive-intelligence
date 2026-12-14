@@ -422,7 +422,13 @@ cited version says it. These rules apply:
   the time of extraction gives the order. If that order is also unknown, the lint compares the cited
   version with each of the other versions.
 
-The last line gives the number of cards, citations, errors and flags.
+A `WARNING` line is also non-fatal and does not change the exit code. The lint warns when a concept
+card cites more than **8** substantive document records (ignoring stub document records strictly under
+400 frontmatter-stripped body bytes when the record text is accessible, and falling back to the
+unique cited document-record count when records are not present). Multiple element citations into
+the same document record count once.
+
+The last line gives the number of cards, citations, errors, changed-source flags and warnings.
 
 ## Tests
 

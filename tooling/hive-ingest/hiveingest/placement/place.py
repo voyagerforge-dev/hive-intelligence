@@ -16,7 +16,7 @@ import html
 import json
 import math
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -44,7 +44,7 @@ from hiveingest.ladder import (
     resolve_floors,
 )
 from hiveingest.names import shown
-from hiveingest.placement import elements, identifiers, state
+from hiveingest.placement import elements, identifiers, split, state
 from hiveingest.placement.candidates import Candidate, Index
 from hiveingest.placement.corpus import Card, Corpus, PlacementError, Scope
 from hiveingest.reference import ReferenceIndex, load_reference
@@ -385,7 +385,8 @@ def _own_scope(item: elements.Item, corpus: Corpus, scope: Scope) -> None:
 
 
 def _summary(store: JobStore, job: Job, ids: list[str], before: int,
-             run: dict[str, int]) -> dict[str, object]:
+             run: dict[str, int],
+             split_plans: Sequence[split.SplitPlan] = ()) -> dict[str, object]:
     found = {d.ref: d for d in state.placements(job.decisions)}
     here = [found[i] for i in ids]
     return {
@@ -396,6 +397,9 @@ def _summary(store: JobStore, job: Job, ids: list[str], before: int,
         "waiting_for_card_writer": sum(1 for d in here if state.needs_target(d)),
         "changes_waiting": sum(1 for d in here if state.waits_for_change(d)),
         **state.unplaced_summary(job, limit=LIST_LIMIT),
+        "fan_in_cap": split.DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
+        "fan_in_exceeded": bool(split_plans),
+        "split_plans": [plan.to_dict() for plan in split_plans],
         "person_queue": queue_counts(job.decisions),
         "run": run,
         "listed": [{"element": d.ref, "id": d.id, "holding": d.placement["holding"],
@@ -466,5 +470,10 @@ def place_record(store: JobStore, job_id: str, corpus: str, scope: str, ids: lis
         run_info: dict[str, int] = {"jev_asked": asked, "jev_transient_errors": transient}
         if ref_index is not None:
             run_info["reused"] = reused
-        return _summary(store, store.load(job_id), [i.id for i in found],
-                        sum(1 for i in found if i.id in placed), run_info)
+        loaded = store.load(job_id)
+        plans = split.evaluate_job_fan_in(
+            loaded, chosen, libraries,
+            cards_by_id={card.id: card for card in index.cards},
+        )
+        return _summary(store, loaded, [i.id for i in found],
+                        sum(1 for i in found if i.id in placed), run_info, plans)
