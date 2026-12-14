@@ -53,7 +53,7 @@ import re
 import sys
 import threading
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import lru_cache
 from pathlib import Path
 
@@ -173,6 +173,7 @@ def _slug(row_id: str) -> str:
 
 class Index:
     """Rows and an inverted index over them, built once per manifest set. `rank` searches one.
+    `hiveserve.records` builds the same index over the corpus records.
 
     Postings are `array('I')` of row numbers per word and field, not tuples or sets, because
     a manifest can be large and the index must stay a small fraction of the file it came
@@ -338,11 +339,17 @@ def has_terms(query: str) -> bool:
     return bool(_terms(query))
 
 
-def rank(index: Index, query: str, keep: Callable[[tuple], bool], limit: int) -> list[tuple]:
-    """The rows of `index` that answer `query`, best first, of those that `keep` accepts."""
+def rank(index: Index, query: str, keep: Callable[[tuple], bool], limit: int,
+         boosts: Mapping[int, float] | None = None) -> list[tuple]:
+    """The rows of `index` that answer `query`, best first, of those that `keep` accepts.
+
+    `boosts` maps a row number to a score added after the word score is scaled, for a caller that
+    knows a reason the query reaches that row which words do not carry. A boosted row is returned
+    even when no word of the query matches it."""
     terms = sorted(set(_terms(query)))
+    boosts = boosts or {}
     total = len(index.rows)
-    if not terms or not total:
+    if not (terms or boosts) or not total:
         return []
 
     scores: dict[int, float] = {}
@@ -362,14 +369,14 @@ def rank(index: Index, query: str, keep: Callable[[tuple], bool], limit: int) ->
             in_name[number] = in_name.get(number, 0) + 1
 
     ranked = []
-    for number, score in scores.items():
+    for number in scores.keys() | boosts.keys():
         row = index.rows[number]
         if not keep(row):
             continue
-        coverage = matched[number] / len(terms)
+        coverage = matched.get(number, 0) / max(1, len(terms))
         precision = min(1.0, in_name.get(number, 0) / max(1, index.name_len[number]))
-        ranked.append((-(score * (0.5 + 0.5 * coverage) * (_PRECISION_FLOOR + (1 - _PRECISION_FLOOR) * precision)),
-                       row[0] or "", number))
+        score = scores.get(number, 0.0) * (0.5 + 0.5 * coverage) * (_PRECISION_FLOOR + (1 - _PRECISION_FLOOR) * precision)
+        ranked.append((-(score + boosts.get(number, 0.0)), row[0] or "", number))
     ranked.sort()
     return [index.rows[number] for _, _, number in ranked[:limit]]
 

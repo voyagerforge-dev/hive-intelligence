@@ -39,6 +39,8 @@ from hivegen.records import (
     strip_frontmatter,
 )
 
+from hiveserve.resolver import client_of_id
+
 DEFAULT_RECORD_NOTICE_MAX_BYTES = 2500
 MAX_NOTICE_RECORDS = 12
 MAX_NOTICE_SECTIONS = 3
@@ -280,12 +282,19 @@ def _format_record_line(
     return " | ".join(parts)
 
 
+def _scope_arguments(card_id: str) -> str:
+    """The `find_records` arguments that scope a search to one card: a client card also needs its
+    `client`, or the search is refused as out of scope and finds nothing."""
+    client = client_of_id(card_id)
+    return f'card_id="{card_id}"' + (f', client="{client}"' if client else "")
+
+
 def _overflow_line(remaining: int, *, card_id: str | None = None) -> str:
     noun = "record" if remaining == 1 else "records"
     if card_id:
         return (
             f'- ... and {remaining} more cited {noun} '
-            f'(call find_records(query, card_id="{card_id}") or get_record to inspect)'
+            f'(call find_records(query, {_scope_arguments(card_id)}) or get_record to inspect)'
         )
     return f"- ... and {remaining} more cited {noun} (call find_records or get_record to inspect)"
 
@@ -304,7 +313,9 @@ def format_available_records_notice(
     if not summaries:
         return ""
     header = (
-        "Available source records (call get_record or find_records with card_id to inspect):"
+        "Available source records (call get_record or find_records with "
+        + ("card_id and client" if client_of_id(card_id) else "card_id")
+        + " to inspect):"
         if card_id
         else "Available source records (call get_record or find_records to inspect):"
     )

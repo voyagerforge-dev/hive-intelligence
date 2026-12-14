@@ -8,27 +8,7 @@ from hivegen.exact_index import (
     extract_exact_identifiers,
     extract_table_row_identifiers,
     normalize_identifier,
-    normalize_spaced_identifiers,
 )
-
-# ---------------------------------------------------------------------------
-# Spaced-identifier normalization
-# ---------------------------------------------------------------------------
-
-def test_normalize_spaced_identifiers_repairs_pdf_artifacts_and_preserves_prose():
-    assert normalize_spaced_identifiers("SVC _ EXPORT _ PRINT") == "SVC_EXPORT_PRINT"
-    assert normalize_spaced_identifiers("BIN _OR _ CARTON") == "BIN_OR_CARTON"
-    assert normalize_spaced_identifiers("ERR :: 1010 and pkg :: sub :: Item") == (
-        "ERR::1010 and pkg::sub::Item"
-    )
-    # Markdown emphasis, horizontal rules, and ordinary prose must stay intact.
-    assert normalize_spaced_identifiers("Use _italic text_ and __bold__.") == (
-        "Use _italic text_ and __bold__."
-    )
-    assert normalize_spaced_identifiers("The _ is a wildcard.") == "The _ is a wildcard."
-    assert normalize_spaced_identifiers("Note :: this matters.") == "Note :: this matters."
-    assert normalize_spaced_identifiers("___") == "___"
-
 
 # ---------------------------------------------------------------------------
 # Domain-agnostic technical identifier extraction
@@ -73,14 +53,6 @@ def test_colon_hook_extracts_full_path_and_trailing_segment():
     assert "tail" in found
     assert "svc:pipe:stage:orderdocumentpreprocessor" in found
     assert "orderdocumentpreprocessor" in found
-
-
-def test_spaced_pdf_identifiers_are_extracted_cleanly():
-    found = extract_exact_identifiers(
-        "Use queue SVC _ EXPORT _ PRINT when code ERR :: 1010 is raised."
-    )
-    assert "svc_export_print" in found
-    assert "err::1010" in found
 
 
 def test_uppercase_heading_stopwords_and_file_extensions_are_excluded():
@@ -139,7 +111,7 @@ def test_table_row_identifiers_are_not_truncated_at_200_chars():
             "id": "widget/doc/spec@v1#t1.r1",
             "fields": {
                 "Parameter": "service.buffered.scan.depth",
-                "Details": f"{padding} raises ERR::1010 via SVC _ EXPORT _ PRINT and /api/v1/params/save.",
+                "Details": f"{padding} raises ERR::1010 via SVC_EXPORT_PRINT and /api/v1/params/save.",
             },
         }
     ]
@@ -207,8 +179,8 @@ def test_exact_identifier_index_metadata_and_query_mapping():
 
 
 @pytest.mark.parametrize("raw, expected", [
-    ("  ERR :: 1010. ", "err::1010"),
-    ("SVC _ EXPORT _ PRINT,", "svc_export_print"),
+    ("  ERR::1010. ", "err::1010"),
+    ("SVC_EXPORT_PRINT,", "svc_export_print"),
     ("Service.Buffered.Scan.Depth", "service.buffered.scan.depth"),
 ])
 def test_normalize_identifier(raw, expected):

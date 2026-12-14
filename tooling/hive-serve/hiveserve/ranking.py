@@ -2,7 +2,7 @@
 
 Scores candidate concept cards with BM25F across metadata (`title`, `id`, `tags`/`facets`,
 `description`) and cached body term frequencies, combined with exact-identifier matching over
-both card-own technical identifiers and identifiers propagated from cited source records.
+both card-own technical identifiers and identifiers of the source records a card cites.
 
 Still deliberately absent: embeddings, a network call, any ML dependency, and any
 persistent state. Document frequencies are computed per call from the scoped candidate
@@ -16,8 +16,8 @@ below a short body that repeats the word: metadata is weighted above the body, n
 to outrank it. Document frequency is counted once per card across all fields. Exact technical
 identifiers (for example `ERR::1010`, `service.buffered.scan.depth`, `SVC_EXPORT_PRINT`,
 `CLEAROBSORTLOCATION`, `/api/v1/params/save`, `OrderDocumentPreProcessor`, and
-colon-delimited hook paths) are matched by strict equality of identifiers normalized by
-`hivegen.exact_index.extract_exact_identifiers`.
+colon-delimited hook paths) are routed to their owning cards through the cached
+`hivegen.exact_index.ExactIdentifierIndex` lookups, by strict normalized equality.
 
 `find_db_objects` is not on this scorer: its rows are schema object names rather than
 prose, so reaching one by a fragment of a half-remembered name (`alloc` finding
@@ -125,17 +125,32 @@ def _body_counter(card: dict) -> tuple[Mapping[str, int], int]:
     return {}, 0
 
 
-def _own_exact_ids(card: dict) -> frozenset[str]:
-    cached = card.get("_exact_ids")
-    if isinstance(cached, frozenset):
-        return cached
-    meta = " ".join([card.get("title") or "", card.get("description") or "", *_facet_terms(card)])
-    return extract_exact_identifiers(meta)
+def exact_matches(card: dict, exact_query: frozenset[str] | set[str],
+                  owners: dict[tuple[int, str], frozenset[str]]) -> tuple[frozenset[str], frozenset[str]]:
+    """Which of `exact_query` the card holds itself, and which only a record it cites holds.
 
+    Both come from the exact-identifier indexes cached beside the card index (`_exact_index`, one
+    per `load_index` entry) and beside the records (`_record_indexes`, one per records cache entry,
+    attached with `_cited_records` by `propagate_record_exact_ids`), so a lookup costs the
+    identifier and not the corpus. `owners` memoizes one lookup for the whole query."""
+    def owned_by(index, token: str) -> frozenset[str]:
+        key = (id(index), token)
+        found = owners.get(key)
+        if found is None:
+            found = owners[key] = index.lookup(token)
+        return found
 
-def _propagated_exact_ids(card: dict) -> frozenset[str]:
-    cached = card.get("_propagated_exact_ids")
-    return cached if isinstance(cached, frozenset) else frozenset()
+    own_index = card.get("_exact_index")
+    cid = str(card.get("id") or "")
+    own = frozenset(t for t in exact_query
+                    if own_index is not None and cid in owned_by(own_index, t))
+    cited = card.get("_cited_records")
+    if not cited:
+        return own, frozenset()
+    cited_by = frozenset(t for t in exact_query
+                         if any(not cited.isdisjoint(owned_by(index, t))
+                                for index in card["_record_indexes"]))
+    return own, cited_by - own
 
 
 def matching_words(query_terms: set[str], card: dict, query_exact: set[str] | frozenset[str] = frozenset()) -> list[str]:
@@ -143,8 +158,8 @@ def matching_words(query_terms: set[str], card: dict, query_exact: set[str] | fr
     searchable = set(_card_tokens(card)) | set(card.get("_body_terms", frozenset()))
     matched = query_terms.intersection(searchable)
     if query_exact:
-        exact_searchable = _own_exact_ids(card) | _propagated_exact_ids(card)
-        matched = matched | set(query_exact).intersection(exact_searchable)
+        own, cited_by = exact_matches(card, query_exact, {})
+        matched = matched | own | cited_by
     return sorted(matched)
 
 
@@ -225,9 +240,7 @@ def score_cards(query: str, cards: list[dict]) -> list[tuple[float, dict]]:
     # gaining an artificially high body IDF.
     idf = {t: math.log((1.0 + total) / (1.0 + doc_freq[t])) + 1.0 for t in terms}
 
-    # Exact identifiers are already normalized at extraction, so matching the query against
-    # a card's own and propagated sets is plain set intersection: O(query identifiers) per
-    # card, with no per-query re-normalization of the corpus.
+    owners: dict[tuple[int, str], frozenset[str]] = {}
     own_matches: dict[str, frozenset[str]] = {}
     prop_matches: dict[str, frozenset[str]] = {}
     exact_idf: dict[str, float] = {}
@@ -235,13 +248,12 @@ def score_cards(query: str, cards: list[dict]) -> list[tuple[float, dict]]:
         exact_df: Counter[str] = Counter()
         for card in cards:
             cid = str(card.get("id") or "")
-            own = exact_query & _own_exact_ids(card)
-            prop = exact_query & _propagated_exact_ids(card)
+            own, cited_by = exact_matches(card, exact_query, owners)
             if own:
                 own_matches[cid] = own
-            if prop:
-                prop_matches[cid] = prop
-            exact_df.update(own | prop)
+            if cited_by:
+                prop_matches[cid] = cited_by
+            exact_df.update(own | cited_by)
         for tok in exact_query:
             exact_idf[tok] = math.log((1.0 + total) / (1.0 + exact_df[tok])) + 1.0
 

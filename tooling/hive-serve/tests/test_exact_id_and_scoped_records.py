@@ -146,7 +146,7 @@ def test_find_concepts_routes_exact_identifiers_and_colon_tails_to_owning_card(t
         title="External Print Handling",
         description="External print flow overview.",
         body=(
-            "Errors raise ERR::1010 on queue SVC _ EXPORT _ PRINT via hook "
+            "Errors raise ERR::1010 on queue SVC_EXPORT_PRINT via hook "
             "ext:order:doc:OrderDocumentPreProcessor.\n"
         ),
     )
@@ -193,7 +193,7 @@ def test_find_concepts_cited_record_propagation_and_strict_client_isolation(tmp_
             {
                 "Parameter": "service.buffered.scan.depth",
                 "Value": "10",
-                "Notes": "Overflow raises ERR::1010 on SVC _ EXPORT _ PRINT.",
+                "Notes": "Overflow raises ERR::1010 on SVC_EXPORT_PRINT.",
             }
         ],
     )
@@ -558,6 +558,43 @@ def test_mcp_find_records_card_id_and_get_card_notice_hint(tmp_path):
     assert concept_payload["result"][0]["id"] == "core/mega"
 
 
+def test_a_versioned_citation_propagates_and_scopes_to_the_newest_version(tmp_path):
+    concepts = tmp_path / "concepts"
+    shared_records = tmp_path / "records"
+    cited_v1 = _write_doc_record(
+        shared_records / "core", "core", "spec", "v1",
+        sections=[("s1", "Old", "Version one handles CLEAROBSORTLOCATION only.")],
+    )
+    _write_doc_record(
+        shared_records / "core", "core", "spec", "v2",
+        sections=[("s1", "New", "Version two handles RESETSTAGINGAREA only.")],
+    )
+    _write_card(concepts, "core/spec-card", title="Spec Card", sources=[cited_v1])
+    for i in range(3):
+        _write_card(concepts, f"core/noise-{i}", title=f"Noise {i}")
+
+    def routed(query):
+        return [h["id"] for h in tools.find_concepts(concepts, query, records_dir=shared_records)]
+
+    def scoped(query):
+        return [h["id"] for h in records.find(shared_records, "", query,
+                                              card_id="core/spec-card", concepts_dir=concepts)]
+
+    assert routed("CLEAROBSORTLOCATION") == [] and scoped("CLEAROBSORTLOCATION") == []
+    assert routed("RESETSTAGINGAREA") == ["core/spec-card"]
+    assert scoped("RESETSTAGINGAREA") == ["core/doc/spec@v2#s1"]
+
+
+def test_find_records_still_reaches_a_name_by_a_fragment_of_it(tmp_path):
+    shared_records = tmp_path / "records"
+    _write_doc_record(
+        shared_records / "core", "core", "queues", "v1",
+        table_rows=[{"Parameter": "ALLOCATION_QUEUE", "Value": "5", "Notes": "Holds work."}],
+    )
+    hits = records.find(shared_records, "", "alloc")
+    assert [h["id"] for h in hits] == ["core/doc/queues@v1#t1.r1"]
+
+
 # ---------------------------------------------------------------------------
 # 3. Full structured table KV indexing past 200 chars & bounded wire previews
 # ---------------------------------------------------------------------------
@@ -567,7 +604,7 @@ def test_full_table_row_indexed_past_200_chars_with_bounded_wire_preview(tmp_pat
     long_prefix = "Detailed operational guidance for queue routing and retry policy. " * 5  # 330 chars
     assert len(long_prefix) > 300
     long_cell = (
-        f"{long_prefix}Trigger code ERR::1010 on SVC _ EXPORT _ PRINT with "
+        f"{long_prefix}Trigger code ERR::1010 on SVC_EXPORT_PRINT with "
         f"parameter service.buffered.scan.depth."
     )
     _write_doc_record(

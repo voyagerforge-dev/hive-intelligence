@@ -132,7 +132,7 @@ return exactly the eight retrieval tools.
 | `candidates.py` | which cards `find_concepts` may return (scope, note state and date), the order of its hits, cited-record exact-ID propagation, and the candidate union for the semantic layer |
 | `semantic.py` | optional key-gated System One layer: privacy projection, facet routing, batched relevance reranking, circuit breaker, TTL cache, and consequential-judgment seams |
 | `dbobjects.py` | keyword search over the per-product database-object manifests; backs `find_db_objects` |
-| `records.py` | BM25F + exact-identifier search over [records](#records) (with full table key-value indexing, `card_id` scoping and TTL-debounced stat checks) and the read of one element, whole record or multiple sections; backs `find_records` and `get_record` |
+| `records.py` | search with the `find_db_objects` scorer plus an exact-identifier boost over [records](#records) (with full table key-value indexing, `card_id` scoping and TTL-debounced stat checks) and the read of one element, whole record or multiple sections; backs `find_records` and `get_record` |
 | `record_bridge.py` | bounded `Available source records` notice for `get_card` (client-isolated, reads precomputed `record.yaml` anchors with cached fallback) |
 | `assets.py` | external [visual asset](#visual-assets) store, held-back deny lists, MIME checks and card notices; backs `get_asset` |
 | `ledger.py` | Postgres objectives, entries and personal memory, with enum validation and owner-scoped access |
@@ -287,14 +287,15 @@ required. An id without `#<element>` names the whole record.
 ### The two tools
 
 `find_records(query, client?, kind?, record?, card_id?, limit?)` ranks elements of the newest
-version of each record with BM25F field weights (record/section titles weighted highest, structured
-table key-value rows boosted over raw prose) plus exact-identifier boosts from
-`hivegen.exact_index`. Table and sheet rows are indexed as full `column: value` pairs without
-cell truncation during indexing, while wire `preview` values stay bounded (`_CELL = 200` chars per
-cell, `_PREVIEW = 300` chars for prose). `kind` is `doc`, `mapping`, `table` or `diagram`.
+version of each record with the scorer of `find_db_objects` (a query word of four or more
+characters still reaches a half-remembered name, so `alloc` finds `ALLOCATION_QUEUE`), plus a boost
+for each exact technical identifier of the query that an element holds. The boost comes from a
+`hivegen.exact_index.ExactIdentifierIndex` built beside the manifest and cached with it. Table and
+sheet rows are indexed with every cell in full; only the wire `preview` stays bounded (`_CELL = 200`
+chars per cell, `_PREVIEW = 300` chars for prose). `kind` is `doc`, `mapping`, `table` or `diagram`.
 `record` is a record id without a version. `card_id` restricts search to the source records cited
-in that card's `sources:` frontmatter (including versionless record ids matched against the newest
-version), enforcing strict client isolation: a client card (`clients/<client>/...`) requires that
+in that card's `sources:` frontmatter. A citation names a record and `find_records` searches the
+newest version of it, so `spec@v1` and `spec` both scope to `spec`'s newest version, enforcing strict client isolation: a client card (`clients/<client>/...`) requires that
 exact `client` (otherwise returning `[]`), and a shared card searches only shared records even when
 `client` is set. `limit` is 1 to 100, and 20 by default. Each hit has `id`, `type`, `record`,
 `version`, `title`, optional `client` and `section` (omitted when absent), and a short `preview`
@@ -429,10 +430,13 @@ a model or changes any existing connector reply.
 
 `find_concepts` scopes its candidates with `candidates.py` and scores them with `ranking.py` using
 BM25F field weights (`title`, `id`, `tags`/`facets`, `description` and cached body term
-frequencies) plus exact-identifier matches over identifiers normalized by `hivegen.exact_index`. When
-`RECORDS_DIR` (or client records under `CLIENTS_DIR`) is configured, exact identifiers from cited
-source records propagate onto their owning cards under strict `client_of_id` isolation (shared
-cards never receive client record identifiers). It stays pure CPU with no embeddings, no network,
+frequencies) plus exact-identifier matches routed through `hivegen.exact_index.ExactIdentifierIndex`
+lookups. One index of the identifiers of each card is built with the `load_index` entry. When
+`RECORDS_DIR` (or client records under `CLIENTS_DIR`) is configured, a card also matches the
+identifiers of the newest version of each record it cites, looked up in an index cached with the
+records, under strict `client_of_id` isolation (shared cards never see client record
+identifiers). The same newest-version rule scopes `find_records(card_id=...)`, so an identifier
+that ranks a card is one `find_records` can find in the records that card cites. It stays pure CPU with no embeddings, no network,
 and no ML dependencies; with the [semantic layer](#semantic-layer-optional-off-by-default) off, the
 only process-local state on this path is the fingerprinted `load_index` cache described under
 [the resolver](#resolverpy-the-whole-retrieval-algorithm) and the TTL-debounced record exact-ID
@@ -513,8 +517,8 @@ claim that a card answers a question.
 The index caches each card's body term frequencies and body length as a read-only mapping, plus its
 exact-identifier set, not full body strings. Cold loading adds tokenization and memory proportional
 to distinct body vocabulary; a warm search looks up only the query terms in those mappings and
-retains the existing stat freshness check. Exact identifiers are matched by intersecting the
-query's identifiers with each card's own and propagated sets. No model, network call or new
+retains the existing stat freshness check. An exact identifier of the query is looked up once in the
+cached indexes, and no per-query pass re-reads the corpus. No model, network call or new
 dependency is involved. Search responses stay lean; `resolve` still fetches the actual answer. The optional
 semantic layer still receives only its existing attested title/description projection, never
 body terms or client-note text.

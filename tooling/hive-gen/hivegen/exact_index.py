@@ -5,10 +5,6 @@ source-record retrieval (`find_records`) normalize, extract, and look up technic
 identifiers with one pure-stdlib contract (zero ML dependencies, zero external state).
 
 Key invariants:
-- **Spaced-identifier repair:** Defensively repairs PDF-export horizontal spaces inserted
-  around underscores and double colons (for example `SVC _ EXPORT _ PRINT` ->
-  `SVC_EXPORT_PRINT`, `ERR :: 1010` -> `ERR::1010`) without corrupting Markdown emphasis
-  (`_italic_`), horizontal rules (`___`), or ordinary prose.
 - **Strict token boundaries:** Dotted configuration keys (`a.b`, `a.b.c+`) enforce strict
   word and dot boundaries on both sides, and index lookup checks exact normalized token
   equality. `pkg.loop` never falsely matches `pkg.loopPublish`, and
@@ -35,22 +31,6 @@ _MD_ROW_ID = re.compile(r"^\|\s*(?:row|t\d+\.r\d+)\s*(?=\|)")
 _URL_ORIGIN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s]+")
 _ROW_TOKEN = re.compile(r"^t\d+\.r\d+$", re.IGNORECASE)
 _FIGURE_OCR_PREFIXES = ("[[figure ", "Text in the picture:", "Diagram:")
-
-# Markdown emphasis spans (`_word_`, `_italic phrase_`, `__bold__`, `___both___`) on one line.
-_MD_EMPHASIS_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(_{1,3})(?=[^\s_])(?:[^_\n]*?[^\s_])?\1(?![A-Za-z0-9_])"
-)
-# Alphanumeric chains joined by single underscores with optional horizontal spaces.
-_SPACED_UNDERSCORE_CHAIN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])[A-Za-z0-9]+(?:[ \t]*(?<!_)_(?!_)[ \t]*[A-Za-z0-9]+)+(?![A-Za-z0-9_])"
-)
-_UNDERSCORE_SEP_RE = re.compile(r"([ \t]*_[ \t]*)")
-# Spaced double-colon identifiers (`ERR :: 1010`, `pkg :: sub :: Item`).
-_SPACED_COLON_RE = re.compile(
-    r"(?<![A-Za-z0-9_:])([A-Za-z][A-Za-z0-9_]{1,24})"
-    r"((?:[ \t]*(?<!:)::(?!:)[ \t]*[A-Za-z0-9_.*-]+)+)"
-)
-_COLON_SEP_RE = re.compile(r"[ \t]*::[ \t]*")
 
 _NON_CONFIG_SUFFIXES = (
     ".com", ".org", ".net", ".io", ".gov", ".edu", ".html", ".htm",
@@ -130,132 +110,9 @@ _EXACT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def _is_upper_ident(segment: str) -> bool:
-    return len(segment) >= 2 and any(ch.isalpha() for ch in segment) and segment == segment.upper()
-
-
-def _is_ident_right(segment: str) -> bool:
-    return bool(segment) and (segment.isdigit() or any(ch.isupper() for ch in segment))
-
-
-def _is_identifier_segment(segment: str) -> bool:
-    inner_capital = any(ch.isupper() for ch in segment[1:]) and any(ch.islower() for ch in segment)
-    return (
-        _is_upper_ident(segment)
-        or inner_capital
-        or "_" in segment
-        or any(ch.isdigit() for ch in segment)
-    )
-
-
-def _repair_underscore_chain(match: re.Match[str]) -> str:
-    raw = match.group(0)
-    if " " not in raw and "\t" not in raw:
-        return raw
-    parts = _UNDERSCORE_SEP_RE.split(raw)
-    segments = parts[0::2]
-    seps = parts[1::2]
-    collapse = [False] * len(seps)
-    symmetric = [(sep[0] in " \t") == (sep[-1] in " \t") for sep in seps]
-
-    start = match.start()
-    dotted = start >= 2 and match.string[start - 1] == "." and (
-        match.string[start - 2].isalnum() or match.string[start - 2] == "_"
-    )
-    named = [_is_identifier_segment(segment) for segment in segments]
-    named[0] = named[0] or dotted
-
-    def joined(index: int) -> bool:
-        return (index > 0 and collapse[index - 1]) or (index < len(seps) and collapse[index])
-
-    for idx, sep in enumerate(seps):
-        if sep.strip(" \t") == sep:
-            collapse[idx] = True
-    moved = True
-    while moved:
-        moved = False
-        for idx, sep in enumerate(seps):
-            if collapse[idx] or not symmetric[idx]:
-                continue
-            if named[idx] or named[idx + 1] or joined(idx) or joined(idx + 1):
-                collapse[idx] = True
-                moved = True
-
-    for idx, sep in enumerate(seps):
-        if collapse[idx]:
-            continue
-        left_ws = sep[0] in " \t"
-        right_ws = sep[-1] in " \t"
-        left_seg = segments[idx]
-        right_seg = segments[idx + 1]
-        if left_ws and not right_ws:
-            if (_is_upper_ident(left_seg) and _is_ident_right(right_seg)) or (
-                idx > 0
-                and collapse[idx - 1]
-                and idx + 1 < len(seps)
-                and collapse[idx + 1]
-            ):
-                collapse[idx] = True
-        elif right_ws and not left_ws and (
-            (_is_upper_ident(left_seg) and _is_ident_right(right_seg))
-            or (idx > 0 and collapse[idx - 1])
-            or (idx + 1 < len(seps) and collapse[idx + 1])
-        ):
-            collapse[idx] = True
-
-    out = [segments[0]]
-    for idx, sep in enumerate(seps):
-        out.append("_" if collapse[idx] else sep)
-        out.append(segments[idx + 1])
-    return "".join(out)
-
-
-def _normalize_spaced_underscores_line(line: str) -> str:
-    if "_" not in line or (" " not in line and "\t" not in line):
-        return line
-    chunks: list[str] = []
-    pos = 0
-    for em in _MD_EMPHASIS_RE.finditer(line):
-        start, end = em.span()
-        if start > pos:
-            chunks.append(_SPACED_UNDERSCORE_CHAIN_RE.sub(_repair_underscore_chain, line[pos:start]))
-        chunks.append(line[start:end])
-        pos = end
-    if pos < len(line):
-        chunks.append(_SPACED_UNDERSCORE_CHAIN_RE.sub(_repair_underscore_chain, line[pos:]))
-    return "".join(chunks)
-
-
-def _repair_spaced_colons(match: re.Match[str]) -> str:
-    tail = match.group(2)
-    if " " not in tail and "\t" not in tail:
-        return match.group(0)
-    names = [match.group(1), *(part.strip(".-") for part in _COLON_SEP_RE.split(tail)[1:])]
-    if len(names) == 2 and not (
-        _is_identifier_segment(names[0]) and _is_identifier_segment(names[1])
-    ):
-        return match.group(0)
-    return match.group(1) + _COLON_SEP_RE.sub("::", tail)
-
-
-def normalize_spaced_identifiers(text: str) -> str:
-    """Repair PDF-export spaces around `_` and `::` in technical identifiers."""
-    if not text or ("_" not in text and "::" not in text):
-        return text or ""
-    lines: list[str] = []
-    for line in text.split("\n"):
-        if "_" in line:
-            line = _normalize_spaced_underscores_line(line)
-        if "::" in line:
-            line = _SPACED_COLON_RE.sub(_repair_spaced_colons, line)
-        lines.append(line)
-    return "\n".join(lines)
-
-
 def normalize_identifier(token: str) -> str:
     """Canonical lookup form for one exact identifier token."""
-    cleaned = normalize_spaced_identifiers(token.strip()).rstrip(".,;:!?)")
-    return cleaned.casefold()
+    return token.strip().rstrip(".,;:!?)").casefold()
 
 
 def _accept_tracked(text: str) -> str:
@@ -337,7 +194,7 @@ def _validate_match(kind: str, raw: str) -> list[str]:
 
 def _scan_line(line: str, found: set[str]) -> None:
     """Scan one cleaned line, claiming higher-specificity spans before lower ones."""
-    cleaned = normalize_spaced_identifiers(_URL_ORIGIN.sub(" ", line))
+    cleaned = _URL_ORIGIN.sub(" ", line)
     claimed: list[tuple[int, int]] = []
     for kind, pattern in _EXACT_PATTERNS:
         for match in pattern.finditer(cleaned):

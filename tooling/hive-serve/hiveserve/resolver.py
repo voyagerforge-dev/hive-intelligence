@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 import yaml
-from hivegen.exact_index import extract_exact_identifiers
+from hivegen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
 from hivegen.links import LINK_KIND_SET, extract_link_targets, extract_typed_links
 from hivegen.records import RECORD
 from hivegen.records import TEXT as RECORD_TEXT
@@ -230,6 +230,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
     concepts_dir = Path(concepts_dir)
     concepts_root = concepts_dir.resolve()
     out: list[dict] = []
+    exact = ExactIdentifierIndex()
     for p in sorted(concepts_dir.rglob("*.md")):
         if p.name in ("index.md", "log.md") or _outside(concepts_root, p):
             continue
@@ -242,11 +243,12 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
         fm, body = _split_card(p.read_text())
         body_tokens = tokenize(body)
         body_counts = Counter(body_tokens)
+        exact.add(cid, _card_exact_ids(fm, body))
         out.append({"id": cid, "title": fm.get("title", cid),
                     "_body_terms": frozenset(body_counts),
                     "_body_tf": MappingProxyType(body_counts),
                     "_body_len": len(body_tokens),
-                    "_exact_ids": _card_exact_ids(fm, body),
+                    "_exact_index": exact,
                     "description": fm.get("description", ""),
                     "regime": fm.get("regime"), "type": fm.get("type", "concept"),
                     "version": fm.get("version"), "product": fm.get("product"),
@@ -280,11 +282,12 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
             fm, body = _split_card(p.read_text())
             body_tokens = tokenize(body)
             body_counts = Counter(body_tokens)
+            exact.add("clients/" + rel.as_posix(), _card_exact_ids(fm, body))
             out.append({"id": "clients/" + rel.as_posix(),
                         "_body_terms": frozenset(body_counts),
                         "_body_tf": MappingProxyType(body_counts),
                         "_body_len": len(body_tokens),
-                        "_exact_ids": _card_exact_ids(fm, body),
+                        "_exact_index": exact,
                         "title": fm.get("title", rel.as_posix()),
                         "description": fm.get("description", ""),
                         "regime": fm.get("regime"), "type": kind,
