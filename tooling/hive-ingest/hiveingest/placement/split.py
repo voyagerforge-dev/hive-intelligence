@@ -266,6 +266,23 @@ def _safe(text: str) -> bool:
     return bool(text.strip()) and not holds_credentials([text])
 
 
+def _safe_body(text: str) -> str:
+    """The first 2,000 characters of the body lines that do not read like a credential."""
+    kept: list[str] = []
+    size = 0
+    lead: int | None = None
+    for line in strip_frontmatter(text).splitlines():
+        if not _safe(line):
+            continue
+        if lead is None:
+            lead = len(line) - len(line.lstrip())
+        kept.append(line)
+        size += len(line) + 1
+        if size >= _MAX_DOC_REPRESENTATION_CHARS + lead:
+            break
+    return "\n".join(kept).strip()[:_MAX_DOC_REPRESENTATION_CHARS]
+
+
 def document_representation(doc: SourceDoc) -> str:
     """Deterministic text representation (`title + top 8 sections + first 2,000 body chars`)."""
     parts: list[str] = []
@@ -274,11 +291,9 @@ def document_representation(doc: SourceDoc) -> str:
     sections = [s.strip() for s in doc.section_titles[:_MAX_SECTION_TITLES] if _safe(s)]
     if sections:
         parts.append(" | ".join(sections))
-    body = "\n".join(
-        line for line in strip_frontmatter(doc.text()).splitlines() if _safe(line)
-    ).strip()
+    body = _safe_body(doc.text())
     if body:
-        parts.append(body[:_MAX_DOC_REPRESENTATION_CHARS])
+        parts.append(body)
     if not parts:
         parts.append(doc.record.rsplit("/", 1)[-1].replace("-", " "))
     return "\n".join(parts)
@@ -347,28 +362,6 @@ def _tfidf_sparse(
             weights = {pos: val * inv_norm for pos, val in weights.items()}
         vectors.append(weights)
     return vectors, len(vocab)
-
-
-def tfidf_embed(
-    texts: Sequence[str],
-    *,
-    max_features: int = _MAX_TFIDF_FEATURES,
-) -> list[list[float]]:
-    """Pure-Python deterministic TF-IDF (unigram + bigram, sublinear TF, L2-normalized).
-
-    Conforms to the ``Embedder`` protocol as the dense form of the default splitter's vectors.
-    All returned vectors are transient and kept in RAM only.
-    """
-    if not texts:
-        return []
-    sparse, dim = _tfidf_sparse(texts, max_features)
-    dense: list[list[float]] = []
-    for weights in sparse:
-        row = [0.0] * dim
-        for pos, weight in weights.items():
-            row[pos] = weight
-        dense.append(row)
-    return dense
 
 
 # -- Pure-Python deterministic recursive Ward (minimum-variance) bisection -----------------------
@@ -507,20 +500,6 @@ def _ward_partition(costs: Sequence[Sequence[float]], max_cluster_size: int) -> 
         pending.append(right)
         pending.append(left)
     return done
-
-
-def recursive_ward_partition(
-    vectors: Sequence[Sequence[float]],
-    *,
-    max_cluster_size: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
-) -> list[list[int]]:
-    """Partition `range(len(vectors))` via recursive Ward bisection with every cluster `<= max`."""
-    if max_cluster_size < 1:
-        raise PlacementError(f"max_docs must be at least 1, got {max_cluster_size}")
-    n = len(vectors)
-    if n == 0:
-        return []
-    return _ward_partition(_dense_costs(_validate_vectors(vectors, n)), max_cluster_size)
 
 
 # -- Deterministic slugging and titles -----------------------------------
@@ -1015,6 +994,12 @@ def plan_corpus_splits(
             if not isinstance(saved, dict):
                 raise PlacementError(
                     f"the saved settings {_SETTINGS} of job {job_id} are not an object"
+                )
+            held_corpus = saved.get("corpus")
+            if isinstance(held_corpus, str) and Path(held_corpus).expanduser().resolve() != held.root:
+                raise PlacementError(
+                    f"job {job_id} places against the corpus {shown(held_corpus)}, "
+                    f"not {shown(held.root)}"
                 )
             if scope is None and isinstance(saved.get("scope"), str):
                 scope = saved["scope"]

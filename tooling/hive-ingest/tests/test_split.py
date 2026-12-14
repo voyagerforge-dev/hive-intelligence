@@ -605,13 +605,36 @@ def test_credential_lines_of_a_body_never_reach_plan_labels():
     assert secret not in split.document_representation(docs[-1])
 
 
-def test_default_splitter_matches_its_dense_embedder_form():
-    docs = _synthetic_topics()
+def test_plan_splits_refuses_a_job_placed_against_another_corpus(tmp_path):
+    store, root, job = _vendor_job(tmp_path)
+    other = c.corpus(tmp_path / "other")
+    _vendor_concept(other, [])
 
-    default = split.plan_split("widgets/platform", docs)
-    dense = split.plan_split("widgets/platform", docs, embedder=split.tfidf_embed)
+    with pytest.raises(PlacementError, match="not"):
+        split.plan_corpus_splits(other, store=store, job_id=job)
 
-    assert [c.documents for c in default.children] == [c.documents for c in dense.children]
+    assert split.plan_corpus_splits(root, store=store, job_id=job)["job"] == job
+
+
+def test_credential_scan_is_bounded_by_the_representation_not_the_body(monkeypatch):
+    calls: list[str] = []
+    real = split.holds_credentials
+    monkeypatch.setattr(
+        split, "holds_credentials", lambda lines: calls.extend(lines) or real(lines)
+    )
+    line = "Retry behavior and queue defaults are documented here in detail."
+    plain = split.make_source_doc("widgets/doc/huge", body="\n".join([line] * 50_000))
+    tailed = split.make_source_doc(
+        "widgets/doc/huge", body="\n".join([line] * 50_000 + ["api_key = 3fa8c9d2e4b7"])
+    )
+
+    first = split.document_representation(plain)
+    scanned = len(calls)
+    second = split.document_representation(tailed)
+
+    assert first == second
+    assert len(first) <= 2000 + len("huge\n")
+    assert scanned < 200
 
 
 def test_body_text_is_read_only_for_targets_over_the_cap(tmp_path, monkeypatch):
