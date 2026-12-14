@@ -61,6 +61,7 @@ class RecordSummary:
     section_count: int
     anchors: tuple[str, ...]
     extra_meta: str = ""
+    client: str | None = None
 
 
 def _clean_title(value: object) -> str:
@@ -164,7 +165,7 @@ def _doc_meta(version: Version) -> tuple[int, tuple[str, ...]]:
     return final_bytes, final_anchors
 
 
-def _summarize_version(version: Version) -> RecordSummary:
+def _build_summary(version: Version) -> RecordSummary:
     if version.kind == DOC:
         text_bytes, anchors = _doc_meta(version)
         tables = version.listed("tables")
@@ -177,6 +178,7 @@ def _summarize_version(version: Version) -> RecordSummary:
             section_titles=tuple(titles[:MAX_NOTICE_SECTIONS]),
             section_count=len(titles),
             anchors=anchors,
+            client=version.client,
         )
     if version.kind == DIAGRAM:
         nodes = len(version.listed("nodes"))
@@ -190,6 +192,7 @@ def _summarize_version(version: Version) -> RecordSummary:
             section_count=0,
             anchors=(),
             extra_meta=f"{nodes} nodes, {edges} edges",
+            client=version.client,
         )
     sheets = version.listed("sheets")
     names = [n for s in sheets if (n := _clean_title(s.get("name")))]
@@ -205,7 +208,36 @@ def _summarize_version(version: Version) -> RecordSummary:
         section_count=len(names),
         anchors=(),
         extra_meta=extra,
+        client=version.client,
     )
+
+
+_SUMMARY_CACHE_MAX = 1024
+_summary_cache: dict[tuple[Any, ...], RecordSummary] = {}
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _summarize_version(version: Version) -> RecordSummary:
+    """Summarize a record, reusing the summary while its files are unchanged on disk."""
+    path = version.location.path
+    stamps = tuple(_stamp(path.with_name(name)) for name in (path.name, TEXT, ROWS))
+    if stamps[0] is None:
+        return _build_summary(version)
+    key = (path, version.client, *stamps)
+    cached = _summary_cache.get(key)
+    if cached is None:
+        cached = _build_summary(version)
+        if len(_summary_cache) >= _SUMMARY_CACHE_MAX:
+            _summary_cache.clear()
+        _summary_cache[key] = cached
+    return cached
 
 
 def available_card_records(
@@ -261,7 +293,8 @@ def _format_record_line(
         meta_parts.append(f"{summary.table_count} {tbl_noun}")
     if summary.extra_meta:
         meta_parts.append(summary.extra_meta)
-    base = f"- {summary.cite} ({', '.join(meta_parts)})" if meta_parts else f"- {summary.cite}"
+    name = f"{summary.cite} [client={summary.client}]" if summary.client else summary.cite
+    base = f"- {name} ({', '.join(meta_parts)})" if meta_parts else f"- {name}"
 
     parts = [base]
     if include_sections and summary.section_titles:

@@ -182,6 +182,10 @@ def test_strict_cross_client_isolation_for_source_record_notices(tmp_path):
     assert shared_cite in alpha_notice
     assert alpha_cite in alpha_notice and "ALPHA_SECRET_KEY" in alpha_notice
     assert beta_cite not in alpha_notice and "BETA_SECRET_KEY" not in alpha_out
+    alpha_lines = {line.split(" (")[0]: line for line in alpha_notice.splitlines()}
+    assert f"- {alpha_cite} [client=alpha]" in alpha_lines
+    assert f"- {shared_cite}" in alpha_lines and "[client=" not in alpha_lines[f"- {shared_cite}"]
+    assert "[client=" not in shared_notice
 
     # Client card works even when shared RECORDS_DIR is empty (client records in CLIENTS_DIR).
     alpha_no_shared = tools.get_card_text(
@@ -216,6 +220,34 @@ def test_precomputed_record_yaml_metadata_avoids_reparsing_text_md(tmp_path):
     assert "sections: Overview; Config; Errors (+1 more)" in out
     assert "anchors: /api/v1/params/save, ERR::1010, service.param.depth, A4" in out
     assert "A5" not in out  # Capped at 4 anchors per record in the notice.
+
+
+def test_notice_reflects_a_record_changed_on_disk_and_reuses_summaries_otherwise(
+        tmp_path, monkeypatch):
+    concepts, shared = tmp_path / "concepts", tmp_path / "records"
+    cite = _write_doc_record(
+        shared / "widget", "widget", "cached", "v1",
+        precomputed_text_bytes=2048, precomputed_anchors=["FIRST_ANCHOR"],
+    )
+    _write_card(concepts / "widget/card.md", "Cached", [cite])
+    first = tools.get_card_text(concepts, "widget/card", records_dir=shared)
+    assert "2.0 KB" in first and "FIRST_ANCHOR" in first
+
+    built = []
+    original = record_bridge._build_summary
+    monkeypatch.setattr(
+        record_bridge, "_build_summary", lambda version: built.append(version) or original(version)
+    )
+    assert tools.get_card_text(concepts, "widget/card", records_dir=shared) == first
+    assert built == []
+
+    _write_doc_record(
+        shared / "widget", "widget", "cached", "v1",
+        precomputed_text_bytes=5120, precomputed_anchors=["SECOND_ANCHOR"],
+    )
+    changed = tools.get_card_text(concepts, "widget/card", records_dir=shared)
+    assert "5.0 KB" in changed and "SECOND_ANCHOR" in changed and "FIRST_ANCHOR" not in changed
+    assert len(built) == 1
 
 
 def test_fallback_strips_yaml_frontmatter_markdown_anchors_and_figure_ocr(tmp_path):

@@ -516,6 +516,9 @@ def _format_multi_element(
                 for r in version.rows_of_table(str(data["id"]))]
         if table_format == "markdown":
             rendered, _, _ = _render_table_markdown(data.get("columns"), rows, 0, None)
+            columns = _table_columns(data.get("columns"), rows)
+            if len(columns) == 2:
+                rendered = f"Columns: {', '.join(columns)}\n{rendered}"
         else:
             rendered = json.dumps(rows, ensure_ascii=False)
         return f"=== {version.cite}#{anchor} ({label}) ===\n{rendered}"

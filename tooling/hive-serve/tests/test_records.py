@@ -264,6 +264,11 @@ def test_two_column_table_renders_as_key_value_bullets_in_markdown_mode(tmp_path
     assert md["table_format"] == "markdown"
     assert md["text"] == "- service.param.depth: 5\n- onError: RESET_ON_ERROR"
 
+    multi = records.get(tmp_path / "shared", "", "widget/doc/params@v1", sections=["t1"])
+    assert multi["found"] is True
+    assert multi["text"].endswith(
+        "Columns: Parameter, Default\n- service.param.depth: 5\n- onError: RESET_ON_ERROR")
+
     raw = records.get(tmp_path / "shared", "", "widget/doc/params@v1#t1", table_format="json")
     assert raw["table_format"] == "json"
     assert len(raw["rows"]) == 2
