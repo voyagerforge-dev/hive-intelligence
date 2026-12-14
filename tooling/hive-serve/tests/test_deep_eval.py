@@ -1,0 +1,1139 @@
+"""Offline tests for `hiveserve.deep_eval` (`hiveserve eval-deep` / `python -m hiveserve.deep_eval`).
+
+Uses 100% synthetic `widget-core` / `acme-erp` fixtures and deterministic fake LLM stubs.
+Zero paid API calls, zero network calls.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from hiveserve import dbobjects, deep_eval, records
+from hiveserve.config import Settings, get_settings
+from hiveserve.deep_eval import (
+    AnthropicHTTPClient,
+    DeepEvalConfigError,
+    ModelResponse,
+    RetrievalToolExecutor,
+    TokenUsage,
+    ToolUseCall,
+    empty_model_roles,
+    load_raw_sources,
+    load_scenarios,
+    load_suite_config,
+    parse_judge_verdict,
+    refuse_if_failed,
+    run_cli,
+    run_deep_eval,
+)
+
+# Minimal valid 1x1 PNG (magic bytes verified by hiveserve.assets.detect_image_mime).
+TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc`\x00\x00"
+    b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+@pytest.fixture(autouse=True)
+def _clear_caches():
+    dbobjects.clear_cache()
+    records.clear_cache()
+    get_settings.cache_clear()
+    yield
+    dbobjects.clear_cache()
+    records.clear_cache()
+    get_settings.cache_clear()
+
+
+class StubLLM:
+    """Deterministic scripted LLM stub that records every call."""
+
+    def __init__(self, model: str, responses: list[ModelResponse]) -> None:
+        self.model = model
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    def create(
+        self,
+        *,
+        system: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        max_tokens: int = 4096,
+        json_schema: dict[str, Any] | None = None,
+    ) -> ModelResponse:
+        self.calls.append(
+            {
+                "system": system,
+                "messages": list(messages),
+                "tools": tools,
+                "max_tokens": max_tokens,
+                "json_schema": json_schema,
+            }
+        )
+        if not self._responses:
+            raise AssertionError(f"StubLLM({self.model}) ran out of scripted responses")
+        return self._responses.pop(0)
+
+
+def _valid_verdict(
+    *,
+    dimensions: tuple[str, ...] = deep_eval.DEFAULT_SCORED_DIMENSIONS,
+    score: int = 5,
+    passed: bool = True,
+    hallucinations: list[str] | None = None,
+    gaps: list[dict[str, str]] | None = None,
+    summary: str = "Accurate and grounded in raw sources.",
+) -> dict[str, Any]:
+    halluc = list(hallucinations or [])
+    return {
+        "dimensions": {
+            dim: {"score": score, "pass": passed, "reason": f"{dim} verified."}
+            for dim in dimensions
+        },
+        "hallucination_count": len(halluc),
+        "hallucinations": halluc,
+        "card_vs_raw_source_gaps": list(gaps or []),
+        "overall_pass": passed and len(halluc) == 0,
+        "overall_summary": summary,
+    }
+
+
+def _write_doc_record(root: Path, namespace: str, name: str, version: str, body: str) -> str:
+    cite = f"{namespace}/doc/{name}@{version}"
+    rec_dir = root / "documents" / name / version
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    header = (
+        f"id: {namespace}/doc/{name}\n"
+        f"cite: {cite}\n"
+        "kind: doc\n"
+        "sections:\n"
+        "  - id: limits\n"
+        "    title: Calibration Limits\n"
+        "    level: 1\n"
+        "tables: []\n"
+        "figures: []\n"
+    )
+    (rec_dir / "record.yaml").write_text(header, encoding="utf-8")
+    (rec_dir / "text.md").write_text(
+        f"---\nid: {namespace}/doc/{name}\n---\n# Calibration Limits {{#limits}}\n{body}\n",
+        encoding="utf-8",
+    )
+    (rec_dir / "rows.jsonl").write_text("", encoding="utf-8")
+    (rec_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+    return cite
+
+
+def _seed_synthetic_corpus(tmp_path: Path) -> dict[str, Path]:
+    corpus = tmp_path / "corpus"
+    concepts = corpus / "concepts"
+    shared_records = corpus / "records"
+    clients = corpus / "clients"
+    assets_dir = tmp_path / "external-assets"
+    eval_dir = corpus / "eval"
+    sources_dir = corpus / "sources" / "widget-core"
+
+    # Shared concept cards
+    (concepts / "widget-core").mkdir(parents=True)
+    (concepts / "widget-core" / "calibration-routine.md").write_text(
+        "---\n"
+        "title: Widget Calibration Routine\n"
+        "description: Standard calibration flow and retry settings for Widget Core.\n"
+        "product: widget-core\n"
+        "type: concept\n"
+        "related:\n"
+        "  - widget-core/retry-queues\n"
+        "sources:\n"
+        "  - widget-core/doc/calibration-guide@v1\n"
+        "assets:\n"
+        "  - shared/widget-core/calibration-flow.png\n"
+        "---\n"
+        "Widget Core calibrates sensors at shift start using `calibration.retry.max`.\n",
+        encoding="utf-8",
+    )
+    (concepts / "widget-core" / "retry-queues.md").write_text(
+        "---\n"
+        "title: Retry Queues\n"
+        "description: Dead-letter and retry queues in Widget Core.\n"
+        "product: widget-core\n"
+        "type: concept\n"
+        "related: []\n"
+        "sources: []\n"
+        "---\n"
+        "Failed jobs move to `WID_RETRY_QUEUE`.\n",
+        encoding="utf-8",
+    )
+
+    # Database-object manifest + card
+    db_dir = concepts / "widget-core" / "db"
+    (db_dir / "tables").mkdir(parents=True)
+    (db_dir / "manifest.jsonl").write_text(
+        json.dumps(
+            {
+                "id": "widget-core/db/tables/CALIBRATION_JOB",
+                "kind": "table",
+                "module": "CORE",
+                "product": "widget-core",
+                "title": "CALIBRATION_JOB",
+                "description": "Tracks widget calibration job status and retry counts.",
+                "tags": ["table", "CORE"],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (db_dir / "tables" / "CALIBRATION_JOB.md").write_text(
+        "---\ntitle: CALIBRATION_JOB\ntype: dbobject\n---\n"
+        "Columns: `JOB_ID`, `RETRY_COUNT`, `TIMEOUT_SEC`.\n",
+        encoding="utf-8",
+    )
+
+    # Shared source record via hivegen.records layout
+    _write_doc_record(
+        shared_records / "widget-core",
+        "widget-core",
+        "calibration-guide",
+        "v1",
+        "Default timeout is 30 seconds (`calibration.timeout.sec=30`). "
+        "Failed jobs route to `WID_RETRY_QUEUE`. "
+        "Setting `calibration.retry.max` above 5 requires a custom worker.",
+    )
+
+    # Relative raw source file under corpus_root
+    sources_dir.mkdir(parents=True)
+    (sources_dir / "retry-limits.md").write_text(
+        "# Retry Limits\nMaximum standard retry count is 5; default timeout is 30 seconds.\n",
+        encoding="utf-8",
+    )
+
+    # Client-scoped memory cards, records, and files for two clients (acme-erp & beta-corp)
+    for cname, secret in (("acme-erp", "ACME_SECRET_TOKEN_991"), ("beta-corp", "BETA_SECRET_TOKEN_882")):
+        (clients / cname / "memory").mkdir(parents=True)
+        (clients / cname / "memory" / "override.md").write_text(
+            f"---\ntitle: {cname} Override\ndescription: Client memory for {cname} calibration.\n"
+            f"type: memory\nproduct: widget-core\nstatus: approved\n---\n"
+            f"Confidential marker: {secret}\n",
+            encoding="utf-8",
+        )
+        _write_doc_record(
+            clients / cname,
+            cname,
+            "client-spec",
+            "v1",
+            f"Confidential client record for {cname}: {secret}",
+        )
+        (clients / cname / "raw-note.md").write_text(f"Private raw note: {secret}\n", encoding="utf-8")
+
+    # External visual assets (shared + client)
+    (assets_dir / "shared" / "widget-core").mkdir(parents=True)
+    (assets_dir / "shared" / "widget-core" / "calibration-flow.png").write_bytes(TINY_PNG)
+    (assets_dir / "clients" / "acme-erp").mkdir(parents=True)
+    (assets_dir / "clients" / "acme-erp" / "private-flow.png").write_bytes(TINY_PNG)
+
+    eval_dir.mkdir(parents=True)
+    return {
+        "corpus": corpus,
+        "concepts": concepts,
+        "records": shared_records,
+        "clients": clients,
+        "assets": assets_dir,
+        "eval": eval_dir,
+    }
+
+
+def _write_scenarios(path: Path, rows: list[dict[str, Any]]) -> Path:
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return path
+
+
+# -- 1. End-to-end multi-turn tool loop + raw-source judging + output generation --------------
+
+
+def test_end_to_end_multi_turn_tools_raw_source_judging_and_outputs(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    scenarios_path = _write_scenarios(
+        paths["eval"] / "widget_deep.jsonl",
+        [
+            {
+                "id": "wc-01",
+                "title": "Calibration retry limits and visual flow",
+                "turns": [
+                    "Find Widget Core calibration cards, DB table, and diagram.",
+                    "Confirm the default timeout from the raw source record.",
+                ],
+                "raw_source_refs": [
+                    "widget-core/doc/calibration-guide@v1",
+                    "sources/widget-core/retry-limits.md",
+                ],
+                "expected_facts": ["Default timeout is 30 seconds", "WID_RETRY_QUEUE"],
+                "notes": "Verify multi-tool trace and raw-source gap reporting.",
+            }
+        ],
+    )
+
+    answer_llm = StubLLM(
+        "claude-sonnet-5-5",
+        [
+            # Turn 1, round 1: search concepts, open card, resolve, search+get db object, get asset
+            ModelResponse(
+                text="",
+                tool_calls=(
+                    ToolUseCall("t1", "find_concepts", {"query": "calibration"}),
+                    ToolUseCall("t2", "get_card", {"card_id": "widget-core/calibration-routine"}),
+                    ToolUseCall("t3", "resolve", {"ids": ["widget-core/calibration-routine"]}),
+                    ToolUseCall("t4", "find_db_objects", {"query": "CALIBRATION_JOB"}),
+                    ToolUseCall(
+                        "t5",
+                        "get_db_object",
+                        {"object_id": "widget-core/db/tables/CALIBRATION_JOB"},
+                    ),
+                    ToolUseCall(
+                        "t6",
+                        "get_asset",
+                        {"asset_id": "shared/widget-core/calibration-flow.png"},
+                    ),
+                ),
+                stop_reason="tool_use",
+                usage=TokenUsage(input_tokens=1000, output_tokens=200),
+            ),
+            # Turn 1, final text
+            ModelResponse(
+                text="Widget Core uses `calibration.retry.max` and table `CALIBRATION_JOB`.",
+                usage=TokenUsage(input_tokens=1500, output_tokens=150),
+            ),
+            # Turn 2, round 1: search + read source record
+            ModelResponse(
+                text="",
+                tool_calls=(
+                    ToolUseCall("t7", "find_records", {"query": "WID_RETRY_QUEUE"}),
+                    ToolUseCall(
+                        "t8",
+                        "get_record",
+                        {"record_id": "widget-core/doc/calibration-guide@v1"},
+                    ),
+                ),
+                stop_reason="tool_use",
+                usage=TokenUsage(input_tokens=1800, output_tokens=120),
+            ),
+            # Turn 2, final text
+            ModelResponse(
+                text="Default timeout is 30 seconds (`calibration.timeout.sec=30`) and failed jobs go to `WID_RETRY_QUEUE`.",
+                usage=TokenUsage(input_tokens=2200, output_tokens=180),
+            ),
+        ],
+    )
+
+    verdict = _valid_verdict(
+        gaps=[
+            {
+                "raw_source_ref": "widget-core/doc/calibration-guide@v1",
+                "missing_detail": "Card omits `calibration.timeout.sec=30` default.",
+                "severity": "high",
+            },
+            {
+                "raw_source_ref": "sources/widget-core/retry-limits.md",
+                "missing_detail": "Card omits the maximum standard retry count of 5.",
+                "severity": "medium",
+            },
+        ]
+    )
+    judge_llm = StubLLM(
+        "claude-opus-5-5",
+        [
+            ModelResponse(
+                text=json.dumps(verdict),
+                usage=TokenUsage(input_tokens=3000, output_tokens=400),
+            )
+        ],
+    )
+
+    out_dir = tmp_path / "out"
+    res = run_deep_eval(
+        scenarios_path=scenarios_path,
+        out_dir=out_dir,
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        clients_dir=paths["clients"],  # Must be ignored because client=None!
+        assets_dir=paths["assets"],
+        corpus_root=paths["corpus"],
+        answer_llm=answer_llm,
+        judge_llm=judge_llm,
+        max_spend=5.0,
+    )
+
+    summary = res["summary"]
+    assert summary["failed"] is False
+    assert summary["clients_dir_isolated"] is True
+    assert summary["scenarios_completed"] == 1
+    assert summary["overall_pass"] == 1
+    assert summary["overall_pass_rate"] == 1.0
+    assert summary["total_hallucinations"] == 0
+    assert summary["total_gaps"] == 2
+    assert summary["gaps_by_severity"] == {"high": 1, "medium": 1, "low": 0}
+    assert summary["total_tool_calls"] == 8
+    assert summary["spend_usd"] > 0
+
+    # Verify verbatim raw sources reached the judge prompt
+    judge_prompt = judge_llm.calls[0]["messages"][0]["content"]
+    assert "calibration.timeout.sec=30" in judge_prompt
+    assert "Maximum standard retry count is 5" in judge_prompt
+    assert "CALIBRATION_JOB" in judge_prompt
+
+    # Verify image block was delivered to the assistant on get_asset
+    turn1_tool_results = answer_llm.calls[1]["messages"][-1]["content"]
+    asset_result = next(b for b in turn1_tool_results if b["tool_use_id"] == "t6")
+    assert any(part.get("type") == "image" for part in asset_result["content"])
+
+    # Verify all three output artifacts exist and parse cleanly
+    jsonl_lines = (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(jsonl_lines) == 1
+    row = json.loads(jsonl_lines[0])
+    assert row["id"] == "wc-01"
+    assert row["overall_pass"] is True
+    assert row["cards_opened"] == [
+        "widget-core/calibration-routine",
+        "widget-core/db/tables/CALIBRATION_JOB",
+    ]
+    assert row["records_opened"] == ["widget-core/doc/calibration-guide@v1"]
+    assert row["assets_inspected"] == ["shared/widget-core/calibration-flow.png"]
+    assert len(row["card_vs_raw_source_gaps"]) == 2
+
+    loaded_summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    assert loaded_summary == summary
+
+    report_md = (out_dir / "report.md").read_text(encoding="utf-8")
+    assert "card_vs_raw_source_gaps" in report_md
+    assert "CLIENTS_DIR disabled" in report_md
+    assert "[HIGH]" in report_md
+    assert "calibration.timeout.sec=30" in report_md
+
+
+def test_suite_config_custom_dimensions_and_resume(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    (paths["eval"] / "suite_config.yaml").write_text(
+        "corpus_name: Acme ERP Widget Suite\n"
+        "system_prompt: Custom system prompt for Acme ERP.\n"
+        "dimensions:\n"
+        "  - name: api_exactness\n"
+        "    description: Verify exact parameter keys.\n"
+        "  - name: raw_source_fidelity\n"
+        "  - hallucinations\n"
+        "  - card_vs_raw_source_gaps\n"
+        "prices:\n"
+        "  stub-answer: [10.0, 20.0]\n"
+        "  stub-judge: [10.0, 20.0]\n",
+        encoding="utf-8",
+    )
+    scenarios_path = _write_scenarios(
+        paths["eval"] / "suite.jsonl",
+        [
+            {
+                "id": "s1",
+                "title": "Scenario one",
+                "turns": ["Turn one?"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            },
+            {
+                "id": "s2",
+                "title": "Scenario two",
+                "turns": ["Turn two?"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            },
+        ],
+    )
+
+    dims = ("api_exactness", "raw_source_fidelity")
+    cfg = load_suite_config(None, scenarios_path=scenarios_path)
+    assert cfg.corpus_name == "Acme ERP Widget Suite"
+    assert cfg.scored_dimensions == dims
+    assert cfg.all_dimensions == (*dims, "hallucinations", "card_vs_raw_source_gaps")
+
+    out_dir = tmp_path / "resume-out"
+    # First run: only s1
+    run_deep_eval(
+        scenarios_path=scenarios_path,
+        out_dir=out_dir,
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        scenario_ids=["s1"],
+        answer_llm=StubLLM("stub-answer", [ModelResponse(text="Answer 1", usage=TokenUsage(100, 50))]),
+        judge_llm=StubLLM("stub-judge", [ModelResponse(text=json.dumps(_valid_verdict(dimensions=dims)))]),
+    )
+
+    # Second run with resume=True over both s1 and s2: only s2 calls LLMs!
+    ans2 = StubLLM("stub-answer", [ModelResponse(text="Answer 2", usage=TokenUsage(100, 50))])
+    jdg2 = StubLLM("stub-judge", [ModelResponse(text=json.dumps(_valid_verdict(dimensions=dims)))])
+    res2 = run_deep_eval(
+        scenarios_path=scenarios_path,
+        out_dir=out_dir,
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans2,
+        judge_llm=jdg2,
+        resume=True,
+    )
+    assert len(ans2.calls) == 1
+    assert ans2.calls[0]["system"] == "Custom system prompt for Acme ERP."
+    assert res2["summary"]["scenarios_completed"] == 2
+    assert res2["summary"]["dimensions"] == list(dims)
+
+
+# -- 2. Strict CLIENTS_DIR isolation ----------------------------------------------------------
+
+
+def test_clients_dir_isolation_blocks_client_cards_records_and_assets_when_client_unset(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+
+    # Even when clients_dir is explicitly passed, client=None forces clients_dir=None!
+    executor = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        clients_dir=paths["clients"],
+        records_dir=paths["records"],
+        assets_dir=paths["assets"],
+        client=None,
+    )
+    assert executor.clients_dir is None
+
+    # Client cards cannot be listed, searched, read directly, or resolved.
+    _, list_txt, _ = executor.execute("list_concepts", {})
+    assert "acme-erp" not in list_txt and "ACME_SECRET_TOKEN_991" not in list_txt
+
+    _, find_txt, _ = executor.execute("find_concepts", {"query": "ACME_SECRET_TOKEN_991 override"})
+    assert "acme-erp" not in find_txt
+
+    _, card_txt, _ = executor.execute("get_card", {"card_id": "clients/acme-erp/memory/override"})
+    assert "ACME_SECRET_TOKEN_991" not in card_txt
+    assert "out of scope" in card_txt
+
+    _, res_txt, _ = executor.execute("resolve", {"ids": ["clients/acme-erp/memory/override"]})
+    assert "ACME_SECRET_TOKEN_991" not in res_txt
+
+    # Client records cannot be searched or read.
+    _, rec_hits, _ = executor.execute("find_records", {"query": "ACME_SECRET_TOKEN_991"})
+    assert "acme-erp" not in rec_hits
+
+    _, rec_get, _ = executor.execute("get_record", {"record_id": "acme-erp/doc/client-spec@v1"})
+    assert "ACME_SECRET_TOKEN_991" not in rec_get
+    assert '"found": false' in rec_get.lower()
+
+    # Client visual assets cannot be loaded.
+    with pytest.raises(Exception, match="scoped to client"):
+        executor.execute("get_asset", {"asset_id": "clients/acme-erp/private-flow.png"})
+
+
+def test_shared_eval_refuses_client_scenario_and_client_raw_source_before_llm(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+
+    # Scenario declaring client="acme-erp" refused when --client is omitted
+    sc_client = _write_scenarios(
+        paths["eval"] / "client_sc.jsonl",
+        [
+            {
+                "id": "c-01",
+                "title": "Client scenario",
+                "client": "acme-erp",
+                "turns": ["Tell me about Acme override."],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM("claude-sonnet-5-5", [])
+    jdg = StubLLM("claude-opus-5-5", [])
+    with pytest.raises(DeepEvalConfigError, match="CLIENTS_DIR isolated"):
+        run_deep_eval(
+            scenarios_path=sc_client,
+            out_dir=tmp_path / "out1",
+            concepts_dir=paths["concepts"],
+            records_dir=paths["records"],
+            clients_dir=paths["clients"],
+            answer_llm=ans,
+            judge_llm=jdg,
+        )
+    assert ans.calls == [] and jdg.calls == []
+
+    # Shared scenario attempting to read clients/ file in raw_source_refs is refused
+    sc_ref = _write_scenarios(
+        paths["eval"] / "client_ref.jsonl",
+        [
+            {
+                "id": "c-02",
+                "title": "Sneaky client ref",
+                "turns": ["Read calibration."],
+                "raw_source_refs": ["clients/acme-erp/raw-note.md"],
+            }
+        ],
+    )
+    with pytest.raises(DeepEvalConfigError, match="CLIENTS_DIR isolation"):
+        run_deep_eval(
+            scenarios_path=sc_ref,
+            out_dir=tmp_path / "out2",
+            concepts_dir=paths["concepts"],
+            records_dir=paths["records"],
+            clients_dir=paths["clients"],
+            corpus_root=paths["corpus"],
+            answer_llm=ans,
+            judge_llm=jdg,
+        )
+    assert ans.calls == [] and jdg.calls == []
+
+
+def test_explicit_client_scope_allows_own_client_and_blocks_other_client(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    executor = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        clients_dir=paths["clients"],
+        records_dir=paths["records"],
+        assets_dir=paths["assets"],
+        client="acme-erp",
+    )
+    _, own_card, _ = executor.execute("get_card", {"card_id": "clients/acme-erp/memory/override"})
+    assert "ACME_SECRET_TOKEN_991" in own_card
+
+    _, other_card, _ = executor.execute("get_card", {"card_id": "clients/beta-corp/memory/override"})
+    assert "BETA_SECRET_TOKEN_882" not in other_card
+    assert "out of scope" in other_card
+
+    # Missing CLIENTS_DIR when --client is requested refuses naming CLIENTS_DIR
+    sc = _write_scenarios(
+        paths["eval"] / "one.jsonl",
+        [
+            {
+                "id": "c-03",
+                "title": "Scoped check",
+                "client": "acme-erp",
+                "turns": ["Check override."],
+                "raw_source_refs": ["acme-erp/doc/client-spec@v1"],
+            }
+        ],
+    )
+    with pytest.raises(DeepEvalConfigError, match="CLIENTS_DIR"):
+        run_deep_eval(
+            scenarios_path=sc,
+            out_dir=tmp_path / "out-missing-client-dir",
+            concepts_dir=paths["concepts"],
+            records_dir=paths["records"],
+            clients_dir="",
+            client="acme-erp",
+            answer_llm=StubLLM("claude-sonnet-5-5", []),
+            judge_llm=StubLLM("claude-opus-5-5", []),
+        )
+
+
+# -- 3. Hard --max-spend USD circuit breaker --------------------------------------------------
+
+
+def test_max_spend_circuit_breaker_halts_before_next_scenario(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    scenarios_path = _write_scenarios(
+        paths["eval"] / "two.jsonl",
+        [
+            {
+                "id": "b-01",
+                "title": "First scenario",
+                "turns": ["Explain calibration."],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            },
+            {
+                "id": "b-02",
+                "title": "Second scenario (must not run)",
+                "turns": ["Explain retry queue."],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            },
+        ],
+    )
+
+    # Scenario 1 costs: assistant 10,000 in ($0.03) + 2,000 out ($0.03) = $0.06,
+    # judge 5,000 in ($0.075) + 1,000 out ($0.075) = $0.15 => total $0.21 > cap $0.10.
+    ans = StubLLM(
+        "claude-sonnet-5-5",
+        [
+            ModelResponse(
+                text="Calibration runs at shift start.",
+                usage=TokenUsage(input_tokens=10_000, output_tokens=2_000),
+            ),
+            ModelResponse(text="Should never be called"),
+        ],
+    )
+    jdg = StubLLM(
+        "claude-opus-5-5",
+        [
+            ModelResponse(
+                text=json.dumps(_valid_verdict()),
+                usage=TokenUsage(input_tokens=5_000, output_tokens=1_000),
+            ),
+            ModelResponse(text=json.dumps(_valid_verdict())),
+        ],
+    )
+
+    out_dir = tmp_path / "budget-out"
+    res = run_deep_eval(
+        scenarios_path=scenarios_path,
+        out_dir=out_dir,
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=jdg,
+        max_spend=0.10,
+    )
+    summary = res["summary"]
+    assert summary["budget_exceeded"] is True
+    assert summary["failed"] is True
+    assert summary["scenarios_requested"] == 2
+    assert summary["scenarios_completed"] == 1
+    assert len(ans.calls) == 1
+    assert len(jdg.calls) == 1
+    assert "HALTED" in (out_dir / "report.md").read_text(encoding="utf-8")
+
+    with pytest.raises(SystemExit) as exc:
+        refuse_if_failed(summary)
+    assert exc.value.code == 1
+
+
+def test_non_positive_max_spend_refused_before_llm(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "s.jsonl",
+        [
+            {
+                "id": "s-1",
+                "title": "Test",
+                "turns": ["Hi"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    with pytest.raises(DeepEvalConfigError, match="--max-spend"):
+        run_deep_eval(
+            scenarios_path=sc,
+            out_dir=tmp_path / "out",
+            concepts_dir=paths["concepts"],
+            records_dir=paths["records"],
+            answer_llm=StubLLM("claude-sonnet-5-5", []),
+            judge_llm=StubLLM("claude-opus-5-5", []),
+            max_spend=0.0,
+        )
+
+
+# -- 4. Per-turn and per-scenario tool-call caps ----------------------------------------------
+
+
+def test_per_turn_and_per_scenario_tool_call_caps(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "cap.jsonl",
+        [
+            {
+                "id": "cap-01",
+                "title": "Tool cap test",
+                "turns": ["Turn 1", "Turn 2"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+
+    # Cap per turn = 2, cap per scenario = 3.
+    # Turn 1 requests 4 calls -> 2 execute, 2 capped (per_turn).
+    # Turn 2 requests 2 calls -> 1 executes (total=3), 1 capped (per_scenario).
+    ans = StubLLM(
+        "claude-sonnet-5-5",
+        [
+            ModelResponse(
+                text="",
+                tool_calls=(
+                    ToolUseCall("c1", "find_concepts", {"query": "calibration"}),
+                    ToolUseCall("c2", "get_card", {"card_id": "widget-core/calibration-routine"}),
+                    ToolUseCall("c3", "find_concepts", {"query": "retry"}),
+                    ToolUseCall("c4", "get_card", {"card_id": "widget-core/retry-queues"}),
+                ),
+                stop_reason="tool_use",
+            ),
+            ModelResponse(text="Turn 1 done after cap."),
+            ModelResponse(
+                text="",
+                tool_calls=(
+                    ToolUseCall("c5", "find_records", {"query": "WID_RETRY_QUEUE"}),
+                    ToolUseCall("c6", "get_record", {"record_id": "widget-core/doc/calibration-guide@v1"}),
+                ),
+                stop_reason="tool_use",
+            ),
+            ModelResponse(text="Turn 2 done after scenario cap."),
+        ],
+    )
+    jdg = StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))])
+
+    res = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "cap-out",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=jdg,
+        max_tool_calls_per_turn=2,
+        max_tool_calls_per_scenario=3,
+    )
+    row = res["results"][0]
+    assert row["total_tool_calls"] == 3
+    assert row["capped_tool_calls"] == 3
+    assert [tc["cap_reason"] for tc in row["tool_trace"]] == [
+        None,
+        None,
+        "per_turn",
+        "per_turn",
+        None,
+        "per_scenario",
+    ]
+    assert row["turns"][0]["tool_calls"] == 2
+    assert row["turns"][1]["tool_calls"] == 1
+
+
+# -- 5. empty_model_roles refusal & malformed judge JSON --------------------------------------
+
+
+def test_empty_model_roles_refuses_on_empty_answer_or_empty_judge(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "empty.jsonl",
+        [
+            {
+                "id": "e-01",
+                "title": "Empty model check",
+                "turns": ["Question?"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+
+    # Case A: empty answer model
+    out_a = tmp_path / "out-empty-answer"
+    res_a = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=out_a,
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=StubLLM("claude-sonnet-5-5", [ModelResponse(text="   ")]),
+        judge_llm=StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))]),
+    )
+    assert res_a["results"][0]["answer_empty"] is True
+    assert res_a["results"][0]["overall_pass"] is False
+    assert empty_model_roles(res_a["summary"]) == [("answer", 1)]
+    assert res_a["summary"]["failed"] is True
+    assert (out_a / "summary.json").is_file()
+    with pytest.raises(SystemExit) as exc_a:
+        refuse_if_failed(res_a["summary"])
+    assert exc_a.value.code == 1
+
+    # Case B: empty judge model
+    out_b = tmp_path / "out-empty-judge"
+    res_b = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=out_b,
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=StubLLM("claude-sonnet-5-5", [ModelResponse(text="Real answer.")]),
+        judge_llm=StubLLM("claude-opus-5-5", [ModelResponse(text="")]),
+    )
+    assert res_b["results"][0]["judge_empty"] is True
+    assert res_b["results"][0]["overall_pass"] is False
+    assert empty_model_roles(res_b["summary"]) == [("judge", 1)]
+    assert res_b["summary"]["failed"] is True
+    with pytest.raises(SystemExit) as exc_b:
+        refuse_if_failed(res_b["summary"])
+    assert exc_b.value.code == 1
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        "not json at all",
+        '{"dimensions": {}}',
+        json.dumps({**_valid_verdict(), "overall_pass": "yes"}),
+        json.dumps(
+            {
+                **_valid_verdict(),
+                "dimensions": {
+                    **_valid_verdict()["dimensions"],
+                    "implementation_depth": {"score": True, "pass": True, "reason": "bool not int"},
+                },
+            }
+        ),
+    ],
+)
+def test_malformed_judge_json_never_passes(tmp_path, bad_reply):
+    verdict, is_empty, err = parse_judge_verdict(bad_reply, deep_eval.DEFAULT_SCORED_DIMENSIONS)
+    assert verdict is None
+    assert is_empty is False
+    assert err is not None
+
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "malformed.jsonl",
+        [
+            {
+                "id": "m-01",
+                "title": "Malformed judge JSON",
+                "turns": ["Question?"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    res = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "out-malformed",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=StubLLM("claude-sonnet-5-5", [ModelResponse(text="Answer.")]),
+        judge_llm=StubLLM("claude-opus-5-5", [ModelResponse(text=bad_reply)]),
+    )
+    assert res["results"][0]["overall_pass"] is False
+    assert res["results"][0]["judge_error"] is not None
+    assert res["summary"]["judge_errors"] == 1
+    assert res["summary"]["failed"] is True
+    with pytest.raises(SystemExit) as exc:
+        refuse_if_failed(res["summary"])
+    assert exc.value.code == 1
+
+
+# -- 6. Path-traversal refusal & pre-flight corpus validation ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_ref",
+    [
+        "../outside.txt",
+        "sources/../../outside.txt",
+        "/etc/passwd",
+        "sources\\widget-core\\retry-limits.md",
+        "sources/./widget-core/retry-limits.md",
+    ],
+)
+def test_path_traversal_on_raw_source_refs_is_refused(tmp_path, bad_ref):
+    paths = _seed_synthetic_corpus(tmp_path)
+    (tmp_path / "outside.txt").write_text("TOP SECRET", encoding="utf-8")
+
+    with pytest.raises(DeepEvalConfigError):
+        load_raw_sources([bad_ref], corpus_root=paths["corpus"])
+
+
+def test_symlink_escape_and_symlink_into_clients_are_refused(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_text("ESCAPED", encoding="utf-8")
+
+    escape_link = paths["corpus"] / "sources" / "widget-core" / "escape.md"
+    escape_link.symlink_to(outside)
+    with pytest.raises(DeepEvalConfigError, match="path traversal"):
+        load_raw_sources(["sources/widget-core/escape.md"], corpus_root=paths["corpus"])
+
+    client_link = paths["corpus"] / "sources" / "widget-core" / "sneaky-client.md"
+    client_link.symlink_to(paths["clients"] / "acme-erp" / "raw-note.md")
+    with pytest.raises(DeepEvalConfigError, match="out-of-scope client"):
+        load_raw_sources(
+            ["sources/widget-core/sneaky-client.md"],
+            corpus_root=paths["corpus"],
+            client=None,
+        )
+
+
+def test_preflight_refuses_missing_concepts_dir_and_missing_records_dir(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "s.jsonl",
+        [
+            {
+                "id": "p-01",
+                "title": "Preflight",
+                "turns": ["Hi"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM("claude-sonnet-5-5", [])
+    jdg = StubLLM("claude-opus-5-5", [])
+
+    # Missing CONCEPTS_DIR
+    with pytest.raises(SystemExit) as exc_c:
+        run_deep_eval(
+            scenarios_path=sc,
+            out_dir=tmp_path / "o1",
+            concepts_dir=tmp_path / "missing-concepts",
+            records_dir=paths["records"],
+            answer_llm=ans,
+            judge_llm=jdg,
+        )
+    assert "CONCEPTS_DIR" in str(exc_c.value)
+
+    # Empty CONCEPTS_DIR (no cards)
+    empty_concepts = tmp_path / "empty-concepts"
+    empty_concepts.mkdir()
+    with pytest.raises(SystemExit) as exc_e:
+        run_deep_eval(
+            scenarios_path=sc,
+            out_dir=tmp_path / "o2",
+            concepts_dir=empty_concepts,
+            records_dir=paths["records"],
+            answer_llm=ans,
+            judge_llm=jdg,
+        )
+    assert "CONCEPTS_DIR" in str(exc_e.value)
+
+    # Missing RECORDS_DIR when record refs are used
+    with pytest.raises(DeepEvalConfigError, match="RECORDS_DIR"):
+        run_deep_eval(
+            scenarios_path=sc,
+            out_dir=tmp_path / "o3",
+            concepts_dir=paths["concepts"],
+            records_dir="",
+            answer_llm=ans,
+            judge_llm=jdg,
+        )
+    assert ans.calls == [] and jdg.calls == []
+
+
+def test_load_scenarios_validates_schema(tmp_path):
+    bad = _write_scenarios(
+        tmp_path / "dup.jsonl",
+        [
+            {"id": "d1", "title": "A", "turns": ["Q"], "raw_source_refs": ["x.md"]},
+            {"id": "d1", "title": "B", "turns": ["Q"], "raw_source_refs": ["x.md"]},
+        ],
+    )
+    with pytest.raises(DeepEvalConfigError, match="duplicate"):
+        load_scenarios(bad)
+
+
+# -- 7. CLI entrypoint & offline AnthropicHTTPClient adapter ----------------------------------
+
+
+def test_cli_entrypoints_and_startup_refusal(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "cli.jsonl",
+        [
+            {
+                "id": "cli-01",
+                "title": "CLI check",
+                "turns": ["Hi"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+
+    # Installed console script `hiveserve eval-deep --help`
+    bindir = str(Path(sys.executable).parent)
+    exe = shutil.which("hiveserve", path=bindir)
+    assert exe, "hiveserve console script is not installed in this environment"
+
+    r_help = subprocess.run([exe, "eval-deep", "--help"], capture_output=True, text=True, check=False)
+    assert r_help.returncode == 0
+    assert "--max-spend" in r_help.stdout
+    assert "--max-tool-calls-per-turn" in r_help.stdout
+
+    # Module entrypoint `python -m hiveserve.deep_eval --help`
+    r_mod = subprocess.run(
+        [sys.executable, "-m", "hiveserve.deep_eval", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r_mod.returncode == 0
+    assert "--max-spend" in r_mod.stdout
+
+    # Unset CONCEPTS_DIR refuses cleanly in one line without a traceback
+    env = {k: v for k, v in os.environ.items() if k not in ("CONCEPTS_DIR", "ANTHROPIC_API_KEY")}
+    env["RECORDS_DIR"] = str(paths["records"])
+    r_refuse = subprocess.run(
+        [exe, "eval-deep", str(sc), "--out", str(tmp_path / "cli-out")],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(tmp_path),
+        check=False,
+    )
+    assert r_refuse.returncode == 1
+    assert "Traceback" not in r_refuse.stderr
+    assert "CONCEPTS_DIR" in r_refuse.stderr
+
+    # run_cli with injected stubs works end to end
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    deep_eval.add_cli_arguments(parser)
+    args = parser.parse_args([str(sc), "--out", str(tmp_path / "cli-stub-out")])
+    settings = Settings(
+        _env_file=None,
+        concepts_dir=str(paths["concepts"]),
+        records_dir=str(paths["records"]),
+        clients_dir=str(paths["clients"]),
+    )
+    out = run_cli(
+        args,
+        settings=settings,
+        answer_llm=StubLLM("claude-sonnet-5-5", [ModelResponse(text="CLI answer.")]),
+        judge_llm=StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))]),
+    )
+    assert out["summary"]["overall_pass"] == 1
+    assert out["summary"]["clients_dir_isolated"] is True
+
+
+def test_anthropic_http_client_parses_response_and_hides_api_key(monkeypatch):
+    secret_key = "sk-ant-test-never-log-this-value"
+    captured: dict[str, Any] = {}
+
+    class _FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "stop_reason": "tool_use",
+                "content": [
+                    {"type": "text", "text": "Checking cards."},
+                    {"type": "tool_use", "id": "tu_1", "name": "find_concepts", "input": {"query": "widget"}},
+                ],
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 45,
+                    "cache_creation_input_tokens": 10,
+                    "cache_read_input_tokens": 5,
+                },
+            }
+
+    def _fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        captured["timeout"] = timeout
+        return _FakeResp()
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+
+    client = AnthropicHTTPClient(secret_key, "claude-sonnet-5-5", base_url="https://api.example.invalid")
+    assert secret_key not in repr(client)
+
+    resp = client.create(
+        system="System text",
+        messages=[{"role": "user", "content": "Hello"}],
+        tools=[{"name": "find_concepts", "description": "search", "input_schema": {"type": "object"}}],
+    )
+    assert captured["url"] == "https://api.example.invalid/v1/messages"
+    assert captured["headers"]["x-api-key"] == secret_key
+    assert "temperature" not in captured["json"]
+    assert resp.text == "Checking cards."
+    assert resp.stop_reason == "tool_use"
+    assert len(resp.tool_calls) == 1
+    assert resp.tool_calls[0].name == "find_concepts"
+    assert resp.usage == TokenUsage(
+        input_tokens=120,
+        output_tokens=45,
+        cache_creation_input_tokens=10,
+        cache_read_input_tokens=5,
+    )

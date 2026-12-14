@@ -28,6 +28,7 @@ Task-shaped. Each one is something you actually want to do.
 | [Alongside an existing RAG system](guides/alongside-rag.md) | use Hive as an ingestion stage, and measure whether your problem is recall or ranking |
 | [Building a corpus](guides/building-a-corpus.md) | ingesting files with `hive-ingest` and publishing through Hive App, plus the deprecated scripted `hive-prep` route |
 | [Serving cards](guides/serving-cards.md) | running `hive-serve`, identity, client isolation, a remote connector |
+| [Evaluating a corpus](guides/evaluating-a-corpus.md) | running `hiveserve eval-deep` multi-turn raw-source evaluations with isolation and spend guards |
 | [Calibrating the semantic layer](guides/calibrating-the-semantic-layer.md) | measure the relevance floor on your own questions before claiming the model helps |
 | [Corrections and memory](guides/corrections-and-memory.md) | keeping a corpus true over time |
 | [Database objects](guides/database-objects.md) | schema to cards without a model |
