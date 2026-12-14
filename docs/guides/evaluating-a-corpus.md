@@ -94,8 +94,8 @@ dimensions:
   - name: raw_source_fidelity
     description: "Make zero claims that contradict the raw source records."
 prices:
-  claude-sonnet-5-5: [3.0, 15.0]
-  claude-opus-5-5: [15.0, 75.0]
+  claude-sonnet-5-5: [2.0, 10.0]
+  claude-opus-5-5: [4.0, 20.0]
 ```
 
 When `suite_config.yaml` is omitted, `eval-deep` uses generic defaults for the five rubric
@@ -125,6 +125,11 @@ that exact client.
 `eval-deep` tracks cumulative input, cache, and output token spend across every assistant call and
 judge call. Before each scenario and before each model request, the tracker checks cumulative spend
 against `--max-spend`.
+
+Assistant calls use Anthropic ephemeral prompt caching, so a multi-turn run reads its earlier turns
+at the cache-read rate. The cache-read rate follows the model id, not the `prices` entry: it is
+0.05 times the input price for `claude-sonnet-5-5` and `claude-opus-5-5`, and 0.10 times for other
+models. Cache writes cost 1.25 times the input price.
 
 When the cap is reached, the harness stops before the next call, writes `results.jsonl`,
 `summary.json`, and `report.md` for all completed scenarios with `"budget_exceeded": true`, and

@@ -76,7 +76,7 @@ _DEFAULT_DIMENSION_DESCRIPTIONS: dict[str, str] = {
 
 DEFAULT_MAX_TOOL_CALLS_PER_TURN = 8
 DEFAULT_MAX_SPEND_USD = 10.0
-DEFAULT_MAX_TOKENS_ANSWER = 4096
+DEFAULT_MAX_TOKENS_ANSWER = 8192
 DEFAULT_MAX_TOKENS_JUDGE = 8192
 DEFAULT_MAX_CHARS_PER_SOURCE = 18_000
 DEFAULT_MAX_TOTAL_SOURCE_CHARS = 85_000
@@ -85,8 +85,8 @@ CARD_TOOLS = frozenset({"get_card", "resolve", "get_db_object"})
 
 # USD per 1M (input, output) tokens. Unknown models fall back via prefix or conservative default.
 MODEL_PRICES: dict[str, tuple[float, float]] = {
-    "claude-sonnet-5-5": (3.0, 15.0),
-    "claude-opus-5-5": (15.0, 75.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-opus-5-5": (4.0, 20.0),
     "claude-sonnet-4-5": (3.0, 15.0),
     "claude-opus-4-5": (15.0, 75.0),
     "claude-haiku-4-5": (0.8, 4.0),
@@ -94,6 +94,10 @@ MODEL_PRICES: dict[str, tuple[float, float]] = {
 DEFAULT_FALLBACK_PRICE: tuple[float, float] = (5.0, 25.0)
 CACHE_WRITE_FACTOR = 1.25
 CACHE_READ_FACTOR = 0.10
+CACHE_READ_FACTORS: dict[str, float] = {
+    "claude-sonnet-5-5": 0.05,
+    "claude-opus-5-5": 0.05,
+}
 
 _DIMENSION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _CLIENT_NAME_RE = re.compile(r"^[^/\\.\x00][^/\\\x00]*$")
@@ -198,6 +202,14 @@ def resolve_model_price(
     return DEFAULT_FALLBACK_PRICE
 
 
+def resolve_cache_read_factor(model: str) -> float:
+    """Return the cache-read price as a fraction of the input price for `model`.
+
+    The factor follows the model id, so a `prices` override of the input and output rates keeps it.
+    """
+    return CACHE_READ_FACTORS.get(model, CACHE_READ_FACTOR)
+
+
 def usage_cost(
     model: str,
     usage: TokenUsage | None,
@@ -207,10 +219,11 @@ def usage_cost(
     if usage is None:
         return 0.0
     pin, pout = resolve_model_price(model, custom_prices)
+    cache_read_factor = resolve_cache_read_factor(model)
     return (
         max(0, usage.input_tokens) * pin
         + max(0, usage.cache_creation_input_tokens) * pin * CACHE_WRITE_FACTOR
-        + max(0, usage.cache_read_input_tokens) * pin * CACHE_READ_FACTOR
+        + max(0, usage.cache_read_input_tokens) * pin * cache_read_factor
         + max(0, usage.output_tokens) * pout
     ) / 1_000_000.0
 
@@ -627,8 +640,9 @@ class RetrievalToolExecutor:
             {
                 "name": "list_concepts",
                 "description": (
-                    "List selectable concept cards (id, title, product, type). "
-                    "Prefer find_concepts for topic search."
+                    "List selectable concept cards, lean (id, title, product, type; no "
+                    "description). Optionally scope by `product`. For a topic or subject "
+                    "question, prefer `find_concepts` — listing the whole catalogue is large."
                 ),
                 "input_schema": {
                     "type": "object",
@@ -640,13 +654,21 @@ class RetrievalToolExecutor:
             {
                 "name": "find_concepts",
                 "description": (
-                    "Search concept cards by topic or keywords and return a ranked list "
-                    "with descriptions."
+                    "Search concept cards by name, topic, meaning, or exact technical "
+                    "identifiers (including exact identifiers propagated from cited source "
+                    "records), and return a small ranked set with descriptions. Use this for "
+                    "any topic or subject question instead of listing the whole catalogue; "
+                    "then load the ids you want with `resolve` or `get_card`. Optionally "
+                    "scope by `product`, or pass `as_of` as YYYY-MM-DD to filter dated notes "
+                    "current on that date. Each hit includes `status`, `since`, and `until`."
                 ),
                 "input_schema": {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Search query."},
+                        "query": {
+                            "type": "string",
+                            "description": "Search query (topic, keywords, or exact technical identifiers).",
+                        },
                         "product": {"type": "string", "description": "Optional product filter."},
                         "limit": {"type": "integer", "description": "Max hits (default 20)."},
                         "as_of": {
@@ -660,8 +682,14 @@ class RetrievalToolExecutor:
             {
                 "name": "get_card",
                 "description": (
-                    "Return the full markdown of one concept card by id, including any "
-                    "available source record or visual asset notices."
+                    "Return the full markdown of one card (concept or client memory) by id. "
+                    "Strictly text-only; when visual assets are available and the card links "
+                    "to them, appends a plain-text notice listing those asset ids for "
+                    "inspection with `get_asset`. When source records are available and the "
+                    "card cites resolvable records, appends a bounded plain-text "
+                    "`Available source records` notice listing size, table count, top "
+                    "sections, and technical anchors for inspection with `get_record` or "
+                    "`find_records`."
                 ),
                 "input_schema": {
                     "type": "object",
@@ -674,7 +702,9 @@ class RetrievalToolExecutor:
             {
                 "name": "resolve",
                 "description": (
-                    "Load cards by id plus cross-linked neighbours within bundle limits."
+                    "Load cards by id plus cross-linked neighbours within bundle limits. "
+                    "Optionally pass `query` to rank each card's outgoing links under "
+                    "bundle limits."
                 ),
                 "input_schema": {
                     "type": "object",
@@ -696,7 +726,10 @@ class RetrievalToolExecutor:
             {
                 "name": "find_db_objects",
                 "description": (
-                    "Search database objects (tables, packages, procedures) by name or meaning."
+                    "Search database objects (tables, packages, procedures, ...) by name or "
+                    "by what they mean. Use for schema-level questions (specific "
+                    "tables/columns/keys/logic); then load the returned ids with "
+                    "`get_db_object`, `resolve`, or `get_card`."
                 ),
                 "input_schema": {
                     "type": "object",
@@ -723,8 +756,15 @@ class RetrievalToolExecutor:
             {
                 "name": "find_records",
                 "description": (
-                    "Search ingested source records (documents, mappings, tables, diagrams) "
-                    "for exact values, table rows, or sections."
+                    "Search records: source documents, field mappings, tables, and diagrams, "
+                    "kept whole beside the cards. Use this for an exact value, a table row, "
+                    "a mapped field, or a diagram edge. Hits are ranked in the newest "
+                    "version of each record with a boost for exact technical identifiers of "
+                    "the query. `kind` keeps one of doc, mapping, table, or diagram; "
+                    "`record` keeps one record by its id without `@<version>`; and `card_id` "
+                    "scopes the search to only the source records cited in that card's "
+                    "`sources:` frontmatter (enforcing strict client isolation). Load a hit "
+                    "with `get_record`."
                 ),
                 "input_schema": {
                     "type": "object",
@@ -737,7 +777,14 @@ class RetrievalToolExecutor:
                         },
                         "record": {
                             "type": "string",
-                            "description": "Optional record id without @version.",
+                            "description": "Optional record id without @<version>.",
+                        },
+                        "card_id": {
+                            "type": "string",
+                            "description": (
+                                "Optional card id to scope search to only the source records "
+                                "cited in that card's `sources:` frontmatter."
+                            ),
                         },
                         "limit": {"type": "integer", "description": "Max hits (default 20)."},
                     },
@@ -747,27 +794,68 @@ class RetrievalToolExecutor:
             {
                 "name": "get_record",
                 "description": (
-                    "Read a source record, specific sections/tables, or one element by record id."
+                    "Return one element, multiple elements, or one version of a record by "
+                    "its id: `<namespace>/<doc|mapping|table|diagram>/<name>@<version>"
+                    "[#<element>]`, as `find_records` returns it and as a card cites it in "
+                    "`sources`.\n\n"
+                    "For whole document records (no `#<element>`):\n"
+                    '- `mode="auto"` (default): returns the full clean body (`text`) plus '
+                    "the `sections`/`tables`/`figures` outline (`inline_full: true`) in one "
+                    "call when the body fits within 16 KB (16,384 bytes); otherwise returns "
+                    "the outline with `text_bytes`, `inline_full: false` and a hint to pass "
+                    '`mode="full"` or `sections=[...]`.\n'
+                    '- `mode="full"`: returns paged full document text (`offset`, up to '
+                    "`MAX_CHARS`).\n"
+                    '- `mode="outline"`: returns the outline only.\n\n'
+                    'Pass `sections=["sec-a", "sec-b", "t1"]` on a whole document record to '
+                    "fetch multiple sections and/or tables in requested order within "
+                    "`MAX_CHARS` (reporting any overflow in `truncated_sections`).\n\n"
+                    'For tables (`#t1` or tables in `sections`): `table_format="markdown"` '
+                    "(default) renders compact Markdown pipe tables (a leading `row` column "
+                    "holds the row id) or `- [row id] key: value` bullet lines (2 columns); "
+                    '`table_format="json"` preserves the raw JSON row array.\n\n'
+                    "`newest_versions` says whether a newer version exists. If the answer "
+                    "holds `next_offset`, pass it back as `offset` for the rest. "
+                    "`{--text--}` is a deletion and `{++text++}` an insertion that the "
+                    "source file still tracks."
                 ),
                 "input_schema": {
                     "type": "object",
                     "properties": {
-                        "record_id": {"type": "string", "description": "Record id."},
-                        "offset": {"type": "integer", "description": "Pagination offset."},
+                        "record_id": {
+                            "type": "string",
+                            "description": (
+                                "Record id in `<namespace>/<doc|mapping|table|diagram>/"
+                                "<name>@<version>[#<element>]` format."
+                            ),
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "Pagination offset from a prior `next_offset` (default 0).",
+                        },
                         "mode": {
                             "type": "string",
                             "enum": ["auto", "outline", "full"],
-                            "description": "Whole-document read mode.",
+                            "description": (
+                                "Whole-document read mode: `auto` (default, auto-inlines "
+                                "docs <= 16 KB alongside outline), `outline`, or `full`."
+                            ),
                         },
                         "sections": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Optional list of section/table anchors.",
+                            "description": (
+                                "Optional list of section and/or table anchors (e.g. "
+                                '`["sec-a", "t1"]`) to fetch in one call.'
+                            ),
                         },
                         "table_format": {
                             "type": "string",
                             "enum": ["markdown", "json"],
-                            "description": "Table rendering format.",
+                            "description": (
+                                "Table rendering format: `markdown` (default, compact pipe "
+                                "tables or 2-column bullet lines) or `json` (raw row array)."
+                            ),
                         },
                     },
                     "required": ["record_id"],
@@ -778,7 +866,10 @@ class RetrievalToolExecutor:
             defs.append(
                 {
                     "name": "get_asset",
-                    "description": "Inspect one visual asset (diagram/screenshot) by asset id.",
+                    "description": (
+                        "Inspect one visual asset (PNG, JPEG, WebP, or GIF) by asset id "
+                        "(e.g. `shared/<path>`) as metadata text plus an image block."
+                    ),
                     "input_schema": {
                         "type": "object",
                         "properties": {
@@ -819,6 +910,7 @@ class RetrievalToolExecutor:
                     limit=limit,
                     client=self.client,
                     as_of=args.get("as_of"),
+                    records_dir=self.records_dir or None,
                 )
             )
 
@@ -894,6 +986,8 @@ class RetrievalToolExecutor:
         if name == "find_records":
             query = str(args.get("query") or "")
             limit = int(args.get("limit", 20))
+            raw_card_id = args.get("card_id")
+            scoped_card_id = str(raw_card_id) if raw_card_id is not None else None
             return self._serialize_text(
                 records.find(
                     self.records_dir,
@@ -903,6 +997,8 @@ class RetrievalToolExecutor:
                     kind=args.get("kind"),
                     record=args.get("record"),
                     limit=limit,
+                    card_id=scoped_card_id,
+                    concepts_dir=self.concepts_dir,
                 )
             )
 
@@ -954,6 +1050,71 @@ class RetrievalToolExecutor:
 # -- Live Anthropic Messages HTTP adapter (never prints or logs API keys) ---------------------
 
 
+_EPHEMERAL_CACHE_CONTROL: dict[str, str] = {"type": "ephemeral"}
+
+
+def _with_prompt_cache_breakpoints(
+    *,
+    system: str,
+    messages: Sequence[Mapping[str, Any]],
+    tools: Sequence[Mapping[str, Any]] | None,
+    cache_messages: bool = True,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None]:
+    """Attach Anthropic ephemeral prompt-caching breakpoints without mutating caller inputs."""
+    system_blocks: list[dict[str, Any]] = (
+        [
+            {
+                "type": "text",
+                "text": system,
+                "cache_control": dict(_EPHEMERAL_CACHE_CONTROL),
+            }
+        ]
+        if system
+        else []
+    )
+
+    cached_tools: list[dict[str, Any]] | None = None
+    if tools:
+        cached_tools = [dict(tool) for tool in tools]
+        cached_tools[-1] = {
+            **cached_tools[-1],
+            "cache_control": dict(_EPHEMERAL_CACHE_CONTROL),
+        }
+
+    cached_messages: list[dict[str, Any]] = [dict(msg) for msg in messages]
+    for idx in range(len(cached_messages) - 1, -1, -1):
+        if not cache_messages:
+            break
+        msg = cached_messages[idx]
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            if content:
+                cached_messages[idx] = {
+                    **msg,
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": content,
+                            "cache_control": dict(_EPHEMERAL_CACHE_CONTROL),
+                        }
+                    ],
+                }
+        elif isinstance(content, list) and content:
+            blocks = list(content)
+            last_block = blocks[-1]
+            if isinstance(last_block, Mapping):
+                blocks[-1] = {
+                    **last_block,
+                    "cache_control": dict(_EPHEMERAL_CACHE_CONTROL),
+                }
+                cached_messages[idx] = {**msg, "content": blocks}
+        break
+
+    return system_blocks, cached_messages, cached_tools
+
+
 class AnthropicHTTPClient:
     """Minimal Anthropic Messages API adapter over `httpx`. Never prints or logs the API key."""
 
@@ -986,7 +1147,6 @@ class AnthropicHTTPClient:
         max_tokens: int = DEFAULT_MAX_TOKENS_ANSWER,
         json_schema: dict[str, Any] | None = None,
     ) -> ModelResponse:
-        del json_schema  # Schema is embedded in the judge prompt for universal endpoint support.
         if not self._api_key:
             raise DeepEvalConfigError(
                 "ANTHROPIC_API_KEY is empty. Export ANTHROPIC_API_KEY before running live eval-deep."
@@ -996,14 +1156,21 @@ class AnthropicHTTPClient:
             "anthropic-version": ANTHROPIC_API_VERSION,
             "content-type": "application/json",
         }
+        system_blocks, cached_messages, cached_tools = _with_prompt_cache_breakpoints(
+            system=system,
+            messages=messages,
+            tools=tools,
+            cache_messages=json_schema is None,
+        )
         body: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,
-            "system": system,
-            "messages": messages,
+            "messages": cached_messages,
         }
-        if tools:
-            body["tools"] = tools
+        if system_blocks:
+            body["system"] = system_blocks
+        if cached_tools:
+            body["tools"] = cached_tools
 
         error = "no attempt was made"
         for attempt in range(self._retries):
