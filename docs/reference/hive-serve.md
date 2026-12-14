@@ -294,10 +294,12 @@ for each exact technical identifier of the query that an element holds. The boos
 sheet rows are indexed with every cell in full; only the wire `preview` stays bounded (`_CELL = 200`
 chars per cell, `_PREVIEW = 300` chars for prose). `kind` is `doc`, `mapping`, `table` or `diagram`.
 `record` is a record id without a version. `card_id` restricts search to the source records cited
-in that card's `sources:` frontmatter. A citation names a record and `find_records` searches the
-newest version of it, so `spec@v1` and `spec` both scope to `spec`'s newest version, enforcing strict client isolation: a client card (`clients/<client>/...`) requires that
-exact `client` (otherwise returning `[]`), and a shared card searches only shared records even when
-`client` is set. `limit` is 1 to 100, and 20 by default. Each hit has `id`, `type`, `record`,
+in that card's `sources:` frontmatter. A citation names a record, and `find_records` searches the
+newest version of it, so `spec@v1` and `spec` both scope to the newest version of `spec`. Client
+isolation is strict. A client card (`clients/<client>/...`) needs that exact `client`, and
+otherwise the result is `[]`. A shared card searches only shared records, even when `client` is
+set. A card that is missing, out of scope or cites no record also gives `[]`.
+`limit` is 1 to 100, and 20 by default. Each hit has `id`, `type`, `record`,
 `version`, `title`, optional `client` and `section` (omitted when absent), and a short `preview`
 (a truncated string, or a `{column: value}` mapping for table and sheet rows). A hit with
 `pending_change` holds a tracked change that nobody accepted or rejected. The search does not look
