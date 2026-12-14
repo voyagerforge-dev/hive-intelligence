@@ -12,7 +12,8 @@ release is merged on `main`:
 
 - **One engine, one version, plus a self-hosted reader**:
   [the released distributions](docs/architecture/engine-distribution.md#what-is-released) publish
-  to PyPI from pushed `v*` tags only. Nine PyPI packages live under `tooling/` and ship together.
+  to PyPI from pushed `v*` tags only. Nine PyPI packages live under `tooling/` and ship together (`hive-apispec` and `hive-ingest`
+  join PyPI with their first release).
   The standalone GPU container service [`hive-reader`](docs/reference/hive-reader.md) lives under
   `tooling/hive-reader/` so self-hosted deployments stay self-contained without pulling GPU wheels
   into Python packages.
@@ -69,22 +70,6 @@ release is merged on `main`:
 
 These are the pieces the maintainers are working on or intend to work on next. Each is stated as
 the problem it solves, so a reader can tell when it is done.
-
-### Planned `0.11.0`: local specialist ML layer (ingest-only)
-
-The `0.10.0` deterministic core ships zero local neural embeddings or NLI models. The planned
-`0.11.0` milestone adds two optional, strictly ingest-time local models without adding embeddings
-or models to serving:
-
-- **Ingest-only dense clustering (`BAAI/bge-small-en-v1.5`)**: runs inside `hive-reader` and plugs
-  into `hiveingest.placement.split.Embedder` to improve sub-concept clustering when splitting dense
-  cards. Transient vectors stay in RAM only and are never written to disk or served. CPU-only
-  deployments keep the zero-ML `tfidf_ward` splitter.
-- **Local card verification gate (`hive-ingest verify-cards`)**: checks drafted cards against raw
-  source records using `DeBERTa-v3` on GPU (`hive-reader`) or `DeBERTa-v3-xsmall` int8 ONNX on CPU.
-  It pairs NLI checks with deterministic exact-identifier existence checks. Done when
-  `verify-cards` blocks card writes on exact-identifier failures and high-confidence NLI
-  contradictions while flagging dropped caveats for writer review, with zero change to serving.
 
 ### Generalise the skills' vocabulary
 
