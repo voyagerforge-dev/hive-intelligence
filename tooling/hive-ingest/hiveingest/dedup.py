@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
+from itertools import combinations
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -20,7 +21,6 @@ from pypdf import PdfReader
 
 from hiveingest.credentials import named_like_keys
 from hiveingest.detect import PACKAGE_PART_BYTES
-from hiveingest.document.pdf_clean import normalize_spaced_identifiers
 from hiveingest.document.probe import decoded
 from hiveingest.names import shown
 from hiveingest.registry import AMBIGUOUS, CLAIMED
@@ -297,7 +297,7 @@ def _read_pdf_text(path: Path) -> str | None:
                     total += len(text)
                     if total >= _MAX_EXTRACTED_CHARS:
                         break
-        return normalize_spaced_identifiers("\n".join(parts))
+        return "\n".join(parts)
     except Exception:  # noqa: BLE001 - scan must never fail on quirky PDF bytes
         return None
     finally:
@@ -318,7 +318,7 @@ def read_scan_text(path: Path, fmt: str) -> str | None:
             return _read_docx_text(path)
         if fmt == "pdf":
             return _read_pdf_text(path)
-    except OSError:
+    except Exception:  # noqa: BLE001 - scan must never fail on quirky document bytes
         return None
     return None
 
@@ -353,27 +353,29 @@ def scan_near_duplicates(
     if not (0.0 < threshold <= 1.0):
         raise ValueError(f"near-duplicate threshold must be in (0, 1], got {threshold}")
     signatures: list[DocumentSignature] = []
+    unread: dict[str, list[str]] = {}
     for entry in entries:
         if not _eligible_entry(entry):
             continue
         relative = str(entry["path"])
         fmt = str(entry["format"])
         text = read_scan_text(root / relative, fmt)
-        if not text:
-            continue
-        digest = entry.get("sha256")
-        sig = signature(
-            relative,
-            text,
-            sha256=str(digest) if isinstance(digest, str) else None,
-        )
+        digest = str(entry["sha256"]) if isinstance(entry.get("sha256"), str) else None
+        sig = signature(relative, text, sha256=digest) if text else None
         if sig is not None:
             signatures.append(sig)
+        elif digest is not None:
+            unread.setdefault(digest, []).append(relative)
 
     pairs = find_near_duplicates(signatures, threshold=threshold)
+    for held in unread.values():
+        pairs.extend(
+            NearDuplicate(left, right, 1.0, 0, True) for left, right in combinations(sorted(held), 2)
+        )
+    pairs.sort(key=lambda item: (-item.jaccard, item.left, item.right))
     return {
         "threshold": threshold,
-        "checked": len(signatures),
+        "checked": len(signatures) + sum(len(held) for held in unread.values() if len(held) > 1),
         "count": len(pairs),
         "pairs": [
             {

@@ -213,6 +213,43 @@ def test_scan_flags_identical_non_latin_documents(tmp_path):
     assert pair["exact"] is True
 
 
+def test_byte_identical_documents_with_too_little_text_are_still_exact_duplicates(tmp_path):
+    folder = tmp_path / "ingest"
+    for space in ("space-a", "space-b", "space-c"):
+        b.write(folder / space / "note.md", "Short note.\n")
+    b.write(folder / "space-a" / "other.md", "Another short note.\n")
+
+    store = JobStore(tmp_path / "jobs")
+    nd = scan_folder(folder, store)["near_duplicates"]
+
+    assert nd["count"] == 3
+    assert {(p["left"], p["right"]) for p in nd["pairs"]} == {
+        ("space-a/note.md", "space-b/note.md"),
+        ("space-a/note.md", "space-c/note.md"),
+        ("space-b/note.md", "space-c/note.md"),
+    }
+    assert all(p["exact"] is True and p["jaccard"] == 1.0 for p in nd["pairs"])
+
+
+def test_a_document_that_the_reader_cannot_parse_does_not_abort_the_scan(tmp_path, monkeypatch):
+    from hiveingest import dedup
+
+    def refuse(self, data):
+        raise AssertionError("malformed marked section")
+
+    monkeypatch.setattr(dedup._HtmlText, "feed", refuse)
+    folder = tmp_path / "ingest"
+    b.write(folder / "space-a" / "page.html", "<html><body><p>" + "word " * 20 + "</p></body></html>")
+    b.write(folder / "space-b" / "guide.md", "# Guide\n\n" + "step " * 20 + "\n")
+
+    store = JobStore(tmp_path / "jobs")
+    summary = scan_folder(folder, store)
+
+    assert summary["files"] == 2
+    assert summary["near_duplicates"]["count"] == 0
+    assert summary["near_duplicates"]["checked"] == 1
+
+
 def _shingle_set(prefix: str) -> frozenset[str]:
     return frozenset(f"{prefix}{i:03d} word" for i in range(60))
 
