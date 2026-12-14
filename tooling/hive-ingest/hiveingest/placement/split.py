@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-import yaml
 from hivegen.records import (
     DOC,
     TEXT,
@@ -34,12 +33,14 @@ from hivegen.records import (
     Unresolved,
     Version,
     doc_body_bytes,
+    is_concept_card,
     parse_id,
     record_roots,
     strip_frontmatter,
 )
 from hivegen.records import MIN_SUBSTANTIVE_DOC_BYTES as _MIN_SUBSTANTIVE_DOC_BYTES
 
+from hiveingest.credentials import holds_credentials
 from hiveingest.jobs import Job, JobStore
 from hiveingest.ladder import DUPLICATE, NEW_CONCEPT
 from hiveingest.names import shown
@@ -51,6 +52,7 @@ from hiveingest.placement.corpus import (
     Corpus,
     PlacementError,
     Scope,
+    read_card,
 )
 
 DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD = 6
@@ -61,10 +63,6 @@ _MAX_DOC_REPRESENTATION_CHARS = 2000
 _MAX_SECTION_TITLES = 8
 _MAX_TFIDF_FEATURES = 2048
 _MAX_SLUG_CHARS = 40
-_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-_FRONT_MATTER = re.compile(
-    r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL
-)
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9]+")
 
@@ -263,15 +261,22 @@ def source_doc_from_version(
     )
 
 
+def _safe(text: str) -> bool:
+    """Whether text is non-empty and does not read like a credential."""
+    return bool(text.strip()) and not holds_credentials([text])
+
+
 def document_representation(doc: SourceDoc) -> str:
     """Deterministic text representation (`title + top 8 sections + first 2,000 body chars`)."""
     parts: list[str] = []
-    if doc.title.strip():
+    if _safe(doc.title):
         parts.append(doc.title.strip())
-    sections = [s.strip() for s in doc.section_titles[:_MAX_SECTION_TITLES] if s.strip()]
+    sections = [s.strip() for s in doc.section_titles[:_MAX_SECTION_TITLES] if _safe(s)]
     if sections:
         parts.append(" | ".join(sections))
-    body = strip_frontmatter(doc.text()).strip()
+    body = "\n".join(
+        line for line in strip_frontmatter(doc.text()).splitlines() if _safe(line)
+    ).strip()
     if body:
         parts.append(body[:_MAX_DOC_REPRESENTATION_CHARS])
     if not parts:
@@ -542,6 +547,7 @@ def _parent_slug_tokens(parent_id: str) -> set[str]:
 def _distinctive_terms(
     clusters: Sequence[list[int]],
     docs: Sequence[SourceDoc],
+    texts: Sequence[str],
     parent_tokens: set[str],
     *,
     max_terms: int = 3,
@@ -549,9 +555,10 @@ def _distinctive_terms(
     """Pick top distinctive unigram terms for each cluster deterministically."""
     doc_unigrams: list[set[str]] = []
     title_unigrams: list[set[str]] = []
-    for doc in docs:
-        doc_unigrams.append(set(_tokenize(document_representation(doc))))
-        heading_text = f"{doc.title} {' '.join(doc.section_titles[:_MAX_SECTION_TITLES])}"
+    for doc, text in zip(docs, texts, strict=True):
+        doc_unigrams.append(set(_tokenize(text)))
+        headings = [doc.title, *doc.section_titles[:_MAX_SECTION_TITLES]]
+        heading_text = " ".join(h for h in headings if _safe(h))
         title_unigrams.append(set(_tokenize(heading_text)))
 
     total_clusters = len(clusters)
@@ -694,7 +701,7 @@ def plan_split(
         key=lambda members: (-len(members), substantive[members[0]].record),
     )
     parent_tokens = _parent_slug_tokens(parent_id)
-    cluster_terms = _distinctive_terms(ordered_clusters, substantive, parent_tokens)
+    cluster_terms = _distinctive_terms(ordered_clusters, substantive, texts, parent_tokens)
 
     used_slugs: dict[str, int] = {}
     children: list[ChildConcept] = []
@@ -798,21 +805,11 @@ def _card_cited_doc_ids(front: Mapping[str, object]) -> list[RecordId]:
     return found
 
 
-def _read_card_front(path: Path) -> dict[str, object]:
+def _read_card_front(path: Path, card_id: str, client: str | None) -> dict[str, object]:
     try:
-        text = path.read_text(encoding="utf-8")
-        found = _FRONT_MATTER.match(text)
-        front = yaml.load(found[1], Loader=_LOADER) if found else None
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return read_card(path, card_id, client, None).front
+    except PlacementError:
         return {}
-    return front if isinstance(front, dict) else {}
-
-
-def _is_concept_card(front: Mapping[str, object], client: str | None) -> bool:
-    raw_type = front.get("type")
-    if isinstance(raw_type, str) and raw_type.strip():
-        return raw_type.strip().casefold() == "concept"
-    return client is None
 
 
 def _collect_job_target_docs(
@@ -848,13 +845,13 @@ def _collect_job_target_docs(
             client = card.client
             parent_title: str | None = card.title
         elif chosen in card_paths and card_paths[chosen].is_file():
-            front = _read_card_front(card_paths[chosen])
+            front = _read_card_front(card_paths[chosen], chosen, job_client)
             client = job_client
             raw_title = front.get("title")
             parent_title = str(raw_title).strip() if isinstance(raw_title, str) else None
         else:
             continue
-        if not _is_concept_card(front, client):
+        if not is_concept_card(front, client):
             continue
         record_ids = [*_card_cited_doc_ids(front), *grouped[chosen]]
         docs = [
@@ -1024,7 +1021,7 @@ def plan_corpus_splits(
             job_scope = held.scope(str(saved["scope"])) if isinstance(saved.get("scope"), str) else None
 
     chosen_scope, cards = _scoped_cards(held, scope)
-    cards = [c for c in cards if _is_concept_card(c.front, c.client)]
+    cards = [c for c in cards if is_concept_card(c.front, c.client)]
     if job_scope is not None and chosen_scope is not None and job_scope != chosen_scope:
         raise PlacementError(
             f"job {job_id} places in scope {job_scope.name!r}, not {chosen_scope.name!r}"

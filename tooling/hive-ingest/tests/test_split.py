@@ -580,6 +580,31 @@ def test_plan_splits_refuses_unreadable_saved_job_settings(tmp_path, capsys, hel
     assert "placement.json" in capsys.readouterr().err
 
 
+def test_credential_lines_of_a_body_never_reach_plan_labels():
+    secret = "3fa8c9d2e4b7"
+    docs = [
+        split.make_source_doc(
+            f"widgets/doc/billing-{i}",
+            title=f"Billing {i}",
+            body=_substantive_body(f"billing {i}", ["invoice", "ledger", "settlement"]),
+        )
+        for i in range(6)
+    ]
+    docs.append(
+        split.make_source_doc(
+            "widgets/doc/payment-gateway",
+            title="Payment Gateway",
+            body=f"api_key = {secret}\n" + _substantive_body("gateway", ["gateway", "payment"]),
+        )
+    )
+
+    plan = split.plan_split("widgets/platform", docs)
+
+    assert plan.fan_in_exceeded is True
+    assert secret not in json.dumps(plan.to_dict())
+    assert secret not in split.document_representation(docs[-1])
+
+
 def test_default_splitter_matches_its_dense_embedder_form():
     docs = _synthetic_topics()
 

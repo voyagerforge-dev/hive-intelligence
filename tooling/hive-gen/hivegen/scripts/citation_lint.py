@@ -24,6 +24,7 @@ from hivegen.records import (
     Unresolved,
     doc_body_bytes,
     ids_in,
+    is_concept_card,
     parse_id,
     record_roots,
     require_shared_records,
@@ -80,13 +81,6 @@ def _front_and_references(path: Path) -> tuple[dict[str, object], list[str]]:
     items = sources if isinstance(sources, list) else [sources]
     refs = (item.get("ref") if isinstance(item, dict) else item for item in items)
     return front_map, [ref.strip() for ref in refs if isinstance(ref, str)]
-
-
-def _is_concept_card(front: dict[str, object], client: str | None) -> bool:
-    raw_type = front.get("type")
-    if isinstance(raw_type, str) and raw_type.strip():
-        return raw_type.strip().casefold() == "concept"
-    return client is None
 
 
 def _count_substantive_docs(
@@ -184,7 +178,7 @@ def lint(
         cited = sum([_check(library, card, ref, report) for ref in refs])
         report.citations += cited
         report.citing += bool(cited)
-        if _is_concept_card(front, client):
+        if is_concept_card(front, client):
             substantive, stubs = _count_substantive_docs(
                 library, refs, min_substantive_bytes=min_substantive_bytes,
             )

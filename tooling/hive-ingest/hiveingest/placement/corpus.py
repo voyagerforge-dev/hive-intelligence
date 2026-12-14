@@ -90,7 +90,7 @@ class Card:
         return bool(self.front.get("open_items")) or bool(_OPEN_QUESTION.search(self.text))
 
 
-def _card(path: Path, card_id: str, client: str | None, product: str | None) -> Card:
+def read_card(path: Path, card_id: str, client: str | None, product: str | None) -> Card:
     try:
         text = path.read_text(encoding="utf-8")
         found = _FRONT_MATTER.match(text)
@@ -137,7 +137,7 @@ class Corpus:
                     or not path.resolve().is_relative_to(base)):
                 continue
             product = relative.parts[0] if len(relative.parts) > 1 else None
-            card = _card(path, relative.with_suffix("").as_posix(), None, product)
+            card = read_card(path, relative.with_suffix("").as_posix(), None, product)
             if card.front.get("status") != "draft":
                 yield card
 
@@ -150,7 +150,7 @@ class Corpus:
                             base):
                         continue
                     card_id = f"{CLIENTS}/{path.relative_to(base).with_suffix('').as_posix()}"
-                    card = _card(path, card_id, client, None)
+                    card = read_card(path, card_id, client, None)
                     if card.front.get("status") != "draft":
                         yield card
 

@@ -124,6 +124,14 @@ def strip_frontmatter(text: str) -> str:
     return text[match.end():] if match is not None else text
 
 
+def is_concept_card(front: Mapping[str, Any], client: str | None) -> bool:
+    """Whether a card is a concept card: its `type`, or, with none, whether it is outside a client."""
+    raw_type = front.get("type")
+    if isinstance(raw_type, str) and raw_type.strip():
+        return raw_type.strip().casefold() == "concept"
+    return client is None
+
+
 def doc_body_bytes(version: Version) -> int:
     """UTF-8 byte length of a document record's frontmatter-stripped body."""
     if version.kind != DOC:
