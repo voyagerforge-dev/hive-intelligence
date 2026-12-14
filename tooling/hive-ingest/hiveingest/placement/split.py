@@ -1038,7 +1038,17 @@ def plan_corpus_splits(
         job = store.load(job_id)
         settings_path = store.directory / job_id / _SETTINGS
         if settings_path.is_file():
-            saved = json.loads(settings_path.read_text(encoding="utf-8"))
+            try:
+                saved = json.loads(settings_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise PlacementError(
+                    f"the saved settings {_SETTINGS} of job {job_id} cannot be read: "
+                    f"{type(error).__name__}"
+                ) from error
+            if not isinstance(saved, dict):
+                raise PlacementError(
+                    f"the saved settings {_SETTINGS} of job {job_id} are not an object"
+                )
             if scope is None and isinstance(saved.get("scope"), str):
                 scope = saved["scope"]
             job_scope = held.scope(str(saved["scope"])) if isinstance(saved.get("scope"), str) else None

@@ -561,6 +561,19 @@ def test_unreadable_saved_corpus_is_reported_as_unchecked_not_within_cap(tmp_pat
     assert waiting["fan_in_unchecked"]
 
 
+@pytest.mark.parametrize("held", ["{not json", "[1, 2]"])
+def test_plan_splits_refuses_unreadable_saved_job_settings(tmp_path, capsys, held):
+    store, root, job = _vendor_job(tmp_path)
+    (store.directory / job / "placement.json").write_text(held, encoding="utf-8")
+
+    with pytest.raises(PlacementError, match="placement.json"):
+        split.plan_corpus_splits(root, store=store, job_id=job)
+
+    code = main(["--jobs-dir", str(store.directory), "plan-splits", str(root), "--job", job])
+    assert code != 0
+    assert "placement.json" in capsys.readouterr().err
+
+
 def test_default_splitter_matches_its_dense_embedder_form():
     docs = _synthetic_topics()
 
