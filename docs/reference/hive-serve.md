@@ -878,6 +878,16 @@ An unparseable-but-present judge reply still scores `unscored` and does **not** 
 run. The same holds for the selector: a reply this cannot parse, or one naming only unknown ids,
 is a genuine retrieval miss measured by `select_hit` and `bundle_hit`.
 
+**`select_empty` joined them on 2026-09-06.** The selector was excluded until then, on the
+reasoning that a selector returning nothing is just a retrieval miss. DeepSeek V4 Flash 0731,
+measured as a candidate selection default in a trial over real selection prompts, failed to
+produce usable `card_ids` lists: some responses were empty and others used a different JSON schema.
+This guard catches the empty responses - the harness scored them as retrieval misses and reported
+a collapse it had never observed, the same shape of false zero the answer and judge guards already
+existed to prevent. Wrong-schema replies are not covered and are not meant to be: a wrong-schema
+reply is an unparseable selection naming no card ids, which stays a genuine retrieval miss by the
+rule above.
+
 ### Multi-turn raw-source evaluation (`eval-deep`)
 
 `deep_eval.py` (`hiveserve eval-deep` / `python -m hiveserve.deep_eval`) runs multi-turn assistant
@@ -891,16 +901,6 @@ circuit breaker, per-turn and per-scenario tool-call caps, path-traversal checks
 `raw_source_refs`, and `empty_model_roles` / malformed-judge refusal after writing `results.jsonl`,
 `summary.json`, and `report.md` (with `card_vs_raw_source_gaps`). See
 [evaluating a corpus](../guides/evaluating-a-corpus.md) for the scenario schema and CLI options.
-
-**`select_empty` joined them on 2026-09-06.** The selector was excluded until then, on the
-reasoning that a selector returning nothing is just a retrieval miss. DeepSeek V4 Flash 0731,
-measured as a candidate selection default in a trial over real selection prompts, failed to
-produce usable `card_ids` lists: some responses were empty and others used a different JSON schema.
-This guard catches the empty responses - the harness scored them as retrieval misses and reported
-a collapse it had never observed, the same shape of false zero the answer and judge guards already
-existed to prevent. Wrong-schema replies are not covered and are not meant to be: a wrong-schema
-reply is an unparseable selection naming no card ids, which stays a genuine retrieval miss by the
-rule above.
 
 ## Internals
 

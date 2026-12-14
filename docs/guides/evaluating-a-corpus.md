@@ -148,6 +148,16 @@ A silent model failure is an absent measurement, not a low score:
 - If the assistant returns an empty reply on any turn, or the judge returns an empty reply on any
   scenario, the harness records the role in `empty_model_roles`, persists all output files, prints
   a diagnostic naming the role, and exits with status `1`.
+- An API failure is not retried unless it is a 429, a 5xx or a transport error. The harness stops
+  that scenario's remaining turns, records the HTTP status and the provider's error message in
+  `answer_error` or `judge_api_error`, and repeats the first message in `summary.json`
+  (`model_errors`) and in the diagnostic.
+- If the assistant keeps requesting tools until the round limit for a turn, the turn is recorded as
+  `rounds_exhausted`. That is not an empty reply: the scenario cannot pass, and the count appears
+  in `summary.json`, but the run does not fail.
+- The harness derives each dimension's `pass` (score of 4 or more), `hallucination_count` (the
+  length of `hallucinations`) and `overall_pass` (all dimensions pass and no hallucinations) from
+  the judge's scores and list. It does not trust the judge's own values for them.
 - If the judge returns malformed or incomplete JSON, the harness records `judge_error`, marks the
   scenario `overall_pass: false` (never passing on an error), persists all output files, and exits
   with status `1`.

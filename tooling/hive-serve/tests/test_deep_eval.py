@@ -902,6 +902,162 @@ def test_malformed_judge_json_never_passes(tmp_path, bad_reply):
     assert exc.value.code == 1
 
 
+def test_judge_self_reported_pass_and_count_are_derived_not_trusted():
+    dims = deep_eval.DEFAULT_SCORED_DIMENSIONS
+    reply = _valid_verdict(score=5, hallucinations=["invented endpoint /v9/foo"])
+    reply["hallucination_count"] = 0
+    reply["overall_pass"] = True
+    reply["dimensions"][dims[0]] = {"score": 2, "pass": True, "reason": "weak"}
+
+    verdict, is_empty, err = parse_judge_verdict(json.dumps(reply), dims)
+
+    assert (is_empty, err) == (False, None)
+    assert verdict is not None
+    assert verdict["hallucination_count"] == 1
+    assert verdict["dimensions"][dims[0]]["pass"] is False
+    assert verdict["overall_pass"] is False
+
+
+def test_judge_verdict_with_all_dimensions_passing_and_no_hallucinations_passes():
+    reply = _valid_verdict(score=4)
+    reply["overall_pass"] = False
+    verdict, _, err = parse_judge_verdict(json.dumps(reply), deep_eval.DEFAULT_SCORED_DIMENSIONS)
+    assert err is None
+    assert verdict is not None
+    assert verdict["overall_pass"] is True
+
+
+def test_http_client_reports_non_retryable_api_error_without_retrying(monkeypatch):
+    calls: list[int] = []
+
+    def _fake_post(url, *, headers, json, timeout):
+        calls.append(1)
+        return httpx.Response(
+            404,
+            json={"type": "error", "error": {"type": "not_found_error", "message": "model: nope"}},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+    monkeypatch.setattr(deep_eval.time, "sleep", lambda _s: None)
+    client = AnthropicHTTPClient("sk-ant-test", "nope", base_url="https://api.example.invalid")
+
+    resp = client.create(system="s", messages=[{"role": "user", "content": "hi"}])
+
+    assert len(calls) == 1
+    assert resp.stop_reason == "error"
+    assert resp.text == ""
+    assert resp.error == "HTTP 404: model: nope"
+
+
+def test_http_client_retries_rate_limit_and_server_errors_then_succeeds(monkeypatch):
+    statuses = [429, 503]
+
+    def _fake_post(url, *, headers, json, timeout):
+        request = httpx.Request("POST", url)
+        if statuses:
+            return httpx.Response(statuses.pop(0), json={"error": {"message": "busy"}}, request=request)
+        return httpx.Response(
+            200,
+            json={"stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}], "usage": {}},
+            request=request,
+        )
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+    monkeypatch.setattr(deep_eval.time, "sleep", lambda _s: None)
+    client = AnthropicHTTPClient("sk-ant-test", "m", base_url="https://api.example.invalid")
+
+    resp = client.create(system="s", messages=[{"role": "user", "content": "hi"}])
+
+    assert resp.error is None
+    assert resp.text == "ok"
+
+
+def test_http_client_with_empty_api_key_refuses_on_first_call_not_construction():
+    client = AnthropicHTTPClient("  ", "m")
+    with pytest.raises(deep_eval.DeepEvalConfigError, match="ANTHROPIC_API_KEY"):
+        client.create(system="s", messages=[{"role": "user", "content": "hi"}])
+
+
+def test_api_error_is_recorded_stops_the_scenario_and_is_named_by_the_refusal(tmp_path, capsys):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "apierr.jsonl",
+        [
+            {
+                "id": "x-01",
+                "title": "API error",
+                "turns": ["First?", "Second?"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM(
+        "typo-model",
+        [ModelResponse(text="", stop_reason="error", error="HTTP 404: model: typo-model")],
+    )
+    res = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "out-apierr",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))]),
+    )
+    row = res["results"][0]
+    assert len(ans.calls) == 1
+    assert row["answer_error"] == "HTTP 404: model: typo-model"
+    assert row["turns"][0]["error"] == "HTTP 404: model: typo-model"
+    assert len(row["turns"]) == 1
+    assert row["overall_pass"] is False
+    assert res["summary"]["model_errors"] == {"answer": "HTTP 404: model: typo-model"}
+    with pytest.raises(SystemExit):
+        refuse_if_failed(res["summary"])
+    assert "HTTP 404: model: typo-model" in capsys.readouterr().err
+
+
+def test_round_exhaustion_is_not_an_empty_model_and_never_passes(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "exhaust.jsonl",
+        [
+            {
+                "id": "r-01",
+                "title": "Round exhaustion",
+                "turns": ["Question?"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    looping = [
+        ModelResponse(
+            text="",
+            tool_calls=(ToolUseCall(f"c{i}", "find_concepts", {"query": "calibration"}),),
+            stop_reason="tool_use",
+        )
+        for i in range(3)
+    ]
+    ans = StubLLM("claude-sonnet-5-5", looping)
+    res = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "out-exhaust",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))]),
+        max_tool_calls_per_turn=1,
+    )
+    row = res["results"][0]
+    assert len(ans.calls) == 3
+    assert row["rounds_exhausted"] is True
+    assert row["turns"][0]["rounds_exhausted"] is True
+    assert row["answer_empty"] is False
+    assert row["overall_pass"] is False
+    assert res["summary"]["rounds_exhausted"] == 1
+    assert empty_model_roles(res["summary"]) == []
+    assert res["summary"]["failed"] is False
+
+
 # -- 6. Path-traversal refusal & pre-flight corpus validation ---------------------------------
 
 

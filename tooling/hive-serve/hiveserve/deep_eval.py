@@ -100,6 +100,7 @@ CACHE_READ_FACTOR = 0.10
 _DIMENSION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,63}$")
 _CLIENT_NAME_RE = re.compile(r"^[^/\\.\x00][^/\\\x00]*$")
 _VALID_SEVERITIES = ("low", "medium", "high")
+PASS_SCORE_MIN = 4
 _EMPTY_MODEL_ROLES = ("answer", "judge")
 
 
@@ -133,6 +134,7 @@ class ModelResponse:
     stop_reason: str = "end_turn"
     usage: TokenUsage = field(default_factory=TokenUsage)
     raw_content: tuple[dict[str, Any], ...] = ()
+    error: str | None = None
 
 
 class DeepEvalLLM(Protocol):
@@ -975,12 +977,7 @@ class AnthropicHTTPClient:
         retries: int = 3,
         backoff_s: float = 2.0,
     ) -> None:
-        key = api_key.strip()
-        if not key:
-            raise DeepEvalConfigError(
-                "ANTHROPIC_API_KEY is empty. Export ANTHROPIC_API_KEY before running live eval-deep."
-            )
-        self._api_key = key
+        self._api_key = api_key.strip()
         self.model = model
         self._url = base_url.rstrip("/") + "/v1/messages"
         self._timeout = timeout_s
@@ -1000,6 +997,10 @@ class AnthropicHTTPClient:
         json_schema: dict[str, Any] | None = None,
     ) -> ModelResponse:
         del json_schema  # Schema is embedded in the judge prompt for universal endpoint support.
+        if not self._api_key:
+            raise DeepEvalConfigError(
+                "ANTHROPIC_API_KEY is empty. Export ANTHROPIC_API_KEY before running live eval-deep."
+            )
         headers = {
             "x-api-key": self._api_key,
             "anthropic-version": ANTHROPIC_API_VERSION,
@@ -1014,17 +1015,37 @@ class AnthropicHTTPClient:
         if tools:
             body["tools"] = tools
 
+        error = "no attempt was made"
         for attempt in range(self._retries):
+            retryable = True
             try:
                 resp = httpx.post(self._url, headers=headers, json=body, timeout=self._timeout)
                 resp.raise_for_status()
-                payload = resp.json()
-                return _parse_anthropic_response(payload)
-            except (httpx.HTTPError, ValueError, KeyError):
-                if attempt + 1 >= self._retries:
-                    return ModelResponse(text="", tool_calls=(), stop_reason="error")
-                time.sleep(self._backoff * (attempt + 1))
-        return ModelResponse(text="", tool_calls=(), stop_reason="error")
+                return _parse_anthropic_response(resp.json())
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                error = f"HTTP {status}: {_api_error_message(exc.response)}"
+                retryable = status == 429 or status >= 500
+            except httpx.HTTPError as exc:
+                error = f"{type(exc).__name__}: {exc}"
+            except (ValueError, KeyError, TypeError) as exc:
+                error = f"unreadable response ({type(exc).__name__}: {exc})"
+                retryable = False
+            if not retryable or attempt + 1 >= self._retries:
+                break
+            time.sleep(self._backoff * (attempt + 1))
+        return ModelResponse(text="", tool_calls=(), stop_reason="error", error=error[:500])
+
+
+def _api_error_message(resp: httpx.Response) -> str:
+    try:
+        body = resp.json()
+        message = body["error"]["message"]
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    except (ValueError, KeyError, TypeError):
+        pass
+    return (resp.text or "").strip()[:300] or "no error body"
 
 
 def _parse_anthropic_response(payload: Mapping[str, Any]) -> ModelResponse:
@@ -1157,8 +1178,10 @@ def build_judge_schema(dimensions: Sequence[str]) -> dict[str, Any]:
 def build_judge_system_prompt(suite: SuiteConfig) -> str:
     dim_lines = []
     for idx, dim in enumerate(suite.scored_dimensions, start=1):
-        desc = suite.dimension_descriptions.get(dim, "Score 1-5 and pass/fail (>=4 passes).")
-        dim_lines.append(f"{idx}. {dim}: {desc} Score 1-5 and pass/fail (>=4 passes).")
+        desc = suite.dimension_descriptions.get(
+            dim, f"Score 1-5 and pass/fail (>={PASS_SCORE_MIN} passes)."
+        )
+        dim_lines.append(f"{idx}. {dim}: {desc} Score 1-5 and pass/fail (>={PASS_SCORE_MIN} passes).")
     schema_text = json.dumps(build_judge_schema(suite.scored_dimensions), indent=2)
     return (
         f"You are a strict ground-truth auditor grading a multi-turn conversation over the "
@@ -1218,15 +1241,13 @@ def parse_judge_verdict(
             return None, False, f"dimension {dim!r} pass must be a boolean"
         if not isinstance(reason, str):
             return None, False, f"dimension {dim!r} reason must be a string"
-        parsed_dims[dim] = {"score": score, "pass": passed, "reason": reason}
+        parsed_dims[dim] = {"score": score, "pass": score >= PASS_SCORE_MIN, "reason": reason}
 
     raw_halluc = data.get("hallucinations")
     if not isinstance(raw_halluc, list) or not all(isinstance(h, str) for h in raw_halluc):
         return None, False, "judge JSON `hallucinations` must be a list of strings"
     halluc_count = data.get("hallucination_count")
-    if halluc_count is None:
-        halluc_count = len(raw_halluc)
-    elif not _is_strict_int(halluc_count) or halluc_count < 0:
+    if halluc_count is not None and (not _is_strict_int(halluc_count) or halluc_count < 0):
         return None, False, "judge JSON `hallucination_count` must be a non-negative integer"
 
     raw_gaps = data.get("card_vs_raw_source_gaps")
@@ -1258,10 +1279,10 @@ def parse_judge_verdict(
 
     verdict = {
         "dimensions": parsed_dims,
-        "hallucination_count": halluc_count,
+        "hallucination_count": len(raw_halluc),
         "hallucinations": list(raw_halluc),
         "card_vs_raw_source_gaps": parsed_gaps,
-        "overall_pass": overall_pass,
+        "overall_pass": not raw_halluc and all(d["pass"] for d in parsed_dims.values()),
         "overall_summary": overall_summary,
     }
     return verdict, False, None
@@ -1372,16 +1393,20 @@ def run_scenario(
     calls_this_scenario = 0
     capped_tool_calls = 0
     answer_empty = False
+    answer_error: str | None = None
+    rounds_exhausted = False
     cost_start = spend.total
 
     for turn_idx, user_prompt in enumerate(scenario["turns"], start=1):
         messages.append({"role": "user", "content": user_prompt})
         turn_tools: list[str] = []
         turn_answer = ""
+        turn_error: str | None = None
+        turn_exhausted = False
         calls_this_turn = 0
         max_rounds = max_tool_calls_per_turn + 2
 
-        for _round in range(max_rounds):
+        for round_idx in range(max_rounds):
             spend.check()
             resp = answer_llm.create(
                 system=system_prompt,
@@ -1390,13 +1415,18 @@ def run_scenario(
                 max_tokens=max_tokens_answer,
             )
             spend.charge(answer_llm.model, resp.usage)
+            if resp.error:
+                turn_error = resp.error
+                break
             assistant_blocks = _assistant_blocks_from_response(resp)
             if assistant_blocks:
                 messages.append({"role": "assistant", "content": assistant_blocks})
 
+            turn_answer = (resp.text or "").strip()
             if not resp.tool_calls or resp.stop_reason != "tool_use":
-                turn_answer = (resp.text or "").strip()
                 break
+            if round_idx + 1 >= max_rounds:
+                turn_exhausted = True
 
             tool_result_blocks: list[dict[str, Any]] = []
             for tc in resp.tool_calls:
@@ -1463,9 +1493,11 @@ def run_scenario(
                 )
             messages.append({"role": "user", "content": tool_result_blocks})
 
-        turn_is_empty = not turn_answer.strip()
+        turn_is_empty = not turn_answer and not turn_exhausted
         if turn_is_empty:
             answer_empty = True
+        if turn_exhausted:
+            rounds_exhausted = True
         turn_logs.append(
             {
                 "turn": turn_idx,
@@ -1474,8 +1506,13 @@ def run_scenario(
                 "tool_calls": calls_this_turn,
                 "tools": turn_tools,
                 "empty": turn_is_empty,
+                "rounds_exhausted": turn_exhausted,
+                "error": turn_error,
             }
         )
+        if turn_error:
+            answer_error = turn_error
+            break
 
     # Grade the conversation directly against the verbatim raw sources.
     spend.check()
@@ -1493,7 +1530,9 @@ def run_scenario(
 
     hallucinations = list(verdict["hallucinations"]) if verdict else []
     gaps = list(verdict["card_vs_raw_source_gaps"]) if verdict else []
-    overall_pass = bool(verdict["overall_pass"]) if verdict and not answer_empty else False
+    overall_pass = (
+        bool(verdict["overall_pass"]) if verdict and not answer_empty and not rounds_exhausted else False
+    )
 
     return {
         "id": scenario["id"],
@@ -1518,7 +1557,10 @@ def run_scenario(
         "turns": turn_logs,
         "tool_trace": tool_trace,
         "answer_empty": answer_empty,
+        "answer_error": answer_error,
+        "rounds_exhausted": rounds_exhausted,
         "judge_empty": judge_empty,
+        "judge_api_error": jresp.error,
         "judge_error": judge_error,
         "verdict": verdict,
         "hallucinations": hallucinations,
@@ -1573,6 +1615,11 @@ def summarize_results(
     answer_empty_n = sum(1 for r in results if r.get("answer_empty"))
     judge_empty_n = sum(1 for r in results if r.get("judge_empty"))
     judge_error_n = sum(1 for r in results if r.get("judge_error"))
+    rounds_exhausted_n = sum(1 for r in results if r.get("rounds_exhausted"))
+    model_errors = {
+        role: next((str(r[key]) for r in results if r.get(key)), None)
+        for role, key in (("answer", "answer_error"), ("judge", "judge_api_error"))
+    }
 
     summary: dict[str, Any] = {
         "corpus_name": suite.corpus_name,
@@ -1595,7 +1642,9 @@ def summarize_results(
         "total_tool_calls": sum(int(r.get("total_tool_calls") or 0) for r in results),
         "capped_tool_calls": sum(int(r.get("capped_tool_calls") or 0) for r in results),
         "answer_empty": answer_empty_n,
+        "rounds_exhausted": rounds_exhausted_n,
         "judge_empty": judge_empty_n,
+        "model_errors": {role: msg for role, msg in model_errors.items() if msg},
         "judge_errors": judge_error_n,
         "budget_exceeded": budget_exceeded,
         "halted_reason": halted_reason,
@@ -1974,10 +2023,15 @@ def refuse_if_failed(summary: Mapping[str, Any]) -> None:
     failures = empty_model_roles(summary)
     for role, count in failures:
         model_name = summary.get(f"{role}_model", "?")
+        cause = (summary.get("model_errors") or {}).get(role)
         print(
             f"[eval-deep] FAILED: the {role} model ({model_name!r}) returned nothing on "
             f"{count} of {summary['scenarios_completed']} completed scenario(s). "
-            "Check ANTHROPIC_API_KEY, model availability, and provider quota.",
+            + (
+                f"First API error: {cause}"
+                if cause
+                else "Check ANTHROPIC_API_KEY, model availability, and provider quota."
+            ),
             file=sys.stderr,
             flush=True,
         )
@@ -2094,48 +2148,15 @@ def run_cli(
             if args.out is not None
             else Path(s.okf_data_dir) / "deep-eval" / scenarios_path.stem
         )
-        scenario_ids = (
-            [x.strip() for x in args.ids.split(",") if x.strip()] if args.ids else None
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        base_url = (
+            os.environ.get("ANTHROPIC_BASE_URL", DEFAULT_ANTHROPIC_BASE).strip()
+            or DEFAULT_ANTHROPIC_BASE
         )
-
-        # Pre-validate suite, scenarios, corpus paths, and raw sources BEFORE checking API keys.
-        if args.max_tool_calls_per_turn < 1:
-            raise DeepEvalConfigError("--max-tool-calls-per-turn must be >= 1")
-        if args.max_tool_calls_per_scenario < 1:
-            raise DeepEvalConfigError("--max-tool-calls-per-scenario must be >= 1")
-        validated_client = validate_client_name(args.client)
-        suite = load_suite_config(args.suite_config, scenarios_path=scenarios_path)
-        SpendTracker(cap=args.max_spend, reserve=args.spend_reserve, prices=suite.prices)
-        scenarios = load_scenarios(scenarios_path, client=validated_client)
-        if scenario_ids:
-            want = set(scenario_ids)
-            scenarios = [sc for sc in scenarios if sc["id"] in want]
-            if not scenarios:
-                raise DeepEvalConfigError(f"no scenarios matched --ids={args.ids!r}")
-        _, effective_clients, rdir_str, _ = _validate_eval_roots(
-            concepts_dir=s.concepts_dir,
-            records_dir=s.records_dir,
-            clients_dir=s.clients_dir,
-            assets_dir=s.assets_dir,
-            client=validated_client,
-            scenarios=scenarios,
-        )
-        for sc in scenarios:
-            load_raw_sources(
-                sc["raw_source_refs"],
-                records_dir=rdir_str,
-                clients_dir=effective_clients,
-                client=validated_client,
-                corpus_root=args.corpus_root,
-            )
-
-        if answer_llm is None or judge_llm is None:
-            api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-            base_url = os.environ.get("ANTHROPIC_BASE_URL", DEFAULT_ANTHROPIC_BASE).strip() or DEFAULT_ANTHROPIC_BASE
-            if answer_llm is None:
-                answer_llm = AnthropicHTTPClient(api_key, args.answer_model, base_url=base_url)
-            if judge_llm is None:
-                judge_llm = AnthropicHTTPClient(api_key, args.judge_model, base_url=base_url)
+        if answer_llm is None:
+            answer_llm = AnthropicHTTPClient(api_key, args.answer_model, base_url=base_url)
+        if judge_llm is None:
+            judge_llm = AnthropicHTTPClient(api_key, args.judge_model, base_url=base_url)
 
         result = run_deep_eval(
             scenarios_path=scenarios_path,
@@ -2146,8 +2167,8 @@ def run_cli(
             assets_dir=s.assets_dir,
             corpus_root=args.corpus_root,
             suite_config_path=args.suite_config,
-            client=validated_client,
-            scenario_ids=scenario_ids,
+            client=args.client,
+            scenario_ids=args.ids.split(",") if args.ids else None,
             answer_llm=answer_llm,
             judge_llm=judge_llm,
             max_spend=args.max_spend,
