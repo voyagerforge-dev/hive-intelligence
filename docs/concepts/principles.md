@@ -72,8 +72,8 @@ credential files and archives containing them before any handler sees them.
 and refuses to publish on any unparsed item or residual key. `hive-dbparse` enforces a
 [verification gate](../reference/hive-dbparse.md#the-verification-gate). `hive-serve` fails closed
 on unreadable `held-back.txt` deny lists in `ASSETS_DIR` and refuses overlapping asset directories
-at startup. `hiveserve eval-deep` refuses empty model roles and client-scope violations before
-spending tokens. `hive-zendesk` (deprecated) warns when a source truncates its result set instead
+at startup. `hiveserve eval-deep` refuses client-scope violations before any model call. It also
+exits non-zero, after it writes its output, when a model role returned nothing. `hive-zendesk` (deprecated) warns when a source truncates its result set instead
 of treating a short page as the end. Configuration that names an address has no default, because a
 plausible-looking default fails later and against the wrong host.
 

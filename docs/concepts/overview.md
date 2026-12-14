@@ -22,7 +22,7 @@ statement was true, current, and applicable here.
 ## The approach
 
 Hive inverts the order. Instead of indexing raw files and hoping a ranker sorts them out, it turns
-source material into **cards** and **records**. Each concept card explains one reviewed idea, stays
+source material into **cards** and **records**. Each concept card explains one reviewed idea, should stay
 under 40 KB, and lives as plain markdown in git. Exact source content (documents, field mappings,
 tables, and diagrams) lives beside cards as structured records that cards cite by id. Optional
 visual assets (flat diagrams, screenshots, and floorplans) live outside git under `ASSETS_DIR` and

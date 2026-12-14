@@ -334,7 +334,7 @@ when a newer record version changed a cited element.
 Concept cards stay focused and small so retrieval bundles remain legible and accurate:
 
 - **40 KB card discipline:** Keep each concept card well below the default `MAX_CHARS` bundle
-  budget (40,000 characters). Cards near or above 40 KB crowd out neighbours during `resolve`.
+  budget (40,000 characters). Cards near or above that size crowd out neighbours during `resolve`.
   Split oversized cards into a parent hub card and focused child sub-concept cards.
 - **6-document source fan-in cap:** `hive-ingest` enforces a default soft cap of **6 substantive
   source documents** per concept card (`DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD = 6`). Multiple

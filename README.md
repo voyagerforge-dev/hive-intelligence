@@ -19,7 +19,7 @@ reason over.
 ## What it can do
 
 - **Cards, records, visual assets, and typed links.** Each concept card holds one reviewed idea in
-  git. Each card stays under 40 KB and carries a stable path-derived id. Cards connect through a
+  git. Each card should stay under 40 KB and carries a stable path-derived id. Cards connect through a
   7-kind light ontology (`stored_in`, `exposed_by`, `configured_by`, `diagnosed_by`, `contradicts`,
   `part_of`, `needs`). Exact source content (documents, field mappings, tables, and diagrams) sits
   beside cards as structured [records](docs/reference/hive-serve.md#records). Concept cards have a
