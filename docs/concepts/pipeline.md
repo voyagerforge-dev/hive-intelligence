@@ -120,47 +120,92 @@ fallback / abstention split applies). See
 
 ## Assistant ingest and records (`hive-ingest`)
 
-**Goal:** account for every file in a folder, extract checked, secret-masked **records** (exact
-source content), map what a corpus lacks, and propose where each element belongs - without writing
-a concept card. The only corpus write is the API `dbobject` cards that `apispec` puts in its `--out`
-folder.
+**Goal:** account for every file in a folder, extract checked, secret-masked **records**, map
+corpus gaps, and propose where each element belongs. Paired with
+[`hive-reader`](../reference/hive-reader.md), this path makes zero pre-writing LLM calls.
+`hive-ingest` never writes concept-card prose. Its only corpus writes are API `dbobject` cards
+from `apispec --out` and, only with `build-links --apply`, the `links:` frontmatter block.
 
-**Packages:** `tooling/hive-ingest` (module `hiveingest`, CLI/MCP `hiveingest`) and
+**Packages and services:** `tooling/hive-ingest` (module `hiveingest`, CLI/MCP `hiveingest`),
+`tooling/hive-reader` (self-hosted container service behind `--reader-url`), and
 `tooling/hive-apispec` (module `hiveapispec`, CLI `hiveapispec`).
 
-1. **Scan, credentials and file ledger (`scan` / `scan_folder`).** Walks every entry without
-   following symlinks, hashes content, excludes credential files (and ZIP archives or Office
-   packages containing one) before any handler sees them, detects format by content, asks the
-   handler registry, applies optional `hive-ingest-routing.toml` pins, and enforces a ledger gate.
-2. **Escalation ladder (`decide`, `pending`, `answer`, `queue`, `settle`).** Settles ambiguous
-   files, diagram pictures/edges/transcriptions, grey-zone bloat passages, spreadsheet header/title
-   questions and placement choices in order: deterministic code -> Jev (key-gated System
-   One) -> the assistant session -> a person queue (`disagreement`, `failed-check`, `card-override`,
-   `unhandled-file`). A bloat passage that Jev does not settle stays in its record, decided by code.
-   `decide` and `place` need the [Jev key](../reference/hive-ingest.md#the-jev-key)
-   once a question reaches Jev. Without it the command stops with `no Jev key`, and that question
-   does not reach the assistant.
-3. **Exact records (`extract`, `extract-sheets`, `diagrams`, `apispec`).**
-   - **Document records**: Docling reads DOCX, PPTX, PDF, HTML, Markdown and plain text, preserving
-     DOCX tracked changes as CriticMarkup, recovering pictures Docling drops, masking secrets as
-     `[masked]`, checking output against an independent source count, and removing bloat with a
-     restorable removal list (`hiveingest restore`).
+### Seed runs, grow runs, and the no-LLM-before-card-writing boundary
+
+Hive distinguishes two ingest modes:
+
+- **Seed run:** the first substantial run for a new corpus or subject, with no prior cards or
+  published decision records. Code, local `hive-reader` classifiers, and calibrated Jev settle
+  routing, picture triage, table grids, screenshot reading, and keep-only boilerplate. Unsure
+  placements defer directly to `pending_changes` so the card writer selects the target and drafts
+  the card in one pass. The resulting cards and published `decisions.jsonl` become the corpus
+  reference point.
+- **Grow run:** any subsequent run adding new documents, updates, memories, or corrections on top
+  of existing corpus content. Run `hiveingest build-reference` to compile published
+  `decisions.jsonl` files into a compact per-kind reference index (zero raw text, OCR prose,
+  file paths, or secrets). Then pass `--reference` to `diagrams`, `decide`, and `place`.
+
+When `--reader-url` points at `hive-reader`, `decide` disables the pre-writing LLM by default
+(`--no-prewriting-llm`). Local CLIP triages pictures, and PaddleOCR-VL-1.6 plus PP-DocLayoutV3
+reads tables and screenshots. Flat diagrams save as `labels-only` records with `#edges` marked as
+a gap (paired with on-demand `get_asset`). Unsure boilerplate stays kept (`bloat-safe-keep`).
+Unsure handler and sheet questions go to the person queue, and unsure geometric edges stay marked
+`unverified`. Only the card-writing step uses an LLM.
+
+### How the ingest steps work
+
+1. **Scan, SimHash near-duplicates, credentials, and file ledger (`scan` / `scan_folder`).**
+   `scan` walks every entry without following symlinks and hashes content. It excludes credential
+   files (including inside ZIP archives and Office packages) before any handler sees them. It
+   detects formats by content, routing unencrypted MySQL `information_schema.COLUMNS` `.xlsx`
+   workbooks to `dbobject`, and applies optional `hive-ingest-routing.toml` pins. It flags exact
+   and near-duplicate pairs using 64-bit SimHash (`blake2b`) and exact shingle Jaccard similarity
+   (default 0.85) without deleting any file. Finally, it enforces a ledger gate.
+2. **Decision-record reuse and calibrated Jev ladder (`build-reference`, `decide`, `replay-calibrate`, `queue`, `settle`).**
+   In a grow run, `--reference` matches durable content fingerprints under strict authority order
+   (`person > claude > jev > code`). Fingerprints include exact SHA-256, 64-bit dHash for
+   pictures, 64-band MinHash for boilerplate, and canonical hashes for other kinds. Higher
+   authority and person `restore` corrections cancel stale lower-authority answers; near or
+   perceptual matches settle only non-destructive choices (`keep` for bloat, `content` for
+   pictures). Remaining open questions run through deterministic code, local CLIP (if configured),
+   and calibrated Jev. `decide` and `place` require an exact calibrated Jev model id (default
+   `jev-1.13.0`) with per-kind confidence floors and `alone` allowlists. Boilerplate is strictly
+   keep-only (`bloat-safe-keep`), and transcribed-text review never settles `wrong` alone. Measure
+   candidate Jev releases offline with `hiveingest replay-calibrate` (20-item zero-disagreement bar
+   per kind). Nine standing rules settle recurring disagreements automatically; only
+   `disagreement`, `failed-check`, `card-override`, and `unhandled-file` reach the person queue.
+3. **Exact records and PDF cleaning (`extract`, `extract-sheets`, `diagrams`, `apispec`).**
+   - **Document records**: Docling (via `hive-reader` or local fallback) reads DOCX, PPTX, PDF,
+     HTML, Markdown, and plain text. Pinned `.json` files extract verbatim into code-block records
+     without Docling. DOCX tracked changes stay as CriticMarkup, and browser-PDF exports clean
+     code gutters and spaced technical identifiers (`pdf_clean.py`). Secrets mask as `[masked]`,
+     and `record.yaml` precomputes `text_bytes` and up to 8 technical `anchors`. Bloat is removed
+     with a restorable removal list (`hiveingest restore`).
    - **Mapping and table records**: native XLSX/CSV readers preserve every cell, formula, format,
-     link, comment and hidden row/column, keeping each field and its mapping values in one row,
+     link, comment, and hidden row or column. Each field stays in one row with its mapping values,
      verified against a second read.
-   - **Diagram records**: code reads VSDX and PPTX shapes/connectors and EMF/WMF text; the
-     assistant transcribes unread pictures, verified by OCR label checks and edge/text review.
-   - **API specifications**: `hive-apispec` turns OpenAPI 3, JSON Schema, XSD, WSDL and Postman
-     collections/environments into `dbobject` cards with secret redaction and an independent
-     round-trip check. They are reached through `find_db_objects` or by card id, not
-     `find_records` or `get_record`.
-4. **Gap map and placement (`gaps`, `place`, `changes`, `write`).** `gaps` scans the corpus for
-   missing/thin taxonomy topics, API gaps, open questions, eval gaps and uncited/unheld records.
-   `place` proposes which card (or new concept) each record element belongs in, and the assistant
-   writes proposed `fill a gap`, `extend` or `correct` changes - then drafts cards through the
+   - **Diagram and screenshot records**: code reads VSDX and PPTX shapes/connectors and EMF/WMF
+     text. With `hive-reader`, local CLIP triages pictures, and PaddleOCR-VL-1.6 extracts table
+     grids and reads screenshots via `Spotting:` with deterministic chrome stripping. The reader
+     accepts only `finish_reason == "stop"` and falls back to Docling OCR otherwise. Flat diagrams
+     save as `labels-only` records.
+   - **API specifications**: `hive-apispec` turns OpenAPI 3, JSON Schema, XSD, WSDL, and Postman
+     files into `dbobject` cards. It applies secret redaction and an independent round-trip check.
+     Callers reach these cards through `find_db_objects` or by card id.
+4. **Gap map, placement completeness, split planning, and typed links (`gaps`, `place`, `plan-splits`, `changes`, `write`, `build-links`).**
+   `gaps` scans the corpus for missing or thin taxonomy topics, API gaps, open questions, eval
+   gaps, and uncited records. `place` offers secret-masked card body excerpts (omitting code blocks
+   and withholding credential-like cards). Any element Jev does not settle goes directly to
+   `pending_changes`, so the card writer picks the target and writes the change in one pass.
+   `coverage`, `place`, and `write` report `extracted_records`, `placed_records`,
+   `placement_complete`, and `unplaced_documents` so partial placement cannot silently pass. When
+   a concept exceeds 6 substantive documents (ignoring stubs under 400 bytes), `plan-splits`
+   generates zero-ML TF-IDF Ward split plans with zero persisted embeddings. `build-links` proposes deterministic 7-kind typed links (`--apply` writes only
+   `links:`). Assistants draft cards and file them through the
    [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant) for human review.
 
-Module-level detail: [hive-ingest reference](../reference/hive-ingest.md) and
+Module-level detail: [hive-ingest reference](../reference/hive-ingest.md),
+[hive-reader reference](../reference/hive-reader.md), and
 [hive-apispec reference](../reference/hive-apispec.md).
 
 ## Stage 1: document preparation
@@ -782,13 +827,33 @@ versus plan versus teach* belongs with the agent.
 | Work ledger | `start_objective`, `list_objectives`, `get_objective`, `append_entry`, `set_status`, `record_quiz_result` |
 | Personal memory | `remember`, `recall`, `forget`, `promote` |
 
-`find_db_objects` is **LLM-free**, the same family as `recall`: keyword matching over
-each product's `db/manifest.jsonl`, ranked by where a word is found and how rare it is, filterable by
-kind or module. Find an object by
-name, or by what it means through its verbatim `COMMENT ON` text, then read the exact schema.
+`find_db_objects` is **LLM-free**, in the same family as `recall`. It runs keyword matching over
+each product's `db/manifest.jsonl`, filterable by kind or module. Find an object by name or by its
+verbatim `COMMENT ON` text, then read the exact schema.
 
-`find_records` and `get_record` read [records](../reference/hive-serve.md#records), the exact content
-of source files. They call no model.
+### Two-tier card-to-record and visual-asset serving
+
+`hive-serve` keeps cards small and fast to scan while giving assistants direct access to exact
+source detail and images on demand:
+
+- **Exact-identifier recall (`find_concepts`):** `find_concepts` combines BM25F field scoring with
+  `hivegen.exact_index.ExactIdentifierIndex`. When `RECORDS_DIR` (or client records under
+  `CLIENTS_DIR`) is set, technical identifiers from each card's newest cited records propagate onto
+  the card under strict client isolation. Querying an exact parameter, table, hook, or endpoint
+  ranks the owning card directly.
+- **Card-to-record bridge (`get_card` notice + `get_record` + card-scoped `find_records`):**
+  `get_card` stays strictly text-only. It appends a bounded `Available source records` notice (at
+  most 2,500 bytes and 12 records) showing size, table count, top sections, and technical anchors.
+  When `ASSETS_DIR` is set, it also appends an `Available visual assets` notice. `get_record`
+  returns whole documents up to 16 KB inline in one call (`mode="auto"`). It also fetches multiple
+  sections and tables (`sections=["sec-a", "t1"]`) and renders compact Markdown pipe tables or
+  key-value bullets preserving row anchor IDs. `find_records(query, card_id=...)` scopes
+  exact-identifier and full table key-value search to the records cited by one card, with
+  TTL-debounced `stat()` caching and strict client isolation.
+- **On-demand visual assets (`get_asset`):** Raw image binaries live outside git under `ASSETS_DIR`.
+  `get_asset` returns JSON metadata plus native MCP `ImageContent` (PNG, JPEG, WebP, or GIF up to
+  3.75 MiB). It enforces fail-closed `held-back.txt` deny lists, magic-byte MIME verification, and
+  strict client scope isolation.
 
 > **`/healthz` does not check the corpus.** A service with a stale or empty mount answers
 > `{"ok":true}` while serving nothing. Alert on the card-count gauge; see

@@ -44,11 +44,11 @@ bloat, and it picks the [place](#placement) of an element.
 ```bash
 pip install vf-hive-ingest
 hiveingest scan /path/to/ingest-folder
-hiveingest decide <job>
-hiveingest --docling-url http://127.0.0.1:5001 extract <job> --namespace acme
+hiveingest --reader-url http://127.0.0.1:5002 decide <job>
+hiveingest --reader-url http://127.0.0.1:5002 extract <job> --namespace acme
 hiveingest extract-sheets <job>
-hiveingest diagrams <job>
-hiveingest decide <job>
+hiveingest --reader-url http://127.0.0.1:5002 diagrams <job>
+hiveingest --reader-url http://127.0.0.1:5002 decide <job>
 hiveingest coverage <job>
 ```
 
@@ -99,7 +99,7 @@ A command that refuses prints the reason and exits with a nonzero status.
 Register the server with your MCP client. For Claude Code:
 
 ```bash
-claude mcp add hive-ingest -- hiveingest --docling-url http://127.0.0.1:5001 serve
+claude mcp add hive-ingest -- hiveingest --reader-url http://127.0.0.1:5002 serve
 ```
 
 | Tool | Arguments | Returns |
@@ -1026,7 +1026,8 @@ the counts for all records of the job under `sheets`.
 ## Docling
 
 `hive-ingest` supports a unified remote reader (`--reader-url`, `--reader-api-key-file`), such as
-the self-hosted [`hive-reader`](../../tooling/hive-reader/README.md) service in this repository.
+the self-hosted [`hive-reader`](hive-reader.md) service
+([`tooling/hive-reader/README.md`](../../tooling/hive-reader/README.md)).
 It stays backwards-compatible with `--docling-url` and `--docling-api-key-file`.
 
 The client probes `GET /capabilities` first to read advertised features (`docling`, `clip`, `paddleocr_vl`) and pinned model versions.
@@ -1429,7 +1430,7 @@ Its reason is `Swagger 2.0: hive-apispec reads OpenAPI 3 only`.
 An ordinary spreadsheet is `ambiguous` after the scan, because the scan does not read its data rows.
 During detection, code reads only the first worksheet header rows of `.xlsx` workbooks with bounded streaming reads that refuse `<!DOCTYPE`.
 When a worksheet header holds `TABLE_SCHEMA`, `TABLE_NAME`, `COLUMN_NAME` and `DATA_TYPE`, detection names it `information-schema-xlsx`.
-The `dbobject` handler then claims it with `certain`.
+The `dbobject` handler then claims it with `certain`, ready for [`hivedbparse --info-schema`](hive-dbparse.md#mysql-information_schemacolumns-imports).
 An encrypted workbook that opens with Excel's default password stays `xlsx`, because `hivedbparse` cannot decrypt it.
 The [ladder](#the-escalation-ladder) settles ordinary spreadsheets, and [`extract-sheets`](#mapping-and-table-records) reads them.
 
@@ -1752,7 +1753,8 @@ prints the same summary and writes nothing. A second run settles nothing more.
 
 ### Reusing published decision records
 
-Later ingest runs can reuse settled answers from published decision records.
+In a **grow run** (an incremental run on an existing corpus), `hive-ingest` reuses settled answers
+from published **seed run** or grow-run records.
 Pass `--reference PATH` to `decide`, `diagrams` or `place`.
 In MCP, pass the absolute `reference` argument to `decide`, `extract_diagrams` or `place_record`.
 Without `--reference`, the engine keeps its default behavior and uses only the local picture cache.

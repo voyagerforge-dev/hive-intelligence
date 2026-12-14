@@ -10,23 +10,71 @@ That last point is the one to read twice.
 ```bash
 CONCEPTS_DIR=/path/to/corpus/concepts \
 CLIENTS_DIR=/path/to/corpus/clients \
+RECORDS_DIR=/path/to/corpus/sources \
+ASSETS_DIR=/path/to/external-assets \
 LEDGER_DSN=postgresql://user:password@host:5432/hive_ledger \
 uv run hiveserve serve --http     # or --stdio for MCP
 ```
 
-`--http` serves REST and MCP over HTTP. `--stdio` is MCP over stdio, which is what most desktop
-and editor agents speak directly. Neither starts without `LEDGER_DSN`, unless `TOOL_PROFILE` is
-`retrieval`, which serves the retrieval tools alone and opens no ledger - see
+`--http` serves REST and MCP over HTTP. `--stdio` is MCP over stdio, which most desktop and editor
+agents speak directly. Neither starts without `LEDGER_DSN`, unless `TOOL_PROFILE` is `retrieval`,
+which serves the eight retrieval tools alone and opens no ledger - see
 [a remote connector](#a-remote-connector).
 
-`CLIENTS_DIR` is optional: leave it empty to disable client memory and client records entirely.
-`RECORDS_DIR` is optional too: set it to serve shared [records](../reference/hive-serve.md#records)
-through `find_records` and `get_record`; if set, it must name a directory holding at least one
-product record folder or the server refuses to start. `ASSETS_DIR` is optional as well: set it to
-an external image folder to enable [visual assets](../reference/hive-serve.md#visual-assets) via
-`get_asset` and plain-text notices on `get_card`. `CONCEPTS_DIR` is required and has no
-default - see [configuration](../reference/configuration.md#concepts_dir-has-no-default) for why it
-lost the one it had, and [the table](../reference/configuration.md#hive-serve) for the full set.
+- **`CONCEPTS_DIR` (required):** has no default. The server refuses to start unless it names an
+  existing directory - see [configuration](../reference/configuration.md#concepts_dir-has-no-default).
+- **`CLIENTS_DIR` (optional):** leave empty to disable client memory, issue cards, and client
+  records entirely.
+- **`RECORDS_DIR` (optional):** set to serve shared [records](../reference/hive-serve.md#records)
+  through `find_records`, `get_record`, `get_card` notices, and exact-identifier propagation on
+  `find_concepts`. If set, it must hold at least one product record folder or the server refuses
+  to start.
+- **`ASSETS_DIR` (optional):** set to an external image folder **outside** the corpus git
+  repository to enable [visual assets](../reference/hive-serve.md#visual-assets) via `get_asset`
+  and plain-text notices on `get_card`. The server refuses to start if `ASSETS_DIR` is not a
+  directory or overlaps `CONCEPTS_DIR`, `CLIENTS_DIR`, or `RECORDS_DIR`.
+
+See [the configuration table](../reference/configuration.md#hive-serve) for every setting.
+
+## Two-tier serving: cards, records, and visual assets
+
+`hive-serve` keeps concept cards fast and compact while letting an assistant drill into exact
+source records and images on demand:
+
+1. **Exact-identifier recall (`find_concepts`):** `find_concepts` scores cards with BM25F plus
+   `hivegen.exact_index.ExactIdentifierIndex`. When `RECORDS_DIR` (or client records under
+   `CLIENTS_DIR`) is set, technical identifiers from each card's newest cited records propagate
+   onto the card. Strict client isolation prevents shared cards from receiving client-record
+   identifiers. Querying an exact parameter key, error code, hook path, table name, or endpoint
+   ranks the owning card directly.
+2. **Card notices (`get_card`):** `get_card` always returns plain text only, never inline images.
+   - When records are configured and a card cites resolvable records in `sources:`, `get_card`
+     appends a bounded `Available source records` notice. The notice caps at 2,500 bytes and 12
+     records, showing size, table count, top sections, and technical anchors. Shared cards
+     advertise only shared records; client cards advertise shared records plus that exact client's
+     records.
+   - When `ASSETS_DIR` is set and a card links to valid images in `assets:` or `sources[].asset`,
+     `get_card` appends an `Available visual assets` notice listing non-held-back ids.
+3. **Ergonomic record reads (`get_record`):**
+   - For whole document records (no `#<element>`), `mode="auto"` is the default. When the body is
+     at most 16 KB (16,384 bytes), it returns full clean text plus the outline in one call. Larger
+     documents return the outline with `text_bytes`, `inline_full: false`, and a hint to pass
+     `mode="full"` (paged up to `MAX_CHARS`) or `sections=[...]`.
+   - Pass `sections=["sec-a", "sec-b", "t1"]` to fetch multiple sections and tables in one call
+     within `MAX_CHARS`.
+   - For tables (`#t1` or tables in `sections`), `table_format="markdown"` is the default. It
+     renders compact Markdown pipe tables with a leading `row` id column, or `- [row_id] key:
+     value` lines for two-column tables. Pass `table_format="json"` for raw JSON row arrays.
+4. **Card-scoped record search (`find_records`):** Pass `card_id="<card-id>"` to restrict
+   `find_records` to the newest versions of the records cited by that card. Client isolation is
+   strict: a client card (`clients/<client>/...`) requires that exact `client`, and a shared card
+   searches only shared records even when `client` is set. Table rows are indexed across every
+   key-value cell in full, with TTL-debounced `stat()` caching.
+5. **On-demand visual inspection (`get_asset`):** Multimodal assistants call `get_asset(asset_id,
+   client?)` when a diagram, screenshot, or floorplan needs visual inspection. It returns JSON
+   metadata plus native MCP `ImageContent` (PNG, JPEG, WebP, or GIF up to 3.75 MiB). It enforces
+   fail-closed `held-back.txt` deny lists, magic-byte MIME verification, path containment, and
+   strict client isolation.
 
 ## What a deployment looks like
 
@@ -248,12 +296,12 @@ whether it is read-only, an additive write or a destructive one;
 | Tool | Does | Declared |
 |---|---|---|
 | `list_concepts` | the lean index, optionally filtered by product or client | read-only |
-| `find_concepts` | ranked keyword search | read-only |
-| `get_card` | one card by id | read-only |
-| `resolve` | a bundle, with corrections attached | read-only |
+| `find_concepts` | BM25F + exact-identifier search (with cited-record exact-ID propagation) | read-only |
+| `get_card` | one text-only card by id, plus bounded notices for available source records and visual assets | read-only |
+| `resolve` | a bundle (query-ranked links when `query` is given), with approved corrections attached | read-only |
 | `find_db_objects` | search the database-object tier, which is excluded from the index | read-only |
-| `find_records` | keyword search over [records](../reference/hive-serve.md#records): the exact content of source files | read-only |
-| `get_record` | one section, row, mapping row or diagram element by its record id | read-only |
+| `find_records` | exact-ID and keyword search over [records](../reference/hive-serve.md#records), optionally scoped to one `card_id` | read-only |
+| `get_record` | whole document (`mode="auto"` inline up to 16 KB), `sections=[...]`, or one element with Markdown/KV tables | read-only |
 | `get_asset` | one verified [visual asset](../reference/hive-serve.md#visual-assets) (metadata text plus image block) by asset id | read-only |
 
 **Work ledger**

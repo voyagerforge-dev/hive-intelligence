@@ -49,7 +49,7 @@ flagged where they appear.
 | `CLIENTS_DIR` | empty | client-scoped cards and [records](hive-serve.md#records). Leave empty to disable client memory and client records entirely; never a startup refusal |
 | `RECORDS_DIR` | empty | shared [records](hive-serve.md#records), one folder for each product, for `find_records`, `get_record` and `get_card` source-record notices. Empty means no shared records. A value that is not a directory, or holds no record in a product folder, refuses at startup. The records of a client are under `CLIENTS_DIR` and need no setting |
 | `ASSETS_DIR` | empty | external [visual assets](hive-serve.md#visual-assets) outside the corpus Git repository, for `get_asset` and `get_card` asset notices. Empty disables visual asset serving cleanly. A value that is not a directory, or that equals, contains or sits inside `CONCEPTS_DIR`, `CLIENTS_DIR` or `RECORDS_DIR`, refuses at startup |
-| `EVAL_DIR` | empty | labelled eval sets, used by `run_eval` and `python -m hiveserve.calibrate`. No default: they ship with a corpus |
+| `EVAL_DIR` | empty | labelled eval sets and scenario packs, used by `run_eval`, `hiveserve eval-deep`, and `python -m hiveserve.calibrate`. No default: they ship with a corpus |
 | `LEDGER_DSN` | empty | **required** by the default `full` tool profile, and not read under `retrieval`. Postgres for the objective and memory ledger. **Not in git**: back it up |
 | `OKF_DATA_DIR` | `./.data` | non-ledger scratch, including `run_eval` reports and the default `hiveserve eval-deep` output (`deep-eval/<set-name>`) |
 | `HOST` | `127.0.0.1` | loopback by default, deliberately |
@@ -68,6 +68,8 @@ flagged where they appear.
 | `JUDGE_MODEL` | `deepseek/deepseek-v4-pro` | evaluation harness only |
 | `BIFROST_TIMEOUT_S` | `300` | |
 | `BIFROST_TEMPERATURE` | empty | sampling temperature for the chat calls. **Empty sends `0`**, as the engine always did. **`omit` (any case) sends no `temperature` field**: set it for a model that rejects the field, such as `claude-sonnet-5-5` and `claude-opus-5-5`, whose endpoint answers HTTP 400 "`temperature` is deprecated for this model". A number sends that number. Anything else is refused, naming the setting. Evaluation harness only |
+| `ANTHROPIC_API_KEY` | unset | Anthropic Messages API key for `hiveserve eval-deep` only (read from the environment, not `config.py`). Never used on the serving path |
+| `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | optional Messages API base URL for `hiveserve eval-deep` only (read from the environment, not `config.py`) |
 | `TYPESAFE_API_KEY` | empty | **the entire on/off switch for the optional semantic layer**. Empty means keyless, LLM-free, byte-for-byte as without it; setting it turns the layer on. See [semantic layer](hive-serve.md#semantic-layer-optional-off-by-default) |
 | `SYSTEMONE_MODEL` | `jev-1.13.0` | the System One model id, an **opaque identifier** passed through to the service as `model` - versioned ids and aliases both work exactly as the service accepts them. `jev-1.13.0` is the built-in calibration posture, not a retrieval-quality claim (see [semantic layer](hive-serve.md#semantic-layer-optional-off-by-default)); any other id needs `SYSTEMONE_CALIBRATED_MODELS` before its judgments may influence decisions |
 | `FACET_TAXONOMY_PATH` | empty | closed facet taxonomy (YAML) the query is routed against. Empty drops the facet-bucket arm of the candidate union |
@@ -320,7 +322,8 @@ hive-prep's `DOCLING_BASE`.
 
 A standalone container service, not a PyPI package: no `config.py`. Settings are read once from the
 environment by `hive_reader/settings.py`, and [`.env.example`](../../tooling/hive-reader/.env.example)
-is what an operator copies. See [the service README](../../tooling/hive-reader/README.md).
+is what an operator copies. See [the hive-reader reference](hive-reader.md) and
+[the service README](../../tooling/hive-reader/README.md).
 
 | Variable | Default | Notes |
 |---|---|---|

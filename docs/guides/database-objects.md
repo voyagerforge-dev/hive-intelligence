@@ -1,20 +1,37 @@
 # Database objects
 
-`hive-dbparse` turns database schemas into cards. No model is involved at any point.
+`hive-dbparse` turns database schemas into `dbobject` cards. No model is involved at any point.
 
-```bash
-cd tooling/hive-dbparse
-uv run hivedbparse --src /path/to/ddl --out /path/to/output
-```
+`hive-dbparse` supports two mutually exclusive inputs:
 
-Options: `--src` is the DDL tree root, `--out` is where cards and the manifest go, and
-`--limit-modules` caps files per dialect and kind for a smoke run.
+1. **Oracle and DB2 DDL trees (`--src`):** parses SQL files with a dialect-aware AST parser.
+   ```bash
+   cd tooling/hive-dbparse
+   uv run hivedbparse --src /path/to/ddl --out /path/to/output --product <product>
+   ```
+   Pass `--limit-modules N` to cap files per dialect and kind during a smoke run.
+2. **MySQL `information_schema.COLUMNS` `.xlsx` workbooks (`--info-schema`):** streams rows using
+   Python's standard library (`zipfile` and `xml.etree.ElementTree.iterparse`). It refuses
+   `<!DOCTYPE` and oversized XML members, and writes one `dbobject` card per table under
+   `<out>/tables/<schema>/<table>.md`.
+   ```bash
+   cd tooling/hive-dbparse
+   uv run hivedbparse --info-schema /path/to/export.xlsx --out /path/to/output \
+     --product <product> --snapshot <label>
+   ```
+   System schemas (`information_schema`, `mysql`, `performance_schema`, `sys`) and scratch sheets
+   without the four required catalog headers (`TABLE_SCHEMA`, `TABLE_NAME`, `COLUMN_NAME`,
+   `DATA_TYPE`) are skipped automatically. `--snapshot` tags frontmatter, title, tags, and
+   `manifest.jsonl` without changing the card id, so re-importing a newer snapshot updates table
+   cards in place. See [the MySQL import reference](../reference/hive-dbparse.md#mysql-information_schemacolumns-imports).
 
-Oracle and DB2 DDL dialects are supported. Parsing is done with a SQL AST parser, so what lands in a
-card is what the DDL says.
+## Automatic routing during `hive-ingest`
 
-A MySQL `information_schema.COLUMNS` workbook is the other input. It has its own options and card
-content: see [the MySQL import](../reference/hive-dbparse.md#mysql-information_schemacolumns-imports).
+When `hiveingest scan` sees an unencrypted `.xlsx` workbook with `TABLE_SCHEMA`, `TABLE_NAME`,
+`COLUMN_NAME`, and `DATA_TYPE` headers, it classifies the file as `information-schema-xlsx`. The
+`dbobject` handler claims it with `certain`. Run `hivedbparse --info-schema` on those claimed
+workbooks to emit the table cards into `concepts/<product>/db/`. Encrypted workbooks stay ordinary
+`xlsx` files because `hivedbparse` does not decrypt spreadsheets.
 
 ## Why no model
 

@@ -7,12 +7,13 @@ stores keep knowledge and work state apart.
 This is the shape of the system in one page. For the long form, with every gate and the layers on
 top, read [the pipeline end to end](pipeline.md).
 
-On the active route, `hive-ingest` turns raw files into checked, secret-masked records and proposes
-where elements belong; an assistant files drafts and corrections through the Hive App connector,
-reviewers approve them before publication into git, and `hive-serve` reads the corpus to an agent.
-The older scripted pipeline (`hive-prep` feeding `hive-gen`'s
-[deprecated model stages](../reference/hive-gen.md#deprecated-model-stages)) remains documented
-below for existing consumers:
+On the active route, `hive-ingest` and optional self-hosted [`hive-reader`](../reference/hive-reader.md)
+turn raw files into checked, secret-masked records and placement proposals with no LLM before card
+writing. An assistant writes card drafts and corrections through the Hive App connector. Reviewers
+approve them before publication into git. `hive-serve` then reads cards, source records, and
+optional external visual assets to an agent. The older scripted pipeline (`hive-prep` deprecated,
+feeding `hive-gen`'s [deprecated model stages](../reference/hive-gen.md#deprecated-model-stages))
+remains documented below for existing consumers:
 
 ```mermaid
 ---
@@ -36,63 +37,82 @@ config:
     width: 120
 ---
 flowchart TB
-    accTitle: Active ingest, review, and serving architecture
-    accDescr: Raw files pass through hive-ingest into exact records and placement proposals. An assistant drafts cards and corrections through the Hive App connector; reviewers approve them before publication into the corpus in git. hive-serve reads cards and records over REST and MCP to an agent.
+    accTitle: Active ingest, local reading, review, and two-tier serving architecture
+    accDescr: Raw files pass through hive-ingest and optional local hive-reader into exact records and placement proposals. An assistant drafts cards and corrections through the Hive App connector; reviewers approve them before publication into the corpus in git. hive-serve reads cards, records, and optional external visual assets over REST and MCP to an agent.
     raw["Raw source files"]
-    ingest["hive-ingest<br/>ledger · credential checks ·<br/>records · gap map · placement"]
+    ingest["hive-ingest<br/>ledger · SimHash · credential checks ·<br/>records · placement · splits"]
+    reader["hive-reader · optional<br/>local Docling · CLIP · PaddleOCR-VL"]
     records[("Exact records<br/>docs · sheets · diagrams")]
     agent(["An assistant or agent"])
     app["Hive App connector<br/>drafts, corrections, memory<br/>filed for review"]
     review{{"Reviewers approve<br/>before publication"}}
     corpus[("Corpus, in git<br/>concepts/ · clients/ · sources/")]
+    assets[("External assets<br/>ASSETS_DIR · outside git")]
     serve["hive-serve<br/>REST door · MCP door"]
     raw --> ingest --> records
+    ingest <-->|reader URL| reader
     records -.->|copied in| corpus
     records -.->|placement proposals| agent
     agent --> app --> review
     review ==>|published| corpus
     corpus --> serve
+    assets -.->|get_asset| serve
     serve <--> agent
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
     classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
     classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
     classDef boundary fill:#f7e1dc,stroke:#a63d2f,stroke-width:3px,color:#1f2a1f
     classDef actor fill:#eeeeee,stroke:#6b7280,color:#1f2a1f
-    class records,corpus store
+    class records,corpus,assets store
     class agent actor
     class app boundary
     class review gate
 ```
 
-## Assistant ingest and records (`hive-ingest`)
+## Assistant ingest, local reading, and the LLM boundary
 
-**`hive-ingest`** runs beside the source files over local MCP (or CLI). Rather than paraphrasing a
-folder directly into concept cards, it separates **accounting and extraction** from **card
-authoring**:
+**`hive-ingest`** runs beside the source files over local MCP or CLI. Rather than feeding raw files
+to an LLM before extraction, it separates **deterministic accounting and local reading** from
+**card writing**:
 
-- **Folder scan, handler registry and file ledger.** Every file in the folder gets one ledger entry
-  with content-based format detection, version-family grouping, and optional routing pins. A ledger
-  gate refuses the run if the folder and ledger disagree.
-- **Credential checks and secret masking.** Credential files - and archives or Office packages
-  containing one - are excluded before any handler sees them. Secrets inside text and tables are
-  masked as `[masked]` before records or model excerpts are written, with every removal logged.
-- **Escalation ladder.** Open routing, diagram, bloat, sheet-structure and placement decisions
-  climb from deterministic code to Jev (key-gated System One), then to the assistant session, and
-  finally to a person queue (disagreements, failed checks, card overrides, unhandled files). Bloat is
-  the exception: code keeps a passage that Jev does not settle.
-- **Structured records.** Docling builds document records (keeping DOCX tracked changes as
-  CriticMarkup, recovering pictures Docling drops, and removing bloat with a restorable removal
-  list); native readers build spreadsheet mapping and table records; diagram extraction reads
-  Visio/PowerPoint shapes, metafiles and transcribed pictures; `hive-apispec` turns API
-  specifications into `dbobject` cards.
-- **Gap map and placement.** `gaps` shows what a corpus lacks or holds weakly, and `place` proposes
-  which card (or new concept) each record element belongs in. `hive-ingest` writes no concept-card
-  prose; its corpus writes are the API `dbobject` cards that `apispec` puts in its `--out` folder
-  and, only with `build-links --apply`, the `links:` front-matter block of concept cards.
-  Assistants draft concept cards and file them through the
-  [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant).
+- **No LLM before card writing.** Pass `--reader-url` to use self-hosted
+  [`hive-reader`](../reference/hive-reader.md). Local Docling, CLIP picture triage, PP-DocLayoutV3,
+  and PaddleOCR-VL-1.6 table and screenshot `Spotting:` replace pre-writing LLM calls. Unsure
+  handler and sheet questions go to the person queue, and unsure boilerplate stays kept
+  (`bloat-safe-keep`). Unsure placements defer straight to `pending_changes`, so the card writer
+  picks the target and writes the card in one pass.
+- **Seed runs and grow runs.** A **seed run** builds the initial cards and published decision
+  record (`decisions.jsonl`) for a corpus or subject. A **grow run** compiles earlier published
+  decisions with `hiveingest build-reference` and passes `--reference` to `diagrams`, `decide`, and
+  `place`. Earlier answers are reused under strict authority order (`person > claude > jev > code`)
+  with correction cancellation and non-destructive fuzzy-match guards.
+- **Folder scan, near-duplicate scan, and file ledger.** Every file gets one ledger entry with
+  content-based format detection, version-family grouping, and optional routing pins. `scan` also
+  flags near-duplicates using 64-bit SimHash and exact Jaccard similarity. A ledger gate refuses
+  the run if the folder and ledger disagree.
+- **Credential checks and secret masking.** Credential files - and ZIP archives or Office packages
+  containing one - are excluded before any handler sees them. Secrets inside text, tables, and
+  excerpts are masked as `[masked]` before records or model prompts are written.
+- **Calibrated Jev safety.** `decide` and `place` require an exact calibrated Jev model id
+  (default `jev-1.13.0`) with per-kind confidence floors and `alone` allowlists. Boilerplate is
+  keep-only and transcribed-text review never settles `wrong` alone. Candidate versions must pass
+  `hiveingest replay-calibrate`.
+- **Structured records and PDF cleaning.** Docling builds document records, keeps DOCX tracked
+  changes as CriticMarkup, and removes bloat with a restorable removal list. Browser-PDF exports
+  also clean code gutters and spaced technical identifiers. Pinned `.json` files extract without
+  Docling. Native readers build spreadsheet mapping and table records. Diagram extraction reads
+  VSDX/PPTX shapes, metafiles, local table grids, local screenshots, and labels-only flat diagrams.
+  `hive-apispec` turns API specifications into `dbobject` cards, and `hive-ingest` routes
+  unencrypted MySQL `information_schema.COLUMNS` `.xlsx` workbooks directly to `dbobject`.
+- **Gap map, placement completeness, split planning, and typed links.** `gaps` shows what a corpus
+  lacks. `place` proposes targets and reports `unplaced_documents` and `placement_complete` so
+  partial placement never passes silently. When a concept card exceeds 6 substantive source
+  documents, `plan-splits` generates deterministic zero-ML TF-IDF Ward hub-and-child split plans
+  (zero embeddings persisted). `build-links` proposes deterministic 7-kind typed links (`links:`),
+  writing only with `--apply`. `hive-ingest` writes no concept-card prose; assistants draft cards
+  through the [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant).
 
-See [hive-ingest](../reference/hive-ingest.md).
+See [hive-ingest](../reference/hive-ingest.md) and [hive-reader](../reference/hive-reader.md).
 
 ## Scripted preparation and legacy card creation
 
@@ -202,11 +222,31 @@ flowchart TB
     class cards,db store
 ```
 
-### One core
+### One core and two-tier serving
 
-Both doors share retrieval wrappers and the resolver, but expose different client-context
+Both doors share retrieval wrappers and the resolver, while exposing different client-context
 surfaces. See [the resolver reference](../reference/hive-serve.md#the-resolver) for scope and
 [the serving trust boundary](../guides/serving-cards.md#identity-and-what-it-is-not) for access.
+
+`hive-serve` bridges compact curated cards to full verbatim evidence in two tiers without bloating
+card bundles:
+
+- **Tier 1 (cards and exact-identifier recall):** `find_concepts` ranks cards with BM25F plus
+  `hivegen.exact_index.ExactIdentifierIndex`. It also propagates technical identifiers from each
+  card's newest cited source records under strict client isolation. `resolve` follows typed
+  `links:` and `related:` edges (query-ranked when `query` is given, excluding link `source` quotes
+  from `max_chars`) and attaches approved corrections. `get_card` stays strictly text-only. It
+  appends a bounded `Available source records` notice (at most 2,500 bytes and 12 records) with
+  size, table count, top sections, and technical anchors. When `ASSETS_DIR` is set, it also appends
+  `Available visual assets` with verified asset ids.
+- **Tier 2 (on-demand exact records and visual assets):** `get_record` returns whole documents up
+  to 16 KB inline in one call (`mode="auto"`). It also fetches multiple sections or tables
+  (`sections=[...]`) and renders compact Markdown or key-value tables with row anchor IDs.
+  `find_records(query, card_id=...)` scopes record search to the source records cited by one card,
+  indexing full table key-value rows with TTL-debounced `stat()` caching. `get_asset` serves
+  verified raster images (up to 3.75 MiB) on demand from external `ASSETS_DIR` outside git. It
+  enforces fail-closed `held-back.txt` deny lists, magic-byte MIME checks, and strict client
+  isolation.
 
 ### Two doors
 
@@ -348,9 +388,10 @@ flowchart TB
 
 ## Extensions
 
-**`hive-dbparse`** turns database schemas into `dbobject` cards deterministically, with no model. See
-[the verification gate](../reference/hive-dbparse.md#the-verification-gate) for failure conditions
-and output handling.
+**`hive-dbparse`** turns Oracle/DB2 DDL trees and MySQL `information_schema.COLUMNS` `.xlsx`
+workbooks (`--info-schema`) into `dbobject` cards deterministically, with no model. See
+[the verification gate](../reference/hive-dbparse.md#the-verification-gate) and
+[MySQL imports](../reference/hive-dbparse.md#mysql-information_schemacolumns-imports).
 
 **`hive-apispec`** turns API specifications into `dbobject` cards deterministically, with no
 model. See [its gate](../reference/hive-apispec.md#the-gate).

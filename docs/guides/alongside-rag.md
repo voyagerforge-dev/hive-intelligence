@@ -52,19 +52,19 @@ Hive addresses all four before anything is embedded:
 
 | Hive mechanism | What it fixes |
 |---|---|
-| `hive-ingest` scan and version families | accounts for every file, groups format/version variants, excludes credential files and masks secrets |
-| `hive-ingest` extractors (Docling, sheets, diagrams) and `hive-apispec` | preserves tables, spreadsheet field mappings, diagram shapes/transcriptions, DOCX tracked changes and API specs verbatim as structured records |
-| `hive-ingest` bloat removal | strips headers, footers, copyright notices, TOC entries and repeated pictures with an inspectable, restorable removal list |
-| Assistant drafting + Hive App review | one reviewed concept per card, citing exact records, so **a card is already a chunk** |
+| `hive-ingest` scan, SimHash near-duplicate scan, and version families | accounts for every file, flags exact and near-duplicate documents, groups format/version variants, excludes credential files, and masks secrets |
+| `hive-ingest` extractors (`hive-reader` Docling/CLIP/PaddleOCR-VL, sheets, diagrams), `hive-dbparse`, and `hive-apispec` | preserves tables, spreadsheet field mappings, diagram shapes/screenshots, DOCX tracked changes, database schemas, and API specs verbatim as structured records |
+| `hive-ingest` bloat removal and browser-PDF cleanup | strips headers, footers, copyright notices, TOC entries, code gutters, and repeated pictures with an inspectable, restorable removal list |
+| Assistant card writing + split planning + Hive App review | one reviewed concept per card under 40 KB (capped at 6 substantive source documents via `plan-splits`), citing exact records, so **a card is already a chunk** |
 
 That last row is the important one. You are not chunking a card. A card is a single reviewed
-concept with a title, a description and its own provenance. Embedding it produces a vector that
+concept with a title, a description, and its own provenance. Embedding it produces a vector that
 means one thing.
 
-For existing scripted pipelines, `hive-prep` still provides scan/dedup, Docling/vision conversion
-and boilerplate stripping, while `hive-gen` distillation is
-[deprecated](../reference/hive-gen.md#deprecated-model-stages); the linked section names the
-replacement route.
+For existing scripted pipelines, [`hive-prep`](../reference/hive-prep.md) *(deprecated)* still
+provides scan, dedup, conversion, and boilerplate stripping. `hive-gen` distillation is also
+[deprecated](../reference/hive-gen.md#deprecated-model-stages); that section names the replacement
+route.
 
 ## What Hive does not do
 

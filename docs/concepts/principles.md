@@ -19,14 +19,20 @@ by a handful of people, not thousands by hundreds.
 Every model step writes a reviewable artifact and stops. Nothing reaches the corpus without a
 human action.
 
-On the active ingest route, [`hive-ingest`](../reference/hive-ingest.md) escalates disagreements,
-failed checks, card overrides and unhandled files to a person queue, and assistants file every new
-or updated card through the [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant)
-so reviewers approve it before publication. On the legacy scripted pipeline, three gates sit in
-files (`curation.yaml` in `hive-prep`, plus the deprecated taxonomy and draft gates in `hive-gen`).
+On the active ingest route, Hive also enforces a **no-LLM-before-card-writing boundary**. With
+self-hosted [`hive-reader`](../reference/hive-reader.md), local vision/OCR/CLIP classifiers,
+published decision reuse, and calibrated Jev settle routine ingest decisions before card writing.
+Unsure placements defer directly to the card writer in `pending_changes`, so an LLM writes cards
+only.
+[`hive-ingest`](../reference/hive-ingest.md) escalates disagreements, failed checks, card
+overrides, and unhandled files to a person queue. Assistants file every new or updated card through
+the [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant), and reviewers
+approve it before publication. On the deprecated scripted pipeline, three gates sit in files
+(`curation.yaml` in deprecated `hive-prep`, plus the deprecated taxonomy and draft gates in
+`hive-gen`).
 
-**The cost.** It is slower, and it needs someone who cares about correctness. This is the whole
-premise, though: if nobody will review, ordinary retrieval is cheaper and Hive buys you nothing.
+**The cost.** It is slower, and it needs someone who cares about correctness. If nobody will review,
+ordinary retrieval is cheaper and Hive buys you nothing.
 
 ## No model at serving time
 
@@ -59,14 +65,17 @@ release.
 The system prefers stopping to continuing partially.
 
 `hive-ingest` enforces a [file-ledger gate](../reference/hive-ingest.md#the-gate) and element
-ledgers (every element ends `recorded`, `left out`, or `gap`, never silently dropped), and excludes
-credential files and archives containing them before any handler sees them. `hive-apispec` enforces
-an independent [round-trip gate](../reference/hive-apispec.md#the-gate) and refuses to publish on
-any unparsed item or residual key. `hive-dbparse` enforces a
-[verification gate](../reference/hive-dbparse.md#the-verification-gate). `hive-zendesk`
-(deprecated) warns when a source truncates its result set instead of treating a short page as the
-end. Configuration that names an address has no default, because a plausible-looking default fails
-later and against the wrong host.
+ledgers so every element ends `recorded`, `left out`, or `gap`. It reports placement completeness
+(`unplaced_documents`, `placement_complete`) and refuses uncalibrated Jev model ids. It excludes
+credential files and archives containing them before any handler sees them.
+`hive-apispec` enforces an independent [round-trip gate](../reference/hive-apispec.md#the-gate)
+and refuses to publish on any unparsed item or residual key. `hive-dbparse` enforces a
+[verification gate](../reference/hive-dbparse.md#the-verification-gate). `hive-serve` fails closed
+on unreadable `held-back.txt` deny lists in `ASSETS_DIR` and refuses overlapping asset directories
+at startup. `hiveserve eval-deep` refuses empty model roles and client-scope violations before
+spending tokens. `hive-zendesk` (deprecated) warns when a source truncates its result set instead
+of treating a short page as the end. Configuration that names an address has no default, because a
+plausible-looking default fails later and against the wrong host.
 
 The one place this rule is not yet honoured is `/healthz`, which reports healthy on an empty
 corpus. That is a known wart, mitigated by alerting on the card count rather than on health, and it

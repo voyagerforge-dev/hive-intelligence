@@ -9,8 +9,7 @@ sustainable rather than to skip review.
 
 ## Before you start
 
-You need somewhere for the corpus to live. It is a git repository of its own, not this one, laid
-out like this:
+Create a separate git repository for your corpus. Lay it out like this:
 
 ```
 concepts/
@@ -32,16 +31,51 @@ sources/            # optional shared records (pointed to by RECORDS_DIR)
     mappings/
     tables/
     diagrams/
+ingest-runs/        # optional published decisions.jsonl for grow-run reuse
+  <scope>/
+    <job>/
+      decisions.jsonl
 ```
 
-`hive-serve` is pointed at `concepts/`, and optionally at `clients/` (`CLIENTS_DIR`) and `sources/`
-(`RECORDS_DIR`) at runtime. Keep the folder name `sources/`: `hiveingest gaps` and `place` read the
-shared records of a corpus only from there.
+Keep optional external visual assets (flat diagrams, screenshots, floorplans) in a separate
+directory outside the corpus git repository (`ASSETS_DIR`), with `shared/` and `clients/<client>/`
+subdirectories.
 
-## Active route: assistant ingest (`hive-ingest`) and Hive App
+Point `hive-serve` at `concepts/` (`CONCEPTS_DIR`), and optionally at `clients/` (`CLIENTS_DIR`),
+`sources/` (`RECORDS_DIR`), and your external asset directory (`ASSETS_DIR`). Keep the folder name
+`sources/`: `hiveingest gaps` and `place` read shared corpus records only from `sources/`.
 
-New ingest runs [`hive-ingest`](../reference/hive-ingest.md) beside your source files over local
-MCP (or CLI) and publishes reviewed cards through the
+## Optional: start self-hosted `hive-reader`
+
+For zero pre-writing LLM calls on pictures, tables, and screenshots, run
+[`hive-reader`](../reference/hive-reader.md) beside `docling-serve` on a Linux host with a CUDA
+GPU:
+
+1. Copy `.env.example` and `compose.example.yml` inside `tooling/hive-reader/`.
+2. Build the image and download the pinned model snapshots once:
+   ```bash
+   docker compose build
+   docker compose run --rm hive-reader fetch-models
+   ```
+3. Start the service and check capabilities:
+   ```bash
+   docker compose up -d
+   curl http://127.0.0.1:5002/capabilities
+   ```
+4. Pass `--reader-url http://127.0.0.1:5002` (and `--reader-api-key-file` if enabled) to
+   `hiveingest`.
+
+With `--reader-url`, `hiveingest decide` disables the pre-writing LLM by default
+(`--no-prewriting-llm`). Local CLIP triages pictures, and PaddleOCR-VL-1.6 plus PP-DocLayoutV3
+reads table grids and screenshots. Flat diagrams save as `labels-only` records, and unsure
+boilerplate stays kept (`bloat-safe-keep`). Unsure handler and sheet questions go to the person
+queue.
+
+## Seed run: first ingest for a new corpus
+
+A **seed run** builds the first cards, exact source records, and published decision record for a
+new corpus or subject. New setups use [`hive-ingest`](../reference/hive-ingest.md) over local MCP
+or CLI and publish reviewed cards through the
 [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant).
 
 ```bash
@@ -49,67 +83,129 @@ cd tooling/hive-ingest
 uv sync --extra dev
 ```
 
-1. **Scan the folder into a job ledger.** Every file is accounted for by content, credential files
-   (including inside ZIP archives and Office packages) are excluded before any handler sees them,
-   and optional `hive-ingest-routing.toml` pins apply:
+1. **Scan the source folder into a job ledger.** Every file gets one content-based ledger entry.
+   Credential files (including inside ZIP archives and Office packages) are excluded before any
+   handler sees them. `scan` flags exact and near-duplicate documents with 64-bit SimHash and exact
+   Jaccard similarity without deleting files. It also routes unencrypted MySQL
+   `information_schema.COLUMNS` `.xlsx` workbooks to `dbobject` and applies optional
+   `hive-ingest-routing.toml` pins:
 
    ```bash
    uv run hiveingest scan /path/to/source-folder
    ```
 
-2. **Settle ambiguous files and judgments on the escalation ladder.** Code settles plain cases,
-   key-gated Jev (`HIVE_INGEST_TYPESAFE_API_KEY` or `pass`) settles confident ones, your assistant
-   session answers `pending` decisions, and a person settles the four-kind `queue` via
-   `hiveingest settle`:
+2. **Settle open routing questions.** Code settles plain cases, and calibrated Jev
+   (`HIVE_INGEST_TYPESAFE_API_KEY` or `pass`, default `jev-1.13.0`) settles confident ones. With
+   `--reader-url`, unsure handler questions go straight to the person queue instead of a
+   pre-writing LLM:
 
    ```bash
-   uv run hiveingest decide <job>
+   uv run hiveingest --reader-url http://127.0.0.1:5002 decide <job>
+   uv run hiveingest queue <job>
+   uv run hiveingest settle <job> <decision-id> <choice> --reason "..."
    ```
 
-   `decide` needs the [Jev key](../reference/hive-ingest.md#the-jev-key) once a question reaches
-   Jev. Without it the command stops with `no Jev key`, and that question does not reach `pending`.
+   If a question reaches Jev without a key, `decide` stops with `no Jev key`.
 
 3. **Extract exact, secret-masked records.** Run the extractors for your folder's content types:
 
    ```bash
-   uv run hiveingest --docling-url http://127.0.0.1:5001 extract <job> --namespace <scope>
+   uv run hiveingest --reader-url http://127.0.0.1:5002 extract <job> --namespace <scope>
    uv run hiveingest extract-sheets <job> --namespace <scope>
-   uv run hiveingest diagrams <job> --namespace <scope>
+   uv run hiveingest --reader-url http://127.0.0.1:5002 diagrams <job> --namespace <scope>
    uv run hiveingest apispec <job> --out /path/to/corpus/concepts/<api-product> --product <api-product> --id-prefix <api-product>
    ```
 
-   Run `decide <job>` again afterwards to judge grey-zone bloat passages, diagram pictures/edges
-   and sheet structure questions, use `hiveingest restore <job> <element> --reason "..."` if a
-   left-out document element should come back, and check the whole job with `hiveingest coverage <job>`.
+   `extract` preserves DOCX tracked changes as CriticMarkup and extracts pinned `.json` files
+   without Docling. For PDFs, it cleans browser code gutters and spaced technical identifiers. It
+   precomputes `text_bytes` and `anchors` in `record.yaml` and removes boilerplate with a
+   restorable removal list. Run `decide <job>` again afterwards to settle keep-only boilerplate,
+   picture triage, and sheet structure questions. Use
+   `hiveingest restore <job> <element> --reason "..."` if a left-out element should return. For
+   database schemas (Oracle/DB2 DDL or MySQL `information_schema` workbooks), run
+   [`hivedbparse`](database-objects.md).
 
-4. **Map corpus gaps and place record elements.**
+4. **Map gaps, place elements, and check placement completeness.**
 
    ```bash
    uv run hiveingest gaps /path/to/corpus --scope <scope>
    uv run hiveingest place <job> '<element-id>' --corpus /path/to/corpus --scope <scope>
+   uv run hiveingest coverage <job>
    ```
 
-   `place` proposes which existing card (or new concept) each element belongs in; your assistant
-   session reads `pending_changes` and records proposed `fill a gap`, `extend` or `correct` changes
-   via `write_changes`. `hive-ingest` writes no concept-card prose. Its corpus writes are the API
-   `dbobject` cards that `apispec` puts in its `--out` folder and, only with `build-links --apply`,
-   the `links:` front-matter block of concept cards.
+   `place` sends any element Jev does not settle directly to `pending_changes` with ranked
+   candidate cards and secret-masked excerpts. The card writer chooses the target and writes the
+   change in one pass (`write_changes`). Check `placements.placement_complete` and
+   `placements.unplaced_documents` in `coverage <job>` so no extracted document is silently missed.
+   `hive-ingest` writes no concept-card prose.
 
-   `place` needs the same [Jev key](../reference/hive-ingest.md#the-jev-key) when an element has a
-   candidate card, because that question goes to Jev. Without it the command stops with
-   `no Jev key`.
+5. **Plan splits for dense concept cards.** Keep concept cards under 40 KB and at most 6
+   substantive source documents (ignoring stubs under 400 bytes). Whenever a target concept exceeds
+   6 substantive documents, `place` and `pending_changes` emit a deterministic zero-ML Hub + Child
+   Sub-Concept Split Plan. You can also run the planner directly over a corpus or job:
 
-5. **Copy records, file drafts for review, and run post-promote passes.** Copy the job's
-   `documents/`, `mappings/`, `tables/` and `diagrams/records/` (into `diagrams/`) folders into
-   the product folder under `RECORDS_DIR` or the client folder under `CLIENTS_DIR`. Have the
-   assistant draft cards citing those record ids and file them through the
-   [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant) for reviewer
-   approval. Once published, run the [post-promote passes](#post-promote) (including
-   `hivegen-citation-lint`).
+   ```bash
+   uv run hiveingest plan-splits /path/to/corpus --scope <scope> --job <job>
+   ```
+
+   Create a parent hub card listing child ids in `related:`. Name each child card
+   `<parent>--<slug>` with a `part_of` link back to the hub.
+
+6. **Copy records, file drafts for review, link, and lint.**
+   - Copy the job's `documents/`, `mappings/`, `tables/`, and `diagrams/records/` (into
+     `diagrams/`) into `sources/<product>/` (shared) or `clients/<client>/`.
+   - Copy card-cited images for on-demand serving into external `ASSETS_DIR` (`shared/` or
+     `clients/<client>/`) outside git. List their asset ids in card frontmatter (`assets:`).
+   - Publish the job's `decisions.jsonl` into `ingest-runs/<scope>/<job>/decisions.jsonl` if you
+     want later grow runs to reuse settled answers.
+   - Have your assistant draft or update cards citing the exact record ids and file them through
+     the [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant) for human
+     review.
+   - After publication, propose deterministic 7-kind typed links, then run the
+     [post-promote passes](#post-promote) including `hivegen-citation-lint`:
+
+   ```bash
+   uv run hiveingest build-links /path/to/corpus
+   uv run hiveingest build-links /path/to/corpus --apply
+   ```
+
+## Grow run: incremental ingest on an existing corpus
+
+A **grow run** adds new documents, updates, memories, or corrections on top of an existing corpus
+with zero pre-writing LLM calls.
+
+1. **Compile published decision records once** into a compact, secret-free per-kind reference
+   index:
+
+   ```bash
+   uv run hiveingest build-reference /path/to/corpus --out /path/to/reference-index.json
+   ```
+
+2. **Run scan, extract, diagrams, decide, and place with `--reference` and `--reader-url`:**
+
+   ```bash
+   uv run hiveingest scan /path/to/new-batch
+   uv run hiveingest --reader-url http://127.0.0.1:5002 decide <job> --reference /path/to/reference-index.json
+   uv run hiveingest --reader-url http://127.0.0.1:5002 extract <job> --namespace <scope>
+   uv run hiveingest extract-sheets <job> --namespace <scope>
+   uv run hiveingest --reader-url http://127.0.0.1:5002 diagrams <job> --namespace <scope> --reference /path/to/reference-index.json
+   uv run hiveingest --reader-url http://127.0.0.1:5002 decide <job> --reference /path/to/reference-index.json
+   uv run hiveingest place <job> '<element-id>' --corpus /path/to/corpus --scope <scope> --reference /path/to/reference-index.json
+   ```
+
+   Earlier settled answers reuse automatically under strict authority order
+   (`person > claude > jev > code`) with correction cancellation and non-destructive fuzzy-match
+   guards. Check `ladder.reused`, `near_duplicates`, and `placements.unplaced_documents` in
+   `hiveingest coverage <job>`.
+
+3. **Run `plan-splits`, write new or updated cards, and verify with `hivegen-citation-lint`.**
+   `hivegen-citation-lint` resolves every cited record id and flags `SOURCE CHANGED` when a newer
+   version modified a cited element. It also emits a non-fatal `WARNING` for any concept card
+   citing more than 8 substantive source documents.
 
 See [hive-ingest](../reference/hive-ingest.md#use-it-from-an-assistant) for MCP registration and
-every tool, and [hive-apispec](../reference/hive-apispec.md) for standalone API specification
-builds.
+every tool, [hive-reader](../reference/hive-reader.md) for local reader setup, and
+[hive-apispec](../reference/hive-apispec.md) for standalone API specification builds.
 
 ## Scripted preparation route (`hive-prep`, deprecated)
 
@@ -194,9 +290,10 @@ vendor's manuals, that vendor's name appears in thousands of legitimate sentence
 
 ## Legacy Stage 2: atomic markdown to cards (`hive-gen`)
 
-> **Deprecated.** The model stages below (the taxonomy, assignment and draft distillation) are
+> **Deprecated.** The model stages below (the taxonomy, assignment, and draft distillation) are
 > deprecated and planned for removal in a later release; they remain for existing consumers. New
-> ingest goes through the [active assistant route](#active-route-assistant-ingest-hive-ingest-and-hive-app)
+> ingest goes through the [seed run](#seed-run-first-ingest-for-a-new-corpus) and
+> [grow run](#grow-run-incremental-ingest-on-an-existing-corpus) routes
 > (`hive-ingest` + Hive App connector). [Post-promote](#post-promote) is **not** deprecated; see
 > [what is deprecated and what stays](../reference/hive-gen.md#deprecated-model-stages).
 
@@ -265,12 +362,13 @@ uv run hivegen-index-generate concepts/
 
 `product_facet_apply` stamps the product facet. `hivegen-conformance-pass` normalises frontmatter
 and writes the `resource` URL, reading its base from `CARD_BASE_URL`. `hivegen-citation-lint`
-resolves every record id cited in `sources:` and flags records whose newest version changed
-(omit `--clients` or `--records` if your corpus has none). `hivegen-index-generate` regenerates
-`index.md` at the root and per product. Optionally run `hivegen-facet-pass` when `TYPESAFE_API_KEY`
-and `FACET_TAXONOMY_PATH` are configured.
+resolves every record id in `sources:` and flags changed versions. It also emits a non-fatal
+`WARNING` when a concept card cites more than 8 substantive documents (omit `--clients` or
+`--records` if your corpus has none). `hivegen-index-generate` regenerates `index.md` at the root
+and per product. Optionally run `hivegen-facet-pass` when `TYPESAFE_API_KEY` and
+`FACET_TAXONOMY_PATH` are configured.
 
-Then check isolation before you serve anything:
+Then check retrieval and raw-source quality before you serve:
 
 ```bash
 cd ../hive-serve
@@ -278,7 +376,9 @@ CONCEPTS_DIR=/path/to/your/corpus/concepts EVAL_DIR=/path/to/your/corpus/eval \
   uv run python -m hiveserve.run_eval progressive <your-qa-set>
 ```
 
-`<your-qa-set>` is a bare set name, resolved under `EVAL_DIR`, or a path to a `.jsonl`.
+For multi-turn raw-source evaluation over live retrieval tools, run
+[`hiveserve eval-deep`](evaluating-a-corpus.md). `<your-qa-set>` is a bare set name resolved under
+`EVAL_DIR`, or a path to a `.jsonl` file.
 
 ## The corpus profile
 

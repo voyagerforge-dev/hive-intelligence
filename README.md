@@ -18,45 +18,58 @@ reason over.
 
 ## What it can do
 
-- **Cards, records, not chunks.** One concept per card, written once, reviewed by a person,
-  versioned in git, addressable by a stable id. Exact source content (documents, field mappings,
-  tables and diagrams) lives beside cards as structured
-  [records](docs/reference/hive-serve.md#records) that cards cite by id and
-  [`hivegen-citation-lint`](docs/reference/hive-gen.md#the-citation-lint) verifies. API
-  specifications become [`dbobject` cards](docs/reference/hive-apispec.md#where-to-put-the-records),
-  reached through `find_db_objects` or by card id. When a card goes out of date it is corrected in
-  the open by a card that overlays it, leaving the original readable. The agent sees what a human
-  approved.
-- **Local assistant ingest.** [`hive-ingest`](docs/reference/hive-ingest.md) runs beside the
-  source files over local MCP: it accounts for every file in a folder in a ledger, excludes
-  credential files (including inside ZIP archives and Office packages), masks secrets inside text,
-  settles ambiguous files and judgments on an escalation ladder with Jev (`decide` and `place` need
-  your Jev key once a question reaches Jev), builds Docling document records (preserving DOCX
-  tracked changes as CriticMarkup and removing bloat with a removal list), native spreadsheet
-  mapping and table records, diagram records with picture recovery, and maps corpus gaps to propose
-  where each element belongs. It writes no concept-card prose. Its corpus writes are the API
-  `dbobject` cards that `apispec` puts in its `--out` folder and, only with `build-links --apply`,
-  the `links:` front-matter block of concept cards.
-- **Deterministic recall.** Exact/keyword/tag/facet/graph candidate selection, privacy projection,
-  hard constraints and writes all run in code, so the same request returns the same cards every
-  time. Record search (`find_records`, `get_record`) and database-object search (`find_db_objects`)
-  call no model.
-- **Two integrating doors.** REST and MCP, and neither writes a card. REST is read-only over shared
-  cards; MCP also reads records and database objects and writes each person's own work ledger and
-  private memory, unless it runs the `retrieval` tool profile, which is read-only by construction.
-  Contributions use a separate service: through the
-  [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant), assistants file
-  drafts, corrections and contributions, and reviewers approve them. It is the only supported write
-  route; [`hive-author` is deprecated](docs/reference/hive-author.md).
-- **Client isolation.** Shared knowledge over REST; client-scoped memory cards, issue cards and
-  records through the MCP door, which carries an identity.
-- **Deterministic extensions.** Database schemas (`hive-dbparse`) and API specifications
-  ([`hive-apispec`](docs/reference/hive-apispec.md)) to `dbobject` cards, with no model involved.
-  For tool-derived notes, see the [replacement workflow for deprecated
-  `hive-zendesk`](docs/reference/hive-zendesk.md).
-- **Optional semantic ranking.** An off-by-default System One layer that reorders a deterministic
-  candidate union, fails open to it, and sends only bounded, privacy-projected fields to a
-  configured provider.
+- **Cards, records, visual assets, and typed links.** Each concept card holds one reviewed idea in
+  git. Each card stays under 40 KB and carries a stable path-derived id. Cards connect through a
+  7-kind light ontology (`stored_in`, `exposed_by`, `configured_by`, `diagnosed_by`, `contradicts`,
+  `part_of`, `needs`). Exact source content (documents, field mappings, tables, and diagrams) sits
+  beside cards as structured [records](docs/reference/hive-serve.md#records). Concept cards have a
+  soft source fan-in cap of 6 substantive documents. `hiveingest plan-splits` plans hub-and-child
+  splits above that cap. [`hivegen-citation-lint`](docs/reference/hive-gen.md#the-citation-lint)
+  checks record citations and warns above 8 documents. Optional external
+  [visual assets](docs/reference/hive-serve.md#visual-assets) live outside git under `ASSETS_DIR`
+  and load on demand via `get_asset`. When a card goes stale, an approved correction card overlays
+  it while keeping the original readable.
+- **Deterministic ingest with a no-LLM-before-card-writing boundary.**
+  [`hive-ingest`](docs/reference/hive-ingest.md) runs beside source files over local MCP or CLI.
+  It accounts for every file in a ledger. It flags near-duplicates with 64-bit SimHash and exact
+  Jaccard similarity. It excludes credential files (including inside ZIP archives and Office
+  packages) and masks secrets inside text. Hive separates **seed runs** (first run on a corpus)
+  from **grow runs** (later runs on an existing corpus). Before card writing, code, decision
+  reuse, local [`hive-reader`](docs/reference/hive-reader.md) models (Docling, CLIP,
+  PP-DocLayoutV3, PaddleOCR-VL-1.6), and calibrated Jev settle routine decisions. That covers
+  routing, pictures, screenshots, tables, and keep-only boilerplate. Unsure placements defer
+  directly to the card
+  writer in one pass, so an LLM writes cards only. `hive-ingest` writes no concept-card prose; its
+  only corpus writes are API `dbobject` cards from `apispec --out` and, only with
+  `build-links --apply`, the `links:` frontmatter block.
+- **Deterministic recall and two-tier serving.** `find_concepts` combines BM25F scoring with an
+  exact-identifier index that also propagates technical identifiers from cited source records.
+  `get_card` stays text-only and appends bounded notices listing available source records and
+  visual assets. `get_record` returns whole documents up to 16 KB inline in one call (`mode="auto"`).
+  It also fetches selected sections and tables (`sections=[...]`) and formats compact Markdown or
+  key-value tables. `find_records` supports card-scoped search (`card_id=...`), and
+  `find_db_objects` searches schemas and API records with no model calls.
+- **Two doors and one supported write route.** REST and MCP both read the corpus and write no
+  cards. REST serves shared cards only. MCP also serves client context, exact records, visual
+  assets, database objects, and each person's private work ledger (unless `TOOL_PROFILE=retrieval`
+  enables read-only mode with no ledger). Assistants file drafts, corrections, and memory through
+  the [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant), where
+  reviewers approve them before publication. [`hive-author`](docs/reference/hive-author.md),
+  [`hive-prep`](docs/reference/hive-prep.md), and [`hive-zendesk`](docs/reference/hive-zendesk.md)
+  are deprecated.
+- **Client isolation.** Shared knowledge serves over REST and MCP. Client-scoped memory cards,
+  issue cards, source records, and visual assets resolve only through MCP with a matching `client`
+  context.
+- **Deterministic schema and API extensions.** [`hive-dbparse`](docs/reference/hive-dbparse.md)
+  converts Oracle/DB2 DDL trees and MySQL `information_schema.COLUMNS` `.xlsx` workbooks into
+  `dbobject` cards with no model. [`hive-apispec`](docs/reference/hive-apispec.md) converts OpenAPI
+  3, JSON Schema, XSD, WSDL, and Postman files into `dbobject` cards with secret redaction and a
+  round-trip gate.
+- **Optional semantic ranking and corpus evaluation.** An off-by-default System One layer can
+  reorder a deterministic candidate union on `find_concepts`. It fails open to deterministic order
+  and sends only bounded, privacy-projected fields. For offline quality checks,
+  [`hiveserve eval-deep`](docs/guides/evaluating-a-corpus.md) runs multi-turn evaluations over live
+  retrieval tools and grades transcripts directly against raw source records.
 
 "You do not have to choose": a card is already a chunk, so Hive also works as an ingestion stage
 *in front of* an existing RAG system. If your RAG system underperforms, the cause is more often
@@ -65,23 +78,21 @@ the corpus than the ranker, and that is measurable before you change anything - 
 
 ## How it flows
 
-On the active ingest route, [`hive-ingest`](docs/reference/hive-ingest.md) runs beside the source
-files over local MCP to build exact source records, map corpus gaps, and propose where elements
-belong; an assistant drafts cards and corrections through the
-[Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant), and approved
-cards publish into the corpus repository only after reviewers approve them. Deterministic schema
-and API parsers ([`hive-dbparse`](docs/reference/hive-dbparse.md) and
-[`hive-apispec`](docs/reference/hive-apispec.md)) write `dbobject` cards with no
-model involved. [`hive-gen`](docs/reference/hive-gen.md) supplies the card model, post-promote
-passes (facets, conformance, index) and record citation lint; its
+On the active ingest route, [`hive-ingest`](docs/reference/hive-ingest.md) runs beside source files
+over local MCP or CLI. With self-hosted [`hive-reader`](docs/reference/hive-reader.md) behind
+`--reader-url`, local Docling, CLIP, PP-DocLayoutV3, and PaddleOCR-VL-1.6 convert documents and
+read pictures, tables, and screenshots with zero pre-writing LLM calls. Deterministic parsers
+([`hive-dbparse`](docs/reference/hive-dbparse.md) and
+[`hive-apispec`](docs/reference/hive-apispec.md)) build `dbobject` cards from schemas and API
+specifications with no model. An assistant writes cards and corrections through the
+[Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant), and reviewers
+approve them before publication into git. [`hive-gen`](docs/reference/hive-gen.md) supplies the
+card model, post-promote passes, and citation lint; its
 [model stages are deprecated](docs/reference/hive-gen.md#deprecated-model-stages).
-[`hive-serve`](docs/reference/hive-serve.md) only reads the corpus and by default makes no model
-call at serving time. Self-hosted ingest deployments can run
-[`hive-reader`](tooling/hive-reader/README.md) beside `docling-serve` as the unified document and
-picture reader for `hive-ingest --reader-url`. The diagram omits the legacy scripted path
-([deprecated `hive-prep`](docs/reference/hive-prep.md), feeding `hive-gen`'s deprecated model
-stages), the [deprecated `hive-zendesk`](docs/reference/hive-zendesk.md), and the
-[deprecated `hive-author`](docs/reference/hive-author.md).
+[`hive-serve`](docs/reference/hive-serve.md) reads cards, source records, and optional external
+visual assets (`ASSETS_DIR`) with no model call by default. The diagram omits the deprecated tools
+([`hive-prep`](docs/reference/hive-prep.md), [`hive-author`](docs/reference/hive-author.md), and
+[`hive-zendesk`](docs/reference/hive-zendesk.md)).
 A model is drawn dashed and lilac wherever one runs, so a path with no lilac on it calls none
 ([how to read the diagrams](docs/README.md#how-to-read-the-diagrams)):
 
@@ -107,30 +118,33 @@ config:
     width: 120
 ---
 flowchart TB
-    accTitle: Active ingest, review, and serving around one corpus
-    accDescr: Source files pass through hive-ingest for document, sheet and diagram records and placement proposals, while hive-dbparse and hive-apispec convert schemas and API specs to dbobject cards with no model. An assistant drafts cards through the Hive App connector and reviewers approve them before publication into the corpus repository. hive-serve reads cards and records over REST and MCP, with only the MCP door reaching the Postgres ledger. System One models are key-gated.
+    accTitle: Active ingest, local reading, review, and two-tier serving
+    accDescr: Source files pass through hive-ingest and optional local hive-reader to build exact records and placement proposals. hive-dbparse and hive-apispec convert schemas and API specs to dbobject cards with no model. An assistant drafts cards through the Hive App connector and reviewers approve them before publication into the corpus repository. hive-serve reads cards, records, and optional external visual assets over REST and MCP, with only MCP reaching records, assets, and the Postgres ledger. System One models are key-gated.
     subgraph ingest["Ingest and exact records"]
-        direction LR
-        hing["hive-ingest<br/>local MCP · records,<br/>gaps and placement"]
-        dbp["hive-dbparse<br/>schemas to cards<br/>no model"]
-        api["hive-apispec<br/>API specs to cards<br/>no model"]
+        direction TB
+        hing["hive-ingest<br/>ledger · records<br/>placement · splits"]
+        hread["hive-reader<br/>Docling · CLIP<br/>PaddleOCR-VL"]
+        det["hive-dbparse<br/>hive-apispec<br/>no model"]
     end
-    corpus[("Corpus repository<br/>concepts/ · clients/ · sources/")]
+    corpus[("Corpus · git<br/>concepts/ · clients/<br/>sources/")]
+    assets[("ASSETS_DIR<br/>outside git")]
     subgraph serve["hive-serve · writes no card"]
-        rest["REST door<br/>shared cards"]
-        mcp["MCP door<br/>18 tools · records · ledger"]
+        rest["REST<br/>shared cards"]
+        mcp["MCP · 18 tools<br/>records · assets<br/>work ledger"]
     end
-    ledger[("Postgres ledger<br/>work state")]
-    agent(["Assistant or agent"])
-    app["Hive App connector<br/>files drafts for review"]
+    ledger[("Postgres<br/>ledger")]
+    agent(["Assistant<br/>or agent"])
+    app["Hive App<br/>connector"]
     review{{"Reviewers<br/>approve"}}
     sysone["System One<br/>key-gated"]
-    hing -->|records copied in| corpus
-    hing -.->|placement proposals| agent
-    dbp --> corpus
-    api --> corpus
+    hread -->|reader URL| hing
+    hing -->|records| corpus
+    hing -.->|images| assets
+    hing -.->|proposals| agent
+    det --> corpus
     corpus --> rest
     corpus --> mcp
+    assets -.->|get_asset| mcp
     mcp <--> ledger
     rest --> agent
     mcp --> agent
@@ -143,7 +157,7 @@ flowchart TB
     classDef boundary fill:#f7e1dc,stroke:#a63d2f,stroke-width:3px,color:#1f2a1f
     classDef actor fill:#eeeeee,stroke:#6b7280,color:#1f2a1f
     class sysone model
-    class corpus,ledger store
+    class corpus,assets,ledger store
     class agent actor
     class review gate
     class app boundary
@@ -151,22 +165,30 @@ flowchart TB
 
 ## The engine packages
 
-The packages ship as **one engine at one version**. Pinning `vf-hive-serve==0.9.0` pins a matching
-`vf-hive-gen` behind it, and `vf-hive-ingest` pins matching `vf-hive-gen` and `vf-hive-apispec`.
-Hive, the web interface (`hive-app`), ships at the same engine version.
+The PyPI packages ship as **one engine at one version**. Pinning `vf-hive-serve==0.9.0` pins a
+matching `vf-hive-gen` behind it, and `vf-hive-ingest` pins matching `vf-hive-gen` and
+`vf-hive-apispec`. `hive-app` ships at the same engine version. `hive-reader` runs as a standalone
+self-hosted container service so heavy GPU libraries stay out of the Python wheels.
+
+### Active tools and services
 
 | Package | Install | Does |
 |---|---|---|
-| `hive-ingest` | `pip install vf-hive-ingest` (after its first release) | [local ingest tools](docs/reference/hive-ingest.md): file ledger, credential/archive checks, secret masking, Jev escalation ladder, Docling document records (with DOCX tracked changes and bloat removal), spreadsheet mapping/table records, diagram records, API records via `hive-apispec`, corpus gap map and element placement |
-| `hive-reader` | self-hosted container (`tooling/hive-reader/`) | [self-hosted reading service](tooling/hive-reader/README.md) for `hive-ingest --reader-url`: unified v1 HTTP API in front of `docling-serve`, CLIP picture triage, PP-DocLayoutV3 layout detection, and PaddleOCR-VL-1.6 table and text-position reading (not a PyPI wheel) |
-| `hive-apispec` | `pip install vf-hive-apispec` (after its first release) | [API specifications to records](docs/reference/hive-apispec.md), with secret redaction, a round-trip check and no model involved |
-| `hive-app` | `pip install vf-hive-app` | [Hive](docs/reference/hive-app.md): web interface and MCP connector for filing drafts, reviewing cards, read-only Notes/Overview/Contributors pages, daily email digests, encrypted backups and publishing approved cards |
-| `hive-serve` | `pip install vf-hive-serve` | serves cards and [records](docs/reference/hive-serve.md#records) over REST (shared cards) and MCP (cards, records, db objects, per-person work ledger) |
-| `hive-gen` | `pip install vf-hive-gen` | the card model, facet/conformance/index passes and [record citation lint](docs/reference/hive-gen.md#the-citation-lint); its model stages from atomic markdown to cards are [deprecated](docs/reference/hive-gen.md#deprecated-model-stages) |
-| `hive-dbparse` | `pip install vf-hive-dbparse` | database schema to cards, deterministically, with no model involved |
-| `hive-prep` | `pip install vf-hive-prep` | **Deprecated**: raw documents to clean atomic markdown; use [`hive-ingest`](docs/reference/hive-ingest.md) ([notice](docs/reference/hive-prep.md)) |
-| `hive-zendesk` | `pip install vf-hive-zendesk` | **Deprecated**: closed support tickets to client-scoped issue cards; see the [replacement workflow](docs/reference/hive-zendesk.md) |
-| `hive-author` | `pip install vf-hive-author` | **Deprecated**: files corrections and memory as issues; use the Hive App connector ([notice](docs/reference/hive-author.md)) |
+| `hive-ingest` | `pip install vf-hive-ingest` | [local ingest tools](docs/reference/hive-ingest.md): file ledger, SimHash near-duplicate scan, credential/archive checks, secret masking, published decision reuse, Jev escalation ladder, Docling document records, spreadsheet mapping/table records, local diagram/screenshot records, API records via `hive-apispec`, gap map, placement, typed link builder, and hub-and-child split planner |
+| `hive-reader` | self-hosted container (`tooling/hive-reader/`) | [self-hosted reading service](docs/reference/hive-reader.md) for `hive-ingest --reader-url`: unified v1 HTTP API in front of `docling-serve`, CLIP picture triage, PP-DocLayoutV3 layout detection, PaddleOCR-VL-1.6 table and text-position reading, and shared-GPU memory arbitration (not a PyPI wheel) |
+| `hive-serve` | `pip install vf-hive-serve` | [serving layer](docs/reference/hive-serve.md): serves cards over REST (shared) and MCP (cards, exact records with card-to-record notices, on-demand visual assets, database objects, exact-identifier recall, per-person work ledger), plus offline `eval-deep` |
+| `hive-gen` | `pip install vf-hive-gen` | [card library and linters](docs/reference/hive-gen.md): OKF card model, 7-kind typed-link validation, shared exact-identifier index, post-promote passes (conformance, facets, index), and [citation lint](docs/reference/hive-gen.md#the-citation-lint); its [model stages are deprecated](docs/reference/hive-gen.md#deprecated-model-stages) |
+| `hive-apispec` | `pip install vf-hive-apispec` | [API specifications to `dbobject` cards](docs/reference/hive-apispec.md) with secret redaction, a round-trip gate, and no model involved |
+| `hive-dbparse` | `pip install vf-hive-dbparse` | [database schemas to `dbobject` cards](docs/reference/hive-dbparse.md): Oracle/DB2 DDL trees and MySQL `information_schema.COLUMNS` `.xlsx` workbooks with no model involved |
+| `hive-app` | `pip install vf-hive-app` | [review web interface and MCP connector](docs/reference/hive-app.md): drafts, card review, read-only Notes/Overview/Contributors views, daily email digests, encrypted backups, and publication |
+
+### Deprecated packages (kept for existing consumers)
+
+| Package | Install | Replacement |
+|---|---|---|
+| `hive-prep` | `pip install vf-hive-prep` | **Deprecated**: use [`hive-ingest`](docs/reference/hive-ingest.md) ([deprecation notice](docs/reference/hive-prep.md)) |
+| `hive-author` | `pip install vf-hive-author` | **Deprecated**: use the [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant) ([deprecation notice](docs/reference/hive-author.md)) |
+| `hive-zendesk` | `pip install vf-hive-zendesk` | **Deprecated**: file notes from your assistant through the Hive App connector ([replacement workflow](docs/reference/hive-zendesk.md)) |
 
 [![vf-hive-prep](https://img.shields.io/pypi/v/vf-hive-prep?label=vf-hive-prep)](https://pypi.org/project/vf-hive-prep/)
 [![vf-hive-gen](https://img.shields.io/pypi/v/vf-hive-gen?label=vf-hive-gen)](https://pypi.org/project/vf-hive-gen/)
@@ -411,8 +433,9 @@ flowchart TB
 - [Overview](docs/concepts/overview.md) - the problem this solves, no prior context assumed
 - [Architecture](docs/concepts/architecture.md) - assistant ingest, records, two doors, two stores
 - [Getting started](docs/guides/getting-started.md) - the quick start above, end to end
-- [Building a corpus](docs/guides/building-a-corpus.md) - assistant ingest with `hive-ingest`, plus the scripted preparation path
-- [Serving cards](docs/guides/serving-cards.md) - identity, client isolation, the trust boundary
+- [Building a corpus](docs/guides/building-a-corpus.md) - seed runs, grow runs, `hive-reader`, split planning, and citation checks
+- [Serving cards](docs/guides/serving-cards.md) - two-tier serving, identity, client isolation, and the trust boundary
+- [Evaluating a corpus](docs/guides/evaluating-a-corpus.md) - single-turn `run_eval` and multi-turn raw-source `hiveserve eval-deep`
 - [Configuration reference](docs/reference/configuration.md) - every setting, per package
 - [Distributing the engine](docs/architecture/engine-distribution.md) - what is released and how a version is cut
 
@@ -488,16 +511,15 @@ The only cards here are the synthetic fixtures under
 clients, and a wired corrections override. They deliberately carry no real-world domain
 vocabulary, which is exactly what makes them a fair check that the card model is domain-neutral.
 
-**The skills under `skills/` do name a domain, deliberately.** Four of the six agent skills
-(`hive`, `diagnose-an-issue`, `plan-an-implementation`, `learn-a-topic`) are worked examples
-written for the Manhattan WMOS/SCALE support practice Hive was first built for, and say so in their
-`description:` line; `contribute` and `review` are generic and use the Hive App Notes connector.
-What each one describes - how to ground an answer in cards and records, work a diagnosis, plan a
-piece of work, teach a topic, file a contribution, review waiting cards - is general; the nouns in
-those four are not. They ship to be adapted to your own domain. Nothing in the card model or the
-fixtures requires those nouns; [skills/README.md](skills/README.md) has the detail,
-and [known limitations](docs/concepts/principles.md#known-limitations) lists the vocabulary still
-baked into the tooling.
+**The skills under `skills/` name a specific domain as worked examples.** Four of the six agent
+skills (`hive`, `diagnose-an-issue`, `plan-an-implementation`, `learn-a-topic`) use a
+warehouse-management support practice as a worked example. Their `description:` line states this.
+`contribute` and `review` are generic and use the Hive App Notes connector.
+Each skill teaches a general workflow: grounding answers, diagnosing issues, planning changes,
+teaching topics, filing notes, and reviewing cards. Adapt those four skills to your own domain.
+Nothing in the card model or the fixtures requires their vocabulary. See
+[skills/README.md](skills/README.md) and
+[known limitations](docs/concepts/principles.md#known-limitations).
 
 ## Licence
 

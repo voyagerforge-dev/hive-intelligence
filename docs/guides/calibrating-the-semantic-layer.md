@@ -7,7 +7,10 @@ helps at all depends on one number, `SYSTEMONE_RELEVANCE_FLOOR`, and that number
 placeholder.
 
 **Do not claim the layer improves retrieval until you have measured it on your own questions.**
-This guide is how to measure it, and what has and has not been measured so far.
+This guide explains how to measure `hive-serve`'s serving relevance floor. It also states what has
+and has not been measured so far. For calibrating Jev on the **ingest** escalation ladder before
+adopting a new Jev version, use
+[`hiveingest replay-calibrate`](../reference/hive-ingest.md#the-two-floors-of-a-jev-answer).
 
 ## What the floor does
 

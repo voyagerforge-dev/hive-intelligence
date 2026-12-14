@@ -12,10 +12,10 @@ Read these to understand what Hive is and why it is shaped the way it is.
 
 | | |
 |---|---|
-| [Overview](concepts/overview.md) | the problem, the approach, and who this is for |
-| [Cards](concepts/cards.md) | the OKF card format: five types, frontmatter, facets, ids |
-| [Architecture](concepts/architecture.md) | assistant ingest, records, two doors, two stores, and the legacy scripted path |
-| [The pipeline, end to end](concepts/pipeline.md) | the long form: ingest, records, serving, layers on top, and the legacy scripted pipeline |
+| [Overview](concepts/overview.md) | the problem, seed runs versus grow runs, the no-LLM-before-card-writing boundary, and who Hive is for |
+| [Cards](concepts/cards.md) | the OKF card format: five types, 7-kind light ontology, 40 KB card discipline, source fan-in cap, and visual assets |
+| [Architecture](concepts/architecture.md) | `hive-ingest`, self-hosted `hive-reader`, two-tier serving (cards, records, assets), two doors, and two stores |
+| [The pipeline, end to end](concepts/pipeline.md) | seed runs, grow runs, decision-record reuse, Jev safety, ingest guards, serving, and the deprecated scripted route |
 | [Principles](concepts/principles.md) | the decisions that constrain everything else |
 
 ## Guides
@@ -26,12 +26,12 @@ Task-shaped. Each one is something you actually want to do.
 |---|---|
 | [Getting started](guides/getting-started.md) | serve the fixture corpus and query it |
 | [Alongside an existing RAG system](guides/alongside-rag.md) | use Hive as an ingestion stage, and measure whether your problem is recall or ranking |
-| [Building a corpus](guides/building-a-corpus.md) | ingesting files with `hive-ingest` and publishing through Hive App, plus the deprecated scripted `hive-prep` route |
-| [Serving cards](guides/serving-cards.md) | running `hive-serve`, identity, client isolation, a remote connector |
-| [Evaluating a corpus](guides/evaluating-a-corpus.md) | running `hiveserve eval-deep` multi-turn raw-source evaluations with isolation and spend guards |
+| [Building a corpus](guides/building-a-corpus.md) | end-to-end walkthrough of seed runs, grow runs, `hive-reader`, `plan-splits`, and `hivegen-citation-lint` |
+| [Serving cards](guides/serving-cards.md) | two-tier serving (`CONCEPTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`), `get_card` notices, `get_record`, exact-ID recall, identity, and trust boundary |
+| [Evaluating a corpus](guides/evaluating-a-corpus.md) | single-turn `run_eval` and multi-turn raw-source `hiveserve eval-deep` with isolation and spend guards |
 | [Calibrating the semantic layer](guides/calibrating-the-semantic-layer.md) | measure the relevance floor on your own questions before claiming the model helps |
 | [Corrections and memory](guides/corrections-and-memory.md) | keeping a corpus true over time |
-| [Database objects](guides/database-objects.md) | schema to cards without a model |
+| [Database objects](guides/database-objects.md) | Oracle/DB2 DDL trees and MySQL `information_schema.COLUMNS` workbooks to cards without a model |
 | [Issue journal](guides/issue-journal.md) | **deprecated importer** - support tickets to client-scoped issue cards; see the [replacement workflow](reference/hive-zendesk.md) |
 
 ## Reference
@@ -40,12 +40,12 @@ Look things up here.
 
 | | |
 |---|---|
-| [Configuration](reference/configuration.md) | every setting, per package, with defaults |
+| [Configuration](reference/configuration.md) | every setting, per package and service, with defaults |
 | [Metrics](reference/metrics.md) | everything on `/metrics`, and what to alert on |
 | [Diagram style](reference/diagram-style.md) | the house style every Mermaid block follows, and the checks that enforce it |
-| [hive-ingest](reference/hive-ingest.md) · [hive-apispec](reference/hive-apispec.md) · [hive-reader](../tooling/hive-reader/README.md) | local ingest (file ledger, credential/secret checks, Docling/sheet/diagram/API records, bloat removal, gap map and placement), API specification records, and the self-hosted reading service |
-| [hive-app](reference/hive-app.md) · [hive-serve](reference/hive-serve.md) | review and publication (Hive App web UI and MCP connector) and serving cards and records |
-| [hive-gen](reference/hive-gen.md) · [hive-dbparse](reference/hive-dbparse.md) | card model / post-promote passes / citation lint (`hive-gen` model stages deprecated) and database schemas to cards |
+| [hive-ingest](reference/hive-ingest.md) · [hive-reader](reference/hive-reader.md) · [hive-apispec](reference/hive-apispec.md) | local ingest (ledger, SimHash dedup, decision reuse, Jev safety, records, placement, split planning, typed links), the self-hosted reading service, and API specs |
+| [hive-app](reference/hive-app.md) · [hive-serve](reference/hive-serve.md) | review and publication (Hive App web UI and MCP connector) and serving cards, records, and visual assets |
+| [hive-gen](reference/hive-gen.md) · [hive-dbparse](reference/hive-dbparse.md) | card model, 7-kind links, exact-ID index, post-promote passes, citation lint (`hive-gen` model stages deprecated), and database schemas to cards |
 | [hive-prep](reference/hive-prep.md) *(deprecated)* · [hive-author](reference/hive-author.md) *(deprecated)* · [hive-zendesk](reference/hive-zendesk.md) *(deprecated)* | deprecated packages kept for existing consumers |
 
 `hive-author` is deprecated and planned for removal in a later release. The only supported write

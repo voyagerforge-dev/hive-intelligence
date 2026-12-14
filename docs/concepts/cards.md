@@ -275,8 +275,9 @@ with separately controlled access. See
 
 ## Links and citations
 
-Cards can declare typed `links` in frontmatter, legacy untyped `related` ids, or both.
-Each entry in `links` is an object with `to`, `kind`, and an optional `source` quote.
+Hive uses a **7-kind light ontology** in card frontmatter. Cards can declare typed `links`, legacy
+untyped `related` ids, or both. Each entry in `links` is an object with `to`, `kind`, and an
+optional verbatim `source` quote.
 
 ```yaml
 links:
@@ -287,7 +288,7 @@ links:
     kind: configured_by
 ```
 
-`kind` must belong to the closed vocabulary of seven values:
+`kind` must belong to the closed vocabulary of seven values (validated by `hivegen.links`):
 
 | Kind | Meaning |
 |---|---|
@@ -296,23 +297,28 @@ links:
 | `configured_by` | points to a configuration card that sets rules for this concept |
 | `diagnosed_by` | points to a troubleshooting card that diagnoses failures in this concept |
 | `contradicts` | points to a card with an opposing rule or exception |
-| `part_of` | points to a broader parent concept card |
+| `part_of` | points to a broader parent concept card (including hub-and-child splits) |
 | `needs` | points to a prerequisite concept card |
 
-Cards with only `related` keep working without changes.
-Cards may also carry an optional `concept_kind` field as authoring metadata only.
-The retrieval index does not include `concept_kind`.
+Deterministic code (`hiveingest build-links`) proposes cross-tier `stored_in`, `exposed_by`,
+`diagnosed_by`, and `configured_by` links without a model. Where code cannot match names, the card
+writer proposes source-cited links during card writing. `hiveingest.links.verify_proposed_link`
+verifies that each `source` quote appears verbatim in the source text. During serving,
+`resolve(..., query=...)` ranks outgoing links against the question. It also excludes
+`links[].source` strings from `max_chars` so provenance quotes never evict neighbour cards.
 
-On the assistant route, drafts reference verified shared card ids looked up in the corpus (never invented).
-In the [deprecated `hive-gen` distillation stage](../reference/hive-gen.md#deprecated-model-stages),
-`related` ids were also constrained in code to ids present in the input taxonomy.
-`promote()` refuses any draft whose `related` or `links` targets do not resolve, or whose `kind` is invalid.
+Cards with only `related` keep working without changes. Cards may also carry an optional
+`concept_kind` field as authoring metadata only. The retrieval selector index omits `concept_kind`.
 
-`sources` records provenance. A card that cannot say where its content came from is a card nobody
-can check, which defeats the purpose of curating in the first place.
+On the assistant route, drafts reference verified shared card ids looked up in the corpus (never
+invented). In the [deprecated `hive-gen` distillation stage](../reference/hive-gen.md#deprecated-model-stages),
+`related` ids were also constrained in code to ids present in the input taxonomy. `promote()`
+refuses any draft whose `related` or `links` targets do not resolve, or whose `kind` is invalid.
 
-A source can cite a [record](../reference/hive-serve.md#records) for an exact value. Then `ref` holds
-the record id and nothing else:
+`sources` records provenance. A card that cannot say where its content came from cannot be checked.
+
+A source can cite a [record](../reference/hive-serve.md#records) for an exact value. Put the
+record id alone in `ref`:
 
 ```yaml
 sources:
@@ -320,12 +326,37 @@ sources:
     ref: widget/doc/bench-guide@v1.2#t4.r9
 ```
 
-[`hivegen-citation-lint`](../reference/hive-gen.md#the-citation-lint) checks these ids.
+[`hivegen-citation-lint`](../reference/hive-gen.md#the-citation-lint) verifies these ids and flags
+when a newer record version changed a cited element.
 
-A card can also reference external [visual assets](../reference/hive-serve.md#visual-assets) such
-as diagrams, screenshots or floorplans. Keep the image binaries outside the corpus Git repository,
-and list their asset ids as strings in `assets:`, or as `asset` on a `sources:` entry. An id is
-`shared/<path>` or `clients/<client>/<path>`:
+## Card size and source fan-in discipline
+
+Concept cards stay focused and small so retrieval bundles remain legible and accurate:
+
+- **40 KB card discipline:** Keep each concept card well below the default `MAX_CHARS` bundle
+  budget (40,000 characters). Cards near or above 40 KB crowd out neighbours during `resolve`.
+  Split oversized cards into a parent hub card and focused child sub-concept cards.
+- **6-document source fan-in cap:** `hive-ingest` enforces a default soft cap of **6 substantive
+  source documents** per concept card (`DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD = 6`). Multiple
+  element citations into one document record count once. Stub or table-of-contents records strictly
+  under 400 frontmatter-stripped body bytes do not count toward the cap.
+- **Hub-and-child split planning:** If a concept card exceeds 6 substantive documents,
+  `hiveingest plan-splits` emits a deterministic zero-ML **Hub + Child Sub-Concept Split Plan**.
+  It uses transient in-RAM TF-IDF Ward bisection and writes zero embeddings to disk. `place` and
+  `pending_changes` emit the same plan. The parent hub holds overview documents and lists child ids
+  in `related:`. Each child card is named `<parent>--<slug>` and carries a `part_of` link to the
+  hub.
+- **Citation-lint warning above 8 documents:** `hivegen-citation-lint` emits a non-fatal `WARNING`
+  for any concept card citing more than **8 substantive source documents**. Reviewers use that
+  warning as a prompt to split dense cards.
+
+## External visual assets
+
+A card can reference external [visual assets](../reference/hive-serve.md#visual-assets) such as
+flat diagrams, screenshots, or floorplans. Keep raw image binaries outside the corpus Git
+repository under `ASSETS_DIR` so binaries never bloat git history. List asset ids as strings in
+`assets:`, or as `asset` on a `sources:` entry. Each id is `shared/<path>` or
+`clients/<client>/<path>`:
 
 ```yaml
 assets:
@@ -336,8 +367,9 @@ sources:
 ```
 
 Cards stay text-only in git and in `get_card` by default. When `ASSETS_DIR` is set in `hive-serve`,
-`get_card` appends a plain-text list of available, in-scope asset ids. Multimodal assistants can
-then inspect those assets with `get_asset`.
+`get_card` appends a plain-text list of available, in-scope, non-held-back asset ids. Multimodal
+assistants then inspect an image on demand with `get_asset` (verified PNG, JPEG, WebP, or GIF up
+to 3.75 MiB).
 
 ## The index
 

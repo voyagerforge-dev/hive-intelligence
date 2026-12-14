@@ -21,25 +21,43 @@ statement was true, current, and applicable here.
 
 ## The approach
 
-Hive inverts the order. Instead of indexing everything and hoping the ranker sorts it out, it
-turns source material into **cards** and **records**: one reviewed concept per card, small enough
-to read, reviewed by a person before entering the corpus, and stored as plain markdown in git,
-alongside exact source records (documents, field mappings, tables and diagrams) that cards cite by
-id when an exact value matters. API specifications become `dbobject` cards, reached through
-`find_db_objects` or by card id.
+Hive inverts the order. Instead of indexing raw files and hoping a ranker sorts them out, it turns
+source material into **cards** and **records**. Each concept card explains one reviewed idea, stays
+under 40 KB, and lives as plain markdown in git. Exact source content (documents, field mappings,
+tables, and diagrams) lives beside cards as structured records that cards cite by id. Optional
+visual assets (flat diagrams, screenshots, and floorplans) live outside git under `ASSETS_DIR` and
+load on demand through `get_asset`. API specifications and database schemas become `dbobject`
+cards, reached through `find_db_objects` or by card id.
 
-At serving time there is no model by default, no embedding, and no vector index. The agent asks for
-concepts by id, searches metadata and cached body words, or reads exact records with `find_records`
-and `get_record`. Search returns lean metadata hits; resolving a hit retrieves the card a human
-approved. An optional, key-gated System One layer can additionally reorder retrieval candidates as
-a corpus grows, failing open to the deterministic order. The reasoning happens in the agent. The
-judgement about what is true happened earlier, and left an audit trail.
+At serving time, Hive uses no model, no embeddings, and no vector index by default. `find_concepts`
+ranks cards deterministically with BM25F and exact technical identifier lookup, including
+identifiers propagated from each card's cited records. `get_card` stays strictly text-only and
+appends bounded notices listing available source records and visual assets. `get_record` and
+card-scoped `find_records(card_id=...)` retrieve exact source detail on demand. An optional,
+key-gated System One layer can reorder retrieval candidates as a corpus grows, failing open to
+deterministic order. The agent handles reasoning. Humans already verified the knowledge and left an
+audit trail.
 
-On the active ingest route, [`hive-ingest`](../reference/hive-ingest.md) runs beside the files to
-build checked, secret-masked records and propose where elements belong, an assistant drafts cards
-for review through the
-[Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant), reviewers approve
-what enters the corpus, and `hive-serve` hands approved cards and records to an agent:
+## Seed runs, grow runs, and the LLM boundary
+
+Hive separates two ingest situations and enforces a strict **no-LLM-before-card-writing boundary**:
+
+- **Seed run:** the first substantial run for a new corpus or subject, with no prior cards or
+  decision records. Deterministic code, local [`hive-reader`](../reference/hive-reader.md) models
+  (Docling, CLIP, PP-DocLayoutV3, and PaddleOCR-VL-1.6), and calibrated Jev handle file routing,
+  bloat filtering, picture triage, table grids, and screenshot reading. Unsure placements defer
+  directly to the card writer in one pass. The resulting cards and published `decisions.jsonl`
+  record become the reference point for later runs.
+- **Grow run:** any later run on top of an existing corpus (new documents, updates, memories, or
+  corrections). Earlier cards and compiled decision records (`hiveingest build-reference`) settle
+  repeated routing, boilerplate, picture, and placement questions with zero pre-writing LLM calls.
+  Only the card-writing step uses an LLM, drafting new or updated cards for human review through
+  the [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant).
+
+On the active ingest route, [`hive-ingest`](../reference/hive-ingest.md) and optional self-hosted
+[`hive-reader`](../reference/hive-reader.md) build checked, secret-masked records and placement
+proposals. An assistant writes card drafts through the Hive App connector, and reviewers approve
+what enters git. `hive-serve` then serves approved cards, records, and optional visual assets:
 
 ```mermaid
 ---
@@ -88,10 +106,11 @@ flowchart TB
     class agent actor
 ```
 
-For existing scripted pipelines, [`hive-prep`](../reference/hive-prep.md) still turns raw documents
-into atomic markdown (including legacy Office files), while the model stages of `hive-gen` that
-turn atomic markdown into cards (taxonomy, assignment and distillation) are
-[deprecated](../reference/hive-gen.md#deprecated-model-stages).
+For existing scripted pipelines, [`hive-prep`](../reference/hive-prep.md) *(deprecated)* still
+turns raw documents into atomic markdown, including legacy `.doc`, `.xls`, and `.ppt` files.
+`hive-gen`'s model stages (taxonomy, assignment, and distillation) are also
+[deprecated](../reference/hive-gen.md#deprecated-model-stages). New setups should use `hive-ingest`
+and the Hive App connector.
 
 Three things follow from this that are worth stating plainly.
 

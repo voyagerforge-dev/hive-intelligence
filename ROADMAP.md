@@ -7,40 +7,84 @@ step, not that there is a date on it.
 
 ## Where Hive is
 
-The engine (latest tag `0.9.0`, with the ingest, API specification, record serving and deprecation
-work below on `main` ahead of the next release):
+The latest released tag is `0.9.0`. The complete deterministic core for the upcoming `0.10.0`
+release is merged on `main`:
 
-- **One engine, one version**: [the released distributions](docs/architecture/engine-distribution.md#what-is-released)
-  are published to PyPI from a pushed `v*` tag only. Nine PyPI packages live in `tooling/` and
-  ship together (`hive-apispec` and `hive-ingest` join PyPI with their first release). A standalone
-  self-hosted GPU container service, [`hive-reader`](tooling/hive-reader/README.md), also lives
-  under `tooling/hive-reader/` so self-hosted ingest deployments are self-contained without pulling
-  GPU wheels into the Python packages.
-- **Local assistant ingest and exact records**: [`hive-ingest`](docs/reference/hive-ingest.md)
-  accounts for every file of a folder in a ledger, excludes credential files (including inside
-  archives and Office packages), masks secrets inside text, settles open routing and judgment
-  questions on an escalation ladder with Jev, builds Docling document records (preserving DOCX
-  tracked changes as CriticMarkup and removing bloat with a removal list), builds native
-  spreadsheet mapping and table records, builds diagram records with picture recovery, builds API
-  records through [`hive-apispec`](docs/reference/hive-apispec.md), maps corpus gaps, and proposes
-  where record elements belong.
-- **Cards and records served deterministically**: exact/keyword/tag/facet/graph card selection,
-  `find_records` / `get_record` over source records, `hivegen-citation-lint` for record citations,
-  privacy projection, hard constraints and writes all live in code and remain authoritative.
+- **One engine, one version, plus a self-hosted reader**:
+  [the released distributions](docs/architecture/engine-distribution.md#what-is-released) publish
+  to PyPI from pushed `v*` tags only. Nine PyPI packages live under `tooling/` and ship together.
+  The standalone GPU container service [`hive-reader`](docs/reference/hive-reader.md) lives under
+  `tooling/hive-reader/` so self-hosted deployments stay self-contained without pulling GPU wheels
+  into Python packages.
+- **Seed runs, grow runs, and zero pre-writing LLM**: [`hive-ingest`](docs/reference/hive-ingest.md)
+  separates first-time **seed runs** from incremental **grow runs** and enforces a
+  no-LLM-before-card-writing boundary. With `--reader-url`, local `hive-reader` runs Docling, CLIP
+  picture triage, PP-DocLayoutV3 layout detection, and PaddleOCR-VL-1.6 table grids and screenshot
+  `Spotting:` locally. Standing rules, keep-only boilerplate, exact Jev model calibration
+  (`replay-calibrate`), and decision-record reuse (`build-reference`) settle routine choices.
+  Unsure placements defer with secret-masked card bodies, so the LLM writes cards only.
+- **Deterministic ingest guards and MySQL catalog imports**: `hive-ingest` flags near-duplicates
+  with 64-bit SimHash and exact Jaccard similarity, and extracts pinned `.json` files. It also
+  cleans browser-PDF code gutters and spaced identifiers, and reports `unplaced_documents` and
+  `placement_complete`. [`hive-dbparse`](docs/reference/hive-dbparse.md) parses Oracle/DB2 DDL
+  trees and MySQL `information_schema.COLUMNS` `.xlsx` workbooks (`--info-schema`). `hive-ingest`
+  routes unencrypted catalog workbooks to `dbobject` automatically.
+- **7-kind light ontology, 40 KB card discipline, and source fan-in cap**:
+  [cards](docs/concepts/cards.md) use a closed 7-kind `links:` vocabulary (`stored_in`,
+  `exposed_by`, `configured_by`, `diagnosed_by`, `contradicts`, `part_of`, `needs`).
+  `hiveingest build-links` proposes cross-tier links deterministically. `resolve` ranks outgoing
+  links against the query and excludes link source quotes from `max_chars`. Concept cards follow a
+  40 KB size discipline and a soft cap of 6 substantive source documents. `hiveingest plan-splits`
+  builds zero-ML TF-IDF Ward hub-and-child split plans behind a pluggable `Embedder` seam (zero
+  embeddings persisted), and `hivegen-citation-lint` warns above 8 substantive documents.
+- **Two-tier serving for records and visual assets**: [`hive-serve`](docs/reference/hive-serve.md)
+  keeps `get_card` text-only. It appends bounded `Available source records` (at most 2,500 bytes
+  and 12 records) and `Available visual assets` notices. `get_record` returns whole
+  documents up to 16 KB inline in one call (`mode="auto"`). It also fetches `sections=[...]` and
+  renders compact Markdown or key-value tables with row anchor IDs. `get_asset` serves verified
+  images (up to 3.75 MiB) on demand from external `ASSETS_DIR` outside git. It enforces
+  fail-closed `held-back.txt` deny lists, magic-byte MIME checks, and strict client scope
+  isolation.
+- **Exact-identifier recall and card-scoped record search**: shared
+  `hivegen.exact_index.ExactIdentifierIndex` adds exact identifier lookup to both `find_concepts`
+  and `find_records`. `find_concepts` combines BM25F with cited-record identifier propagation from
+  the unified newest-version manifest. `find_records` supports `card_id` scoping, full table
+  key-value indexing, and TTL-debounced `stat()` caching.
+- **Multi-turn raw-source evaluation**: [`hiveserve eval-deep`](docs/guides/evaluating-a-corpus.md)
+  runs multi-turn conversations over live in-process retrieval tools and grades answers directly
+  against raw source records. It enforces strict default `CLIENTS_DIR` isolation, a hard
+  `--max-spend` breaker, Anthropic prompt caching, and `card_vs_raw_source_gaps` scorecards.
 - **One supported write and review route**: the
   [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant) handles drafts,
-  review, email digests, encrypted backups and publication. `hive-author`, `hive-zendesk`,
-  `hive-prep` and `hive-gen`'s model stages (taxonomy, assignment, distillation) are deprecated.
-- **An optional, off-by-default System One layer** behind a model-neutral judgment contract, with a
-  built-in compatibility posture and a calibration gate for any other model. It reorders a
-  deterministic candidate union on reads; client-scoped card text is refused structurally and
-  queries send only denylist-redacted text.
-- **A corpus is a separate repository**, and this repository is the engine only.
+  review, email digests, encrypted backups, and publication. `hive-prep`, `hive-author`,
+  `hive-zendesk`, and `hive-gen`'s model stages (taxonomy, assignment, distillation) are
+  deprecated.
+- **Optional System One semantic layer**: off by default behind `TYPESAFE_API_KEY`, with a
+  built-in compatibility posture for `jev-1.13.0` and a calibration gate for other model ids. It
+  reorders a deterministic candidate union on reads, refuses client-scoped text structurally, and
+  fails open.
+- **Separate corpus repository**: this repository holds the engine only.
 
 ## Active directions
 
 These are the pieces the maintainers are working on or intend to work on next. Each is stated as
 the problem it solves, so a reader can tell when it is done.
+
+### Planned `0.11.0`: local specialist ML layer (ingest-only)
+
+The `0.10.0` deterministic core ships zero local neural embeddings or NLI models. The planned
+`0.11.0` milestone adds two optional, strictly ingest-time local models without adding embeddings
+or models to serving:
+
+- **Ingest-only dense clustering (`BAAI/bge-small-en-v1.5`)**: runs inside `hive-reader` and plugs
+  into `hiveingest.placement.split.Embedder` to improve sub-concept clustering when splitting dense
+  cards. Transient vectors stay in RAM only and are never written to disk or served. CPU-only
+  deployments keep the zero-ML `tfidf_ward` splitter.
+- **Local card verification gate (`hive-ingest verify-cards`)**: checks drafted cards against raw
+  source records using `DeBERTa-v3` on GPU (`hive-reader`) or `DeBERTa-v3-xsmall` int8 ONNX on CPU.
+  It pairs NLI checks with deterministic exact-identifier existence checks. Done when
+  `verify-cards` blocks card writes on exact-identifier failures and high-confidence NLI
+  contradictions while flagging dropped caveats for writer review, with zero change to serving.
 
 ### Generalise the skills' vocabulary
 

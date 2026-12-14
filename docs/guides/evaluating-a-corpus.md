@@ -1,13 +1,18 @@
 # Evaluating a corpus
 
-Use `hiveserve eval-deep` (or `python -m hiveserve.deep_eval`) to run multi-turn assistant
-conversations over live `hive-serve` retrieval tools and grade each conversation directly against
-verbatim raw source records.
+`hive-serve` ships two offline evaluation harnesses. Neither runs on the serving path:
 
-This harness does not run on the serving path. It is separate from the single-turn
-`python -m hiveserve.run_eval` harness, which grades card bundles against labelled card IDs. Use
-`eval-deep` to measure multi-turn retrieval accuracy, detect factual hallucinations against raw
-sources, and surface `card_vs_raw_source_gaps` where concept cards drop important technical detail.
+- **Single-turn card-bundle evaluation (`python -m hiveserve.run_eval`):** scores card selection,
+  bundle hit rates, product/regime/client isolation, and single-turn answers against labelled card
+  IDs. Use it as your fast isolation and regression gate. See
+  [the evaluation harness reference](../reference/hive-serve.md#the-evaluation-harness).
+- **Multi-turn raw-source evaluation (`hiveserve eval-deep` or `python -m hiveserve.deep_eval`):**
+  runs multi-turn assistant conversations over live in-process `hive-serve` retrieval tools. It
+  grades each complete transcript directly against verbatim raw source records. Use `eval-deep` to
+  measure end-to-end retrieval accuracy, catch hallucinations against raw sources, and surface
+  `card_vs_raw_source_gaps` where concept cards drop technical detail.
+
+The rest of this guide walks through `hiveserve eval-deep`.
 
 ## Prerequisites
 
@@ -20,7 +25,8 @@ Set the corpus paths before you run an evaluation. Each setting matches
   run.
 - `EVAL_DIR`: required only when you pass a bare scenario set name instead of a file path.
 - `ASSETS_DIR`: optional external visual asset store. When set, the assistant can call `get_asset`.
-- `CLIENTS_DIR`: optional client memory directory. Ignored unless you pass `--client`.
+- `CLIENTS_DIR`: optional client memory directory. Ignored (forced off, equivalent to
+  `CLIENTS_DIR=""`) unless you pass `--client`.
 - `ANTHROPIC_API_KEY`: required for live Anthropic Messages API runs. The harness never prints or
   logs this key.
 - `ANTHROPIC_BASE_URL`: optional Messages API base URL. The default is `https://api.anthropic.com`.
@@ -31,7 +37,8 @@ Pass a path to a `.jsonl` scenario pack, or a bare set name under `EVAL_DIR`:
 
 ```bash
 export CONCEPTS_DIR=/path/to/corpus/concepts
-export RECORDS_DIR=/path/to/corpus/records
+export RECORDS_DIR=/path/to/corpus/sources
+export CLIENTS_DIR=""
 export ANTHROPIC_API_KEY=...
 
 hiveserve eval-deep /path/to/corpus/eval/widget_deep.jsonl \
@@ -126,10 +133,13 @@ that exact client.
 judge call. Before each scenario and before each model request, the tracker checks cumulative spend
 against `--max-spend`.
 
-Assistant calls use Anthropic ephemeral prompt caching, so a multi-turn run reads its earlier turns
-at the cache-read rate. The cache-read rate follows the model id, not the `prices` entry: it is
-0.05 times the input price for `claude-sonnet-5-5` and `claude-opus-5-5`, and 0.10 times for other
-models. Cache writes cost 1.25 times the input price.
+Assistant calls use Anthropic ephemeral prompt caching, so multi-turn runs read earlier turns at
+the cache-read rate. One-shot judge calls cache their system prompt. Built-in `MODEL_PRICES` set
+default USD per 1M input/output rates: `claude-sonnet-5-5` `[2.0, 10.0]`, `claude-opus-5-5`
+`[4.0, 20.0]`, `claude-sonnet-4-5` `[3.0, 15.0]`, `claude-opus-4-5` `[15.0, 75.0]`, and
+`claude-haiku-4-5` `[0.8, 4.0]`. Override `prices` per model in `suite_config.yaml`. The
+cache-read rate follows the model id: 0.05x input price for `claude-sonnet-5-5` and
+`claude-opus-5-5`, and 0.10x for other models. Cache writes cost 1.25x input price.
 
 When the cap is reached, the harness stops before the next call, writes `results.jsonl`,
 `summary.json`, and `report.md` for all completed scenarios with `"budget_exceeded": true`, and
