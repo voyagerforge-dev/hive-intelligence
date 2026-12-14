@@ -45,7 +45,8 @@ def build_rest_router(settings, semantic=None) -> APIRouter:
 
     @router.get("/find_concepts")
     def find_concepts(q: str, product: str | None = None, limit: int = 20) -> list[dict] | dict:
-        return tools.find_concepts(cdir, q, product=product, limit=limit, semantic=semantic)
+        return tools.find_concepts(cdir, q, product=product, limit=limit, semantic=semantic,
+                                   records_dir=settings.records_dir or None)
 
     @router.get("/card/{card_id:path}")
     def card(card_id: str) -> dict:

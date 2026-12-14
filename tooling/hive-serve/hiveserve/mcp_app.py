@@ -155,7 +155,8 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         fallback that is served when the service is unavailable (or the configured model has no
         declared calibration posture); the hits are the same shape either way."""
         return tools.find_concepts(cdir, query, clients_dir=cldir, product=product,
-                                   limit=limit, client=client, semantic=semantic, as_of=as_of)
+                                   limit=limit, client=client, semantic=semantic, as_of=as_of,
+                                   records_dir=rdir)
 
     @mcp.tool(**_read_only("Get Card"))
     @track_tool("get_card")
@@ -191,14 +192,18 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
     @mcp.tool(**_read_only("Search Records"))
     @track_tool("find_records")
     def find_records(query: str, client: str | None = None, kind: str | None = None,
-                     record: str | None = None, limit: int = 20) -> list[dict]:
+                     record: str | None = None, card_id: str | None = None,
+                     limit: int = 20) -> list[dict]:
         """Search records: source documents, field mappings, tables and diagrams, kept whole
         beside the cards. Use this for an exact value, a table row, a mapped field or a diagram
-        edge. Hits are keyword matches in the newest version of each record. Pass `client` to
-        include that client's records. `kind` keeps one of doc, mapping, table or diagram, and
-        `record` one record, by its id without a version. Load a hit with `get_record`."""
+        edge. Hits are ranked in the newest version of each record with the scorer of
+        `find_db_objects` (a half-remembered name of four or more letters still matches) plus a
+        boost for an exact technical identifier of the query. Pass `client` to include that client's records. `kind` keeps one of doc, mapping, table
+        or diagram, `record` keeps one record by its id without a version, and `card_id` scopes
+        the search to only the source records cited in that card's `sources:` frontmatter
+        (enforcing strict client isolation). Load a hit with `get_record`."""
         return records.find(rdir, cldir, query, client=client, kind=kind, record=record,
-                            limit=limit)
+                            limit=limit, card_id=card_id, concepts_dir=cdir)
 
     @mcp.tool(**_read_only("Get Record Element"))
     @track_tool("get_record")

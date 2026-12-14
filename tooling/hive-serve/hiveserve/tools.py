@@ -6,6 +6,8 @@ from copy import deepcopy
 from datetime import date
 from pathlib import Path
 
+from hivegen.exact_index import extract_exact_identifiers
+
 from hiveserve.assets import available_card_assets, format_available_assets_notice
 from hiveserve.candidates import (
     build_union,
@@ -19,6 +21,7 @@ from hiveserve.record_bridge import (
     available_card_records,
     format_available_records_notice,
 )
+from hiveserve.records import propagate_record_exact_ids
 from hiveserve.resolver import (
     browse_metadata,
     client_of_id,
@@ -71,21 +74,25 @@ def _hit_row(c: dict) -> dict:
 
 
 def find_concepts(concepts_dir, query, clients_dir=None, product=None, limit=20,
-                  client=None, semantic=None, as_of: str | None = None) -> list[dict] | dict:
+                  client=None, semantic=None, as_of: str | None = None,
+                  records_dir=None) -> list[dict] | dict:
     """Rank topic matches without sending the whole catalogue to the agent.
 
     Project notes use their scope, state and effective dates to decide eligibility. `as_of`
     is an optional YYYY-MM-DD string; omitting it means the current UTC day.
 
     Descriptions let the caller choose which ids to resolve. The public search contract
-    is in docs/reference/hive-serve.md#search; scoring details live in ranking.py.
+    is in docs/reference/hive-serve.md#search; scoring details live in ranking.py. When
+    `records_dir` (or client records under `clients_dir`) is configured, exact identifiers
+    from cited source records propagate onto their owning cards under strict client
+    isolation (shared cards never receive client record identifiers).
 
     `semantic` is the optional System One semantic layer (`SemanticLayer`, or None). Its
     presence decides both behaviour AND return shape:
 
     * **Keyless** (semantic None, no TypeSafe key): returns a bare `list[dict]` of hits, exactly
-      as it always has - an idf keyword rank over metadata and cached body terms of the
-      scoped, product-filtered candidates. This is the shape existing consumers depend on.
+      as it always has - BM25F + exact-identifier ranking over metadata, cached body terms
+      and cited-record exact identifiers of the scoped, product-filtered candidates.
     * **Semantic enabled**: returns a dict `{"hits": [...], "ranking": ..., "reason": ...}`.
       Code first builds a broad deterministic candidate union (so recall does not depend on
       the model), then the layer reorders it and reports whether the model actually ranked
@@ -99,17 +106,22 @@ def find_concepts(concepts_dir, query, clients_dir=None, product=None, limit=20,
         query_facets = semantic.route_facets(query)
         union = build_union(index, query, product=product, client=client, as_of=day,
                             query_facets=query_facets, keyword_limit=semantic.keyword_limit,
-                            max_candidates=semantic.max_candidates)
+                            max_candidates=semantic.max_candidates,
+                            records_dir=records_dir, clients_dir=clients_dir)
         result = semantic.select_relevant(query, union)
         return {"hits": [_hit_row(c) for c in result.hits[:limit]],
                 "ranking": result.ranking, "reason": result.reason}
-    hits, _ = _keyword_search(index, query, product, client, day, limit)
+    hits, _ = _keyword_search(index, query, product, client, day, limit,
+                              records_dir=records_dir, clients_dir=clients_dir)
     return [_hit_row(c) for c in hits]
 
 
 def _keyword_search(index: list[dict], query: str, product, client, day: date | None, limit: int,
-                    *, excluded: list[tuple[dict, str]] | None = None) -> tuple[list[dict], list[dict]]:
+                    *, excluded: list[tuple[dict, str]] | None = None,
+                    records_dir=None, clients_dir=None) -> tuple[list[dict], list[dict]]:
     candidates = search_candidates(index, product=product, client=client, as_of=day, excluded=excluded)
+    if records_dir or (client is not None and clients_dir):
+        candidates = propagate_record_exact_ids(candidates, records_dir, clients_dir, client=client)
     return rank_search(query, candidates, limit), candidates
 
 
@@ -124,14 +136,16 @@ def _browse_roots(concepts_dir, clients_dir, client) -> tuple[Path, Path | None]
 
 def find_concepts_with_reasons(concepts_dir, query: str, clients_dir=None, *,
                                product=None, limit: int = 20, client=None,
-                               as_of: str | None = None) -> dict:
+                               as_of: str | None = None, records_dir=None) -> dict:
     """Explain the same deterministic search used by the connector, with no model calls."""
     day = parse_day(as_of) if as_of is not None else None
     excluded: list[tuple[dict, str]] = []
     concepts, clients = _browse_roots(concepts_dir, clients_dir, client)
     hits, candidates = _keyword_search(load_index(concepts, clients), query, product, client, day,
-                                       limit, excluded=excluded)
+                                       limit, excluded=excluded,
+                                       records_dir=records_dir, clients_dir=clients)
     terms = set(tokenize(query))
+    exact_query = extract_exact_identifiers(query)
     replacements: dict[str, list[str]] = {}
     for card in candidates:
         for old in _ids(card.get("supersedes")):
@@ -140,11 +154,13 @@ def find_concepts_with_reasons(concepts_dir, query: str, clients_dir=None, *,
     return {
         "hits": [_hit_row(card) for card in hits],
         "reasons": {card["id"]: {
-            "matched_words": matching_words(terms, card), "client": card.get("client"),
+            "matched_words": matching_words(terms, card, query_exact=exact_query),
+            "client": card.get("client"),
         } for card in hits},
         "excluded": [{**_hit_row(card), "reason": reason, "matched_words": words,
                       "superseded_by": replacements.get(card["id"], [])}
-                     for card, reason in excluded if (words := matching_words(terms, card))],
+                     for card, reason in excluded
+                     if (words := matching_words(terms, card, query_exact=exact_query))],
     }
 
 
@@ -241,7 +257,7 @@ def get_card_text(
             logger.warning("no source record notice for card %r", card_id, exc_info=True)
         else:
             if summaries:
-                notice = format_available_records_notice(summaries)
+                notice = format_available_records_notice(summaries, card_id=card_id)
                 if notice:
                     notices.append(notice)
     if not notices:

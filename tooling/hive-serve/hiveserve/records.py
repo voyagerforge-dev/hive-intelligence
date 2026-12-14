@@ -6,19 +6,32 @@ the concept index, and reached only through their own two tools. `hivegen.record
 disk, and decides which records a client context sees.
 
 `find` searches a manifest of the elements of the newest version of each record, with the scorer
-of `find_db_objects`. `get` returns one element of one version by its id. No embeddings, no network
-and no model call.
+of `find_db_objects` plus a boost for an exact technical identifier of the query that an element
+holds, looked up in a `hivegen.exact_index.ExactIdentifierIndex`. Table rows are indexed whole,
+every cell in full; only the wire preview is cut. `find` can be scoped to the records one concept
+card cites (`card_id`). `get` returns one element of one version by its id. No embeddings, no
+network and no model call.
 
-The manifest is built in memory, once for each context, and rebuilt when a record file changes.
+The manifest index is built in memory, once for each context, with filesystem stat checks
+debounced by `DEFAULT_STAT_TTL_SECONDS` and immediate invalidation via `clear_cache()`.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
-from collections.abc import Iterator, Sequence
-from typing import Any, Literal
+import time
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any, Literal, NamedTuple
 
+import yaml
+from hivegen.exact_index import (
+    ExactIdentifierIndex,
+    extract_exact_identifiers,
+    extract_table_row_identifiers,
+)
 from hivegen.records import (
     DIAGRAM,
     DOC,
@@ -26,6 +39,7 @@ from hivegen.records import (
     KINDS,
     Element,
     Library,
+    RecordError,
     Root,
     Unresolved,
     Version,
@@ -36,15 +50,30 @@ from hivegen.records import (
 )
 
 from hiveserve import dbobjects
+from hiveserve.resolver import (
+    card_path,
+    cited_record_ids,
+    client_of_id,
+    clients_base,
+    parse_frontmatter,
+)
+
+logger = logging.getLogger(__name__)
 
 MAX_LIMIT = 100
 DEFAULT_AUTO_INLINE_MAX_BYTES = 16 * 1024
+DEFAULT_STAT_TTL_SECONDS = 5.0
 RecordMode = Literal["auto", "outline", "full"]
 TableFormat = Literal["markdown", "json"]
 _VALID_MODES = ("auto", "outline", "full")
 _VALID_TABLE_FORMATS = ("markdown", "json")
 _PREVIEW = 300
 _CELL = 200
+
+# What an exact identifier of the query adds to an element that holds it, times its idf: a
+# technical name the question restates outranks any prose overlap.
+_W_EXACT = 8.0
+
 _DELETED = re.compile(r"\{--.*?--\}", re.DOTALL)
 _INSERTED = re.compile(r"\{\+\+(.*?)\+\+\}", re.DOTALL)
 # A cell that is one technical name, such as `WID_GEAR` or `StoreGearBatch`.
@@ -68,16 +97,19 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[:limit]}..."
 
 
-# -- the manifest -----------------------------------------------------------------------------
+# -- the manifest: a ranked index of the elements, and an exact-identifier index of them ------
 
 def _entry(version: Version, element: Element, section: str, title: str, preview: object,
-           names: list[str], tags: list[str], text: list[str], pending: bool
-           ) -> tuple[tuple, list[str], str, str]:
+           names: list[str], tags: list[str], text: list[str], pending: bool,
+           identifiers: frozenset[str] | None = None
+           ) -> tuple[tuple, list[str], str, str, frozenset[str]]:
     cite = version.cite if element.anchor is None else f"{version.cite}#{element.anchor}"
     row = (cite, element.type, version.kind, version.record, version.version, version.client,
            section, title, preview, pending)
     record_name = version.record.replace("/", " ")
-    return row, names, " ".join([record_name, section, *tags]), " ".join(text)
+    if identifiers is None:
+        identifiers = extract_exact_identifiers("\n".join(part for part in (*names, *text) if part))
+    return row, names, " ".join([record_name, section, *tags]), " ".join(text), identifiers
 
 
 def _cells(fields: dict) -> dict[str, str]:
@@ -97,7 +129,9 @@ def _row_entry(version: Version, element: Element, section: str, key: str, tags:
     names = leading + [v for v in values if _IDENTIFIER.fullmatch(v) and v not in leading]
     return _entry(version, element, section, _cut(" - ".join(leading), _CELL),
                   {k: _cut(v, _CELL) for k, v in cells.items()},
-                  names, [*tags, *cells], [*values, *extra], _pending(fields))
+                  names, [*tags, *cells], [*values, *extra], _pending(fields),
+                  extract_table_row_identifiers([{"fields": fields}])
+                  | extract_exact_identifiers("\n".join(extra)))
 
 
 def _document_entries(version: Version) -> Iterator[tuple]:
@@ -169,25 +203,36 @@ def _diagram_entries(version: Version) -> Iterator[tuple]:
                          False)
 
 
-def _build(roots: list[Root]) -> dbobjects.Index:
+class _Manifest(NamedTuple):
+    ranked: dbobjects.Index
+    exact: ExactIdentifierIndex       # element number -> identifiers of the element
+    by_record: ExactIdentifierIndex   # record id -> identifiers of its newest version
+
+
+def _build(roots: list[Root]) -> _Manifest:
     versions: dict[tuple[str, str], list[Version]] = {}
     for root in roots:
         for location in locations(root):
             version = Version(location)
             versions.setdefault((version.kind, version.record), []).append(version)
     index = dbobjects.Index()
+    exact = ExactIdentifierIndex()
+    by_record = ExactIdentifierIndex()
     for _, held in sorted(versions.items()):
         for version in newest(held):
             entries = (_document_entries(version) if version.kind == DOC
                        else _diagram_entries(version) if version.kind == DIAGRAM
                        else _sheet_entries(version))
-            for row, names, tags, text in entries:
+            for row, names, tags, text, identifiers in entries:
+                exact.add(str(len(index.rows)), identifiers)
+                by_record.add(row[3], identifiers)
                 index.add_entry(row, names, tags, text, identifiers_in_description=True)
-    return index
+    return _Manifest(index, exact, by_record)
 
 
 _cache_lock = threading.Lock()
-_cache: dict[tuple, tuple[tuple, dbobjects.Index]] = {}
+# key -> (checked_monotonic_ts, signature, built)
+_cache: dict[tuple, tuple[float, tuple, _Manifest | _Failed]] = {}
 
 
 def _signature(roots: list[Root]) -> tuple:
@@ -204,39 +249,201 @@ def _signature(roots: list[Root]) -> tuple:
     return tuple(found)
 
 
-def _index_for(roots: list[Root]) -> dbobjects.Index:
-    """The manifest index of one context, rebuilt when a record file changes."""
+class _Failed(NamedTuple):
+    message: str
+
+
+def _cached(cache: dict, roots: list[Root], build: Callable[[list[Root]], Any]) -> Any:
+    """What `build` makes of `roots`, rebuilt when a record file changes.
+
+    The files are stat-ed at most once in `DEFAULT_STAT_TTL_SECONDS`, so a warm call does not walk
+    the disk; `clear_cache()` drops everything at once. A record that cannot be read fails the
+    build with a `RecordError`. When the content of a file caused it, that failure is kept like a
+    result and raised again, as a new error, until a record file changes: a broken record costs one
+    parse and not one for each call. A file that the operating system refused to read is not kept,
+    because a change of permissions does not change the signature; it is tried again on each call."""
     key = tuple((str(root.path), root.client) for root in roots)
-    signature = _signature(roots)
+    now = time.monotonic()
     with _cache_lock:                       # single flight: one parse, however many callers
-        hit = _cache.get(key)
-        if hit is None or hit[0] != signature:
-            hit = _cache[key] = (signature, _build(roots))
-        return hit[1]
+        hit = cache.get(key)
+        if hit is not None and (now - hit[0]) < DEFAULT_STAT_TTL_SECONDS:
+            built = hit[2]
+        else:
+            signature = _signature(roots)
+            if hit is not None and hit[1] == signature:
+                built = hit[2]
+            else:
+                try:
+                    built = build(roots)
+                except RecordError as error:
+                    if isinstance(error.__cause__, OSError):
+                        raise
+                    built = _Failed(str(error))
+            cache[key] = (now, signature, built)
+    if isinstance(built, _Failed):
+        raise RecordError(built.message) from None
+    return built
+
+
+def _index_for(roots: list[Root]) -> _Manifest:
+    """The manifest of one context."""
+    return _cached(_cache, roots, _build)
+
+
+def propagate_record_exact_ids(
+    cards: list[dict],
+    records_dir: object = None,
+    clients_dir: object = None,
+    *,
+    client: str | None = None,
+) -> list[dict]:
+    """Give each scoped candidate card that cites records (`_cited_records`) the cached
+    exact-identifier indexes that own those records' identifiers (`_record_indexes`).
+
+    Strictly enforces client isolation via `client_of_id`:
+    - Shared cards (`client_of_id(id) is None`) ONLY see the index of shared records under
+      `records_dir`, NEVER any client record under `clients_dir`.
+    - Client cards (`client_of_id(id) == client`) see the shared index plus the index of that
+      exact client's records under `clients_dir/<client>/`.
+
+    A citation names a record, and a record's identifiers are those of its newest version, so a
+    versioned citation (`spec@v1`) propagates what `find_records` can find (`spec`'s newest).
+    """
+    has_records = bool(records_dir and str(records_dir).strip())
+    has_client = bool(client is not None and clients_dir and str(clients_dir).strip())
+    if not cards or (not has_records and not has_client):
+        return cards
+
+    shared_roots = record_roots(records_dir, "", client=None) if has_records else []
+    client_only_roots = (
+        [r for r in record_roots("", clients_dir, client=client) if r.client == client]
+        if has_client
+        else []
+    )
+    try:
+        shared = _index_for(shared_roots).by_record if shared_roots else None
+        own = _index_for(client_only_roots).by_record if client_only_roots else None
+    except (RecordError, OSError) as error:
+        logger.warning("skipping cited-record exact identifiers: %s", error)
+        return cards
+    if shared is None and own is None:
+        return cards
+
+    enriched: list[dict] = []
+    for card in cards:
+        cited = card.get("_cited_records")
+        card_client = client_of_id(str(card.get("id") or ""))
+        if not cited or (card_client is not None and card_client != client):
+            enriched.append(card)
+            continue
+        indexes = tuple(i for i in (shared, own if card_client is not None else None)
+                        if i is not None)
+        if not indexes:
+            enriched.append(card)
+            continue
+        updated = dict(card)
+        updated["_record_indexes"] = indexes
+        enriched.append(updated)
+    return enriched
 
 
 def clear_cache() -> None:
-    """Forget every built manifest. For tests and for a deliberate reload."""
+    """Forget every built manifest. For tests and deliberate reload."""
     with _cache_lock:
         _cache.clear()
 
 
+def _resolve_card_scope(
+    concepts_dir: object,
+    clients_dir: object,
+    card_id: str,
+    client: str | None,
+) -> tuple[str | None, frozenset[str]] | None:
+    """Resolve `card_id` to `(card_client, cited_record_ids)` under strict client isolation.
+
+    Returns `None` (fail-closed) when `card_id` is out of `client`'s scope, missing,
+    traverses outside its root, or cites no source records.
+    """
+    cleaned = card_id.strip()
+    if not cleaned:
+        return None
+    card_client = client_of_id(cleaned)
+    if card_client is not None and card_client != client:
+        return None
+    path: Path | None
+    if card_client is not None:
+        if clients_base(clients_dir) is None:
+            return None
+        path = card_path(None, cleaned, clients_dir)
+    else:
+        if concepts_dir is None or not str(concepts_dir).strip():
+            raise ValueError("CONCEPTS_DIR must name an existing directory when card_id is set")
+        cpath = Path(str(concepts_dir).strip()).expanduser()
+        if not cpath.is_dir():
+            raise ValueError("CONCEPTS_DIR must name an existing directory when card_id is set")
+        path = card_path(cpath, cleaned, clients_dir=None)
+
+    if path is None:
+        return None
+    try:
+        frontmatter = parse_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    cited_records = cited_record_ids(frontmatter)
+    if not cited_records:
+        return None
+    return card_client, cited_records
+
+
 def find(records_dir, clients_dir, query: str, client: str | None = None,
-         kind: str | None = None, record: str | None = None, limit: int = 20) -> list[dict]:
-    """The elements that answer `query`, best first, among the records that `client` sees."""
+         kind: str | None = None, record: str | None = None, limit: int = 20,
+         card_id: str | None = None, concepts_dir=None) -> list[dict]:
+    """The elements that answer `query`, best first, among the records that `client` sees.
+
+    When `card_id` is provided, restricts search to source records cited in that card's
+    `sources:` frontmatter, strictly enforcing client isolation (fail-closed if `card_id`
+    belongs to another client, is missing, or cites no resolvable records).
+    """
     if kind is not None and kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}")
     if not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be 1 to {MAX_LIMIT}")
+
+    card_scope: tuple[str | None, frozenset[str]] | None = None
+    if card_id is not None:
+        card_scope = _resolve_card_scope(concepts_dir, clients_dir, card_id, client)
+        if card_scope is None:
+            return []
+
     roots = record_roots(records_dir, clients_dir, client)
-    if not roots or not dbobjects.has_terms(query):
+    exact_query = extract_exact_identifiers(query)
+    if not roots or not (exact_query or dbobjects.has_terms(query)):
         return []
 
     def keep(row: tuple) -> bool:
-        return (kind is None or row[2] == kind) and (record is None or row[3] == record)
+        if kind is not None and row[2] != kind:
+            return False
+        if record is not None and row[3] != record:
+            return False
+        if card_scope is not None:
+            scoped_client, cited_records = card_scope
+            if row[3] not in cited_records:
+                return False
+            # Shared cards may never match client records, even when `client` is passed.
+            if scoped_client is None and row[5] is not None:
+                return False
+        return True
 
+    manifest = _index_for(roots)
+    boosts: dict[int, float] = {}
+    for token in exact_query:
+        owners = manifest.exact.lookup(token)
+        if owners:
+            boost = _W_EXACT * manifest.exact.idf(token)
+            for owner in owners:
+                boosts[int(owner)] = boosts.get(int(owner), 0.0) + boost
     hits = []
-    for row in dbobjects.rank(_index_for(roots), query, keep, limit):
+    for row in dbobjects.rank(manifest.ranked, query, keep, limit, boosts):
         cite, element, _, held, version, owner, section, title, preview, pending = row
         hit = {"id": cite, "type": element, "record": held, "version": version, "client": owner,
                "section": section or None, "title": title, "preview": preview}

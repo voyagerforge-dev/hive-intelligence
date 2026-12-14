@@ -129,11 +129,11 @@ return exactly the eight retrieval tools.
 |---|---|
 | `resolver.py` | the core: id to file mapping, corpus index, cross-link traversal with isolation guards, corrections co-pull |
 | `tools.py` | transport-agnostic wrappers over the resolver, shared by both doors |
-| `ranking.py` | the keyword scorer behind `find_concepts` |
-| `candidates.py` | which cards `find_concepts` may return (scope, note state and date), the order of its hits, and the candidate union for the semantic layer |
+| `ranking.py` | BM25F + exact-identifier scorer behind `find_concepts` |
+| `candidates.py` | which cards `find_concepts` may return (scope, note state and date), the order of its hits, cited-record exact-ID propagation, and the candidate union for the semantic layer |
 | `semantic.py` | optional key-gated System One layer: privacy projection, facet routing, batched relevance reranking, circuit breaker, TTL cache, and consequential-judgment seams |
 | `dbobjects.py` | keyword search over the per-product database-object manifests; backs `find_db_objects` |
-| `records.py` | keyword search over [records](#records) and the read of one element, whole record or multiple sections; backs `find_records` and `get_record` |
+| `records.py` | search with the `find_db_objects` scorer plus an exact-identifier boost over [records](#records) (with full table key-value indexing, `card_id` scoping and TTL-debounced stat checks) and the read of one element, whole record or multiple sections; backs `find_records` and `get_record` |
 | `record_bridge.py` | bounded `Available source records` notice for `get_card` (client-isolated, reads precomputed `record.yaml` anchors with cached fallback) |
 | `assets.py` | external [visual asset](#visual-assets) store, held-back deny lists, MIME checks and card notices; backs `get_asset` |
 | `ledger.py` | Postgres objectives, entries and personal memory, with enum validation and owner-scoped access |
@@ -288,13 +288,24 @@ required. An id without `#<element>` names the whole record.
 
 ### The two tools
 
-`find_records(query, client?, kind?, record?, limit?)` is a keyword search with the scorer of
-`find_db_objects`. It searches only the newest version of each record. `kind` is `doc`, `mapping`,
-`table` or `diagram`. `record` is a record id without a version. `limit` is 1 to 100, and 20 by
-default. Each hit has `id`, `type`, `record`, `version`, `title`, optional `client` and `section`
-(omitted when absent), and a short `preview` (a truncated string, or a `{column: value}` mapping
-for table and sheet rows). A hit with `pending_change` holds a tracked change that nobody accepted
-or rejected. The search does not look at deleted text.
+`find_records(query, client?, kind?, record?, card_id?, limit?)` ranks elements of the newest
+version of each record with the scorer of `find_db_objects` (a query word of four or more
+characters still reaches a half-remembered name, so `alloc` finds `ALLOCATION_QUEUE`), plus a boost
+for each exact technical identifier of the query that an element holds. The boost comes from a
+`hivegen.exact_index.ExactIdentifierIndex` built beside the manifest and cached with it. Table and
+sheet rows are indexed with every cell in full; only the wire `preview` stays bounded (`_CELL = 200`
+chars per cell, `_PREVIEW = 300` chars for prose). `kind` is `doc`, `mapping`, `table` or `diagram`.
+`record` is a record id without a version. `card_id` restricts search to the source records cited
+in that card's `sources:` frontmatter. A citation names a record, and `find_records` searches the
+newest version of it, so `spec@v1` and `spec` both scope to the newest version of `spec`. Client
+isolation is strict. A client card (`clients/<client>/...`) needs that exact `client`, and
+otherwise the result is `[]`. A shared card searches only shared records, even when `client` is
+set. A card that is missing, out of scope or cites no record also gives `[]`.
+`limit` is 1 to 100, and 20 by default. Each hit has `id`, `type`, `record`,
+`version`, `title`, optional `client` and `section` (omitted when absent), and a short `preview`
+(a truncated string, or a `{column: value}` mapping for table and sheet rows). A hit with
+`pending_change` holds a tracked change that nobody accepted or rejected. The search does not look
+at deleted text.
 
 `get_record(record_id, client?, offset?, mode?, sections?, table_format?)` returns one element, multiple elements, or one version of a record.
 
@@ -322,8 +333,15 @@ cards advertise only shared records; client cards advertise shared records plus 
 records, each marked `[client=<client>]` so the caller knows what to pass as `client`; missing or out-of-scope citations are silently omitted. When no source records are configured or no cited
 record resolves, `get_card` output is unchanged.
 
-The server keeps a search index in memory for each context. It builds the index again when a record
-file changes. A record file that cannot be read makes the call fail with the name of the file.
+The server keeps a search index in memory for each context. Filesystem `stat()` freshness checks
+are debounced by a short TTL (`DEFAULT_STAT_TTL_SECONDS = 5.0`), rebuilding automatically once the
+TTL expires and a record file changed; `records.clear_cache()` invalidates immediately. A record
+file that cannot be read makes the call fail with the name of the file. For `find_records`, a record
+whose content cannot be parsed is kept as the failure of its context until a record file changes or
+`records.clear_cache()` is called, so it costs one parse and not one for each call; a file that the
+operating system refuses to read, such as one without permission, is tried again on each call. `get_record` reads only the
+record it is asked for and keeps no failure. `find_concepts` does not fail on it: it logs the
+problem and ranks without cited-record identifiers until the record is fixed.
 
 [`hivegen-citation-lint`](hive-gen.md#the-citation-lint) checks the record ids that cards cite. It
 uses the same reader as these two tools.
@@ -419,12 +437,19 @@ a model or changes any existing connector reply.
 
 ## Search
 
-`find_concepts` scopes its candidates with `candidates.py` and scores them with `ranking.py`. It is deliberately small - no embeddings,
-no network, and no runtime dependency past the standard library. Ranking itself holds no state;
-with the [semantic layer](#semantic-layer-optional-off-by-default) off, the only process-local
-state on this path is the fingerprinted `load_index` cache described under
-[the resolver](#resolverpy-the-whole-retrieval-algorithm), which exists so a warm search does not
-re-parse every card.
+`find_concepts` scopes its candidates with `candidates.py` and scores them with `ranking.py` using
+BM25F field weights (`title`, `id`, `tags`/`facets`, `description` and cached body term
+frequencies) plus exact-identifier matches routed through `hivegen.exact_index.ExactIdentifierIndex`
+lookups. One index of the identifiers of each card is built with the `load_index` entry. When
+`RECORDS_DIR` (or client records under `CLIENTS_DIR`) is configured, a card also matches the
+identifiers of the newest version of each record it cites, looked up in the manifest that
+`find_records` searches and caches, under strict `client_of_id` isolation (shared cards never see client record
+identifiers). The same newest-version rule scopes `find_records(card_id=...)`, so an identifier
+that ranks a card is one `find_records` can find in the records that card cites. It stays pure CPU with no embeddings, no network,
+and no ML dependencies; with the [semantic layer](#semantic-layer-optional-off-by-default) off, the
+only process-local state on this path is the fingerprinted `load_index` cache described under
+[the resolver](#resolverpy-the-whole-retrieval-algorithm) and the TTL-debounced record manifest
+cache, which exist so a warm search does not re-parse every card or record.
 
 **`find_concepts` takes an optional `client`** (MCP only). With a client, search includes that
 project's current `memory` and `issue` cards alongside shared concepts. Without a client, including
@@ -475,9 +500,10 @@ alphabetical order.
 
 **Matching is whole-token,** not substring: `at` no longer matches inside "catalogue".
 
-**Ranking is inverse document frequency with sublinear term frequency.** A term that occurs in few
-cards is worth more than one that occurs in most, and a card that uses the term repeatedly outranks
-one that mentions it once without repetition dominating. Document frequencies are computed on each
+**Ranking is BM25F.** Each field (`title`, `id`, `tags`/`facets`, `description`, body) has its own
+weight and its own length normalization, and a term's frequency in a field saturates. A term that
+occurs in few cards is worth more than one that occurs in most, and a card that uses the term
+repeatedly outranks one that mentions it once, with diminishing returns. Document frequencies are computed on each
 call from the candidate cards that call is ranking - the ones left after the type, product and
 client-scope and date filters - so a scoped search weights terms against its own subset. Cards
 are ordered by keyword score first. Between equal scores, a project note with a newer `since`
@@ -489,20 +515,20 @@ to value or values). These supply authored synonyms even when the title and desc
 use the query's word. The `regime` / `version` frontmatter fields are not searchable unless their
 terms also appear in searchable metadata or the body.
 
-**Body words supplement metadata locally.** A query word found only in a card's body adds half
-the smaller of its metadata and body inverse-document-frequency weights, once, regardless of
-repetition. A word already matched in that card's metadata gets no body boost. A word common in
-metadata cannot become a stronger signal just because it is rare in bodies: one metadata
-occurrence always outweighs the same word's body contribution. Body document frequencies are
-computed separately over the same scoped candidates, so adding body text never changes the
-metadata component of a score. This can bring body-detail answers into the limited result window;
-it is lexical matching, not a claim that a card answers a question. Long bodies can match more distinct
-words, but repeating a word does not increase its contribution.
+**Body words are the lowest-weighted field.** A query word found in a card's body adds a BM25F
+contribution at the body field weight, which is the smallest of the five. Every field is
+length-normalized, so a word in a very long description can score below the same word repeated
+in a short body: metadata is weighted above the body, not guaranteed to outrank it. Document
+frequency counts a card once if the word appears in any field, over the same scoped candidates.
+This can bring body-detail answers into the limited result window; it is lexical matching, not a
+claim that a card answers a question.
 
-The index caches distinct body terms, not full body strings. Cold loading adds tokenization and
-memory proportional to distinct body vocabulary; warm searches intersect query terms with those
-sets and retain the existing stat freshness check. No model, network call or new dependency is
-involved. Search responses stay lean; `resolve` still fetches the actual answer. The optional
+The index caches each card's body term frequencies and body length as a read-only mapping, plus its
+exact-identifier set, not full body strings. Cold loading adds tokenization and memory proportional
+to distinct body vocabulary; a warm search looks up only the query terms in those mappings and
+retains the existing stat freshness check. An exact identifier of the query is looked up once in the
+cached indexes, and no per-query pass re-reads the corpus. No model, network call or new
+dependency is involved. Search responses stay lean; `resolve` still fetches the actual answer. The optional
 semantic layer still receives only its existing attested title/description projection, never
 body terms or client-note text.
 
@@ -921,7 +947,7 @@ escape its directory.
 it. Both doors, the metrics collector and the eval all funnel through here, so none of them can
 disagree about what "unset" means.
 
-**`load_index`** builds the index from frontmatter and distinct, immutable body-token sets.
+**`load_index`** builds the index from frontmatter, read-only body term-frequency mappings with body lengths, exact-identifier index and cited record ids.
 It retains no full body strings and exposes no body field through search or listings.
 It populates `related` from the unique union of typed `links` targets and legacy `related` targets.
 Candidate-union graph expansion in `candidates.py` therefore works on typed-link cards without extra reads.

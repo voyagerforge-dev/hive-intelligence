@@ -279,6 +279,30 @@ def test_record_cases_makes_one_request_per_query_and_keeps_no_query_text(tmp_pa
     assert "allocation question" not in json.dumps([c._asdict() for c in cases])
 
 
+def test_record_cases_union_includes_cards_reached_through_cited_record_identifiers(tmp_path):
+    from tests.test_exact_id_and_scoped_records import _write_card, _write_doc_record
+
+    concepts = _corpus(tmp_path)
+    shared_records = tmp_path / "records"
+    cite = _write_doc_record(
+        shared_records / "core", "core", "error-catalog", "v1",
+        sections=[("codes", "Codes", "Error ERR::1010 indicates a buffer overflow.")],
+    )
+    _write_card(concepts, "core/errors", title="Buffer Handling",
+                description="Overview of buffer handling.", shareable=True, sources=[cite])
+    rows = [{"id": "q0", "question": "ERR::1010", "expected_card_ids": ["core/errors"],
+             "split": "heldout"}]
+
+    def union(**kw):
+        client = CountingClient(_relevance_client(lambda card: 0.9))
+        cases = record_cases(rows, load_index(concepts), _layer(client), client,
+                             heldout_fraction=0.5, **kw)
+        return cases[0].union
+
+    assert "core/errors" not in union()
+    assert union(records_dir=shared_records)[0] == "core/errors"
+
+
 def test_a_failed_facet_routing_request_is_a_degraded_read(tmp_path):
     """A routing request that fails leaves the union without the facet arm and would look
     exactly like 'no confident facet': the case must be recorded degraded or the floor and

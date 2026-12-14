@@ -347,6 +347,28 @@ def test_notice_caps_at_12_even_when_all_records_are_short():
     assert "- ... and 3 more cited records" in notice
 
 
+def _summaries(count):
+    return [
+        record_bridge.RecordSummary(
+            cite=f"w/doc/r{i}@v1", kind="doc", text_bytes=512, table_count=0,
+            section_titles=("Intro",), section_count=1, anchors=(),
+        )
+        for i in range(count)
+    ]
+
+
+def test_the_search_hint_of_a_client_card_names_its_client_and_a_shared_card_does_not():
+    client_notice = record_bridge.format_available_records_notice(
+        _summaries(15), max_bytes=2500, card_id="clients/alpha/memory/x")
+    assert '(query, card_id="clients/alpha/memory/x", client="alpha")' in client_notice
+    assert "card_id and client" in client_notice.splitlines()[0]
+
+    shared_notice = record_bridge.format_available_records_notice(
+        _summaries(15), max_bytes=2500, card_id="core/x")
+    assert '(query, card_id="core/x")' in shared_notice
+    assert "client" not in shared_notice
+
+
 # --------------------------------------------------------------------------
 # MCP contract tests (in-process FastMCP + real stdio server)
 # --------------------------------------------------------------------------

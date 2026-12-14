@@ -39,6 +39,8 @@ from hivegen.records import (
     strip_frontmatter,
 )
 
+from hiveserve.resolver import client_of_id
+
 DEFAULT_RECORD_NOTICE_MAX_BYTES = 2500
 MAX_NOTICE_RECORDS = 12
 MAX_NOTICE_SECTIONS = 3
@@ -280,8 +282,20 @@ def _format_record_line(
     return " | ".join(parts)
 
 
-def _overflow_line(remaining: int) -> str:
+def _scope_arguments(card_id: str) -> str:
+    """The `find_records` arguments that scope a search to one card: a client card also needs its
+    `client`, or the search is refused as out of scope and finds nothing."""
+    client = client_of_id(card_id)
+    return f'card_id="{card_id}"' + (f', client="{client}"' if client else "")
+
+
+def _overflow_line(remaining: int, *, card_id: str | None = None) -> str:
     noun = "record" if remaining == 1 else "records"
+    if card_id:
+        return (
+            f'- ... and {remaining} more cited {noun} '
+            f'(call find_records(query, {_scope_arguments(card_id)}) or get_record to inspect)'
+        )
     return f"- ... and {remaining} more cited {noun} (call find_records or get_record to inspect)"
 
 
@@ -293,19 +307,28 @@ def format_available_records_notice(
     summaries: Sequence[RecordSummary],
     *,
     max_bytes: int = DEFAULT_RECORD_NOTICE_MAX_BYTES,
+    card_id: str | None = None,
 ) -> str:
     """Format the bounded plain-text source records notice appended to `get_card`."""
     if not summaries:
         return ""
-    header = "Available source records (call get_record or find_records to inspect):"
+    header = (
+        "Available source records (call get_record or find_records with "
+        + ("card_id and client" if client_of_id(card_id) else "card_id")
+        + " to inspect):"
+        if card_id
+        else "Available source records (call get_record or find_records to inspect):"
+    )
     if not _fits([header], max_bytes):
-        return ""
+        header = "Available source records (call get_record or find_records to inspect):"
+        if not _fits([header], max_bytes):
+            return ""
 
     total = len(summaries)
     kept: list[str] = []
     for summary in summaries[:MAX_NOTICE_RECORDS]:
         remaining_after = total - (len(kept) + 1)
-        tail = [_overflow_line(remaining_after)] if remaining_after > 0 else []
+        tail = [_overflow_line(remaining_after, card_id=card_id)] if remaining_after > 0 else []
         full_line = _format_record_line(summary)
         if _fits([header, *kept, full_line, *tail], max_bytes):
             kept.append(full_line)
@@ -327,7 +350,9 @@ def format_available_records_notice(
     remaining = total - len(kept)
     out = [header, *kept]
     if remaining > 0:
-        overflow = _overflow_line(remaining)
+        overflow = _overflow_line(remaining, card_id=card_id)
+        if not _fits([*out, overflow], max_bytes) and card_id:
+            overflow = _overflow_line(remaining)
         if _fits([*out, overflow], max_bytes):
             out.append(overflow)
         elif not kept:

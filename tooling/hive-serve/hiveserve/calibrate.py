@@ -152,7 +152,8 @@ def assign_split(row: dict, heldout_fraction: float) -> str:
 
 
 def record_cases(rows: list[dict], index: list[dict], layer: SemanticLayer,
-                 client: CountingClient, *, heldout_fraction: float) -> list[Case]:
+                 client: CountingClient, *, heldout_fraction: float,
+                 records_dir=None, clients_dir=None) -> list[Case]:
     """One relevance judgment per labelled row, through serving's own union and judgment.
     Every row is checked and its split settled first, so a malformed set is refused before
     anything is sent."""
@@ -169,7 +170,8 @@ def record_cases(rows: list[dict], index: list[dict], layer: SemanticLayer,
         union = build_union(index, question, product=row.get("product"),
                             client=row.get("client"), query_facets=facets,
                             keyword_limit=layer.keyword_limit,
-                            max_candidates=layer.max_candidates)
+                            max_candidates=layer.max_candidates,
+                            records_dir=records_dir, clients_dir=clients_dir)
         judged = layer.judge_relevance(question, union)
         wall_ms = (time.perf_counter() - start) * 1000
         ranking, reason, scores = judged.ranking, judged.reason, dict(judged.scores)
@@ -487,7 +489,9 @@ def _record(args: argparse.Namespace, settings: Settings) -> tuple[dict, list[Ca
     if layer is None:  # unreachable with a key, and a key was checked above
         raise SystemExit("the semantic layer is off")
     cases = record_cases(rows, load_index(concepts, settings.clients_dir), layer, client,
-                         heldout_fraction=args.heldout_fraction)
+                         heldout_fraction=args.heldout_fraction,
+                         records_dir=settings.records_dir or None,
+                         clients_dir=settings.clients_dir)
     header = {"model": settings.systemone_model,
               "configured_floor": settings.systemone_relevance_floor,
               # a row with no gold card cannot be scored; counted so a mislabelled set shows

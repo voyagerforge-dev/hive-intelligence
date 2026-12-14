@@ -4,11 +4,14 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections import Counter
 from pathlib import Path
+from types import MappingProxyType
 
 import yaml
+from hivegen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
 from hivegen.links import LINK_KIND_SET, extract_link_targets, extract_typed_links
-from hivegen.records import RECORD
+from hivegen.records import RECORD, parse_id
 from hivegen.records import TEXT as RECORD_TEXT
 
 from hiveserve.ranking import STOPWORDS, tokenize
@@ -198,14 +201,68 @@ def browse_metadata(fm: dict) -> dict:
             "sources": fm.get("sources") or [], "supersedes": fm.get("supersedes") or []}
 
 
+_RECORD_PART = r"[^/@#\s]+"
+_VERSIONLESS_RECORD_ID = re.compile(
+    rf"(?:{_RECORD_PART}/)*(?:doc|mapping|table|diagram)/{_RECORD_PART}"
+)
+
+
+def cited_record_ids(frontmatter) -> frozenset[str]:
+    """The ids of the records a card's `sources:` cite, whether the citation names a version
+    (`<ns>/<kind>/<name>@<version>[#<anchor>]`) or not (`<ns>/<kind>/<name>`). Sources that are
+    no record (URLs, plain filenames, SQL paths) are ignored. A citation names a record, and
+    serving reads the newest version of it."""
+    if not isinstance(frontmatter, dict):
+        return frozenset()
+    sources = frontmatter.get("sources")
+    if sources is None:
+        return frozenset()
+    found: set[str] = set()
+    for item in sources if isinstance(sources, list) else [sources]:
+        raw = item.get("ref") if isinstance(item, dict) else item
+        stripped = raw.strip() if isinstance(raw, str) else ""
+        if not stripped or "://" in stripped:
+            continue
+        parsed = parse_id(stripped)
+        if parsed is not None:
+            found.add(parsed.record)
+            continue
+        bare = stripped.split("#", 1)[0].strip()
+        if _VERSIONLESS_RECORD_ID.fullmatch(bare):
+            found.add(bare)
+    return frozenset(found)
+
+
 def _outside(root: Path, p: Path) -> bool:
     return root not in p.resolve().parents
+
+
+def _card_exact_ids(fm: dict, body: str) -> frozenset[str]:
+    """Extract exact technical identifiers from a card's searchable metadata and body only.
+
+    Excludes provenance frontmatter (`sources`, internal notes, etc.) so unsearchable
+    annotations never leak into `find_concepts`.
+    """
+    parts: list[str] = [str(fm.get("title") or ""), str(fm.get("description") or "")]
+    for tag in fm.get("tags") or []:
+        if isinstance(tag, str):
+            parts.append(tag)
+    facets = fm.get("facets")
+    if isinstance(facets, dict):
+        for value in facets.values():
+            if isinstance(value, str):
+                parts.append(value)
+            elif isinstance(value, list):
+                parts.extend(item for item in value if isinstance(item, str))
+    parts.append(body)
+    return extract_exact_identifiers("\n".join(parts))
 
 
 def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
     concepts_dir = Path(concepts_dir)
     concepts_root = concepts_dir.resolve()
     out: list[dict] = []
+    exact = ExactIdentifierIndex()
     for p in sorted(concepts_dir.rglob("*.md")):
         if p.name in ("index.md", "log.md") or _outside(concepts_root, p):
             continue
@@ -216,8 +273,15 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
             continue
         cid = rel.with_suffix("").as_posix()
         fm, body = _split_card(p.read_text())
+        body_tokens = tokenize(body)
+        body_counts = Counter(body_tokens)
+        exact.add(cid, _card_exact_ids(fm, body))
         out.append({"id": cid, "title": fm.get("title", cid),
-                    "_body_terms": frozenset(tokenize(body)),
+                    "_body_terms": frozenset(body_counts),
+                    "_body_tf": MappingProxyType(body_counts),
+                    "_body_len": len(body_tokens),
+                    "_exact_index": exact,
+                    "_cited_records": cited_record_ids(fm),
                     "description": fm.get("description", ""),
                     "regime": fm.get("regime"), "type": fm.get("type", "concept"),
                     "version": fm.get("version"), "product": fm.get("product"),
@@ -249,8 +313,15 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
                 continue  # <client>/memory/<slug>.md and <client>/issues/<slug>.md
             kind = "memory" if parts[1] == "memory" else "issue"
             fm, body = _split_card(p.read_text())
+            body_tokens = tokenize(body)
+            body_counts = Counter(body_tokens)
+            exact.add("clients/" + rel.as_posix(), _card_exact_ids(fm, body))
             out.append({"id": "clients/" + rel.as_posix(),
-                        "_body_terms": frozenset(tokenize(body)),
+                        "_body_terms": frozenset(body_counts),
+                        "_body_tf": MappingProxyType(body_counts),
+                        "_body_len": len(body_tokens),
+                        "_exact_index": exact,
+                        "_cited_records": cited_record_ids(fm),
                         "title": fm.get("title", rel.as_posix()),
                         "description": fm.get("description", ""),
                         "regime": fm.get("regime"), "type": kind,
