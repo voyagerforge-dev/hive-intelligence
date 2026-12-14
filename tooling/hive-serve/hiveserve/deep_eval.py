@@ -1417,6 +1417,7 @@ def run_scenario(
             spend.charge(answer_llm.model, resp.usage)
             if resp.error:
                 turn_error = resp.error
+                turn_answer = ""
                 break
             assistant_blocks = _assistant_blocks_from_response(resp)
             if assistant_blocks:
@@ -1950,8 +1951,7 @@ def run_deep_eval(
             prior = json.loads(line)
             results.append(prior)
             done_ids.add(str(prior["id"]))
-    elif not resume and results_path.is_file():
-        results_path.write_text("", encoding="utf-8")
+    discard_prior_rows = not resume
 
     executor = RetrievalToolExecutor(
         concepts_dir=concepts,
@@ -1986,10 +1986,11 @@ def run_deep_eval(
             halted_reason = str(exc)
             break
         results.append(row)
-        with results_path.open("a", encoding="utf-8") as fh:
+        with results_path.open("w" if discard_prior_rows else "a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        discard_prior_rows = False
 
-    if not results_path.exists():
+    if discard_prior_rows:
         results_path.write_text("", encoding="utf-8")
 
     summary = summarize_results(

@@ -1016,6 +1016,79 @@ def test_api_error_is_recorded_stops_the_scenario_and_is_named_by_the_refusal(tm
     assert "HTTP 404: model: typo-model" in capsys.readouterr().err
 
 
+def test_api_error_after_a_preamble_round_is_an_absent_measurement(tmp_path, capsys):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "preamble.jsonl",
+        [
+            {
+                "id": "p-01",
+                "title": "Error after preamble",
+                "turns": ["First?", "Second?"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM(
+        "claude-sonnet-5-5",
+        [
+            ModelResponse(
+                text="Let me look that up.",
+                tool_calls=(ToolUseCall("c1", "find_concepts", {"query": "calibration"}),),
+                stop_reason="tool_use",
+            ),
+            ModelResponse(text="", stop_reason="error", error="HTTP 429: rate limited"),
+        ],
+    )
+    res = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "out-preamble",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))]),
+    )
+    row = res["results"][0]
+    assert row["turns"][0]["assistant"] == ""
+    assert row["answer_empty"] is True
+    assert row["overall_pass"] is False
+    assert res["summary"]["failed"] is True
+    with pytest.raises(SystemExit) as exc:
+        refuse_if_failed(res["summary"])
+    assert exc.value.code == 1
+    assert "HTTP 429: rate limited" in capsys.readouterr().err
+
+
+def test_missing_api_key_leaves_a_prior_results_file_untouched(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "nokey.jsonl",
+        [
+            {
+                "id": "k-01",
+                "title": "No key",
+                "turns": ["Hi"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    out = tmp_path / "out-nokey"
+    out.mkdir()
+    (out / "results.jsonl").write_text('{"id": "prior"}\n', encoding="utf-8")
+
+    with pytest.raises(deep_eval.DeepEvalConfigError, match="ANTHROPIC_API_KEY"):
+        run_deep_eval(
+            scenarios_path=sc,
+            out_dir=out,
+            concepts_dir=paths["concepts"],
+            records_dir=paths["records"],
+            answer_llm=AnthropicHTTPClient("", "claude-sonnet-5-5"),
+            judge_llm=AnthropicHTTPClient("", "claude-opus-5-5"),
+        )
+
+    assert (out / "results.jsonl").read_text(encoding="utf-8") == '{"id": "prior"}\n'
+
+
 def test_round_exhaustion_is_not_an_empty_model_and_never_passes(tmp_path):
     paths = _seed_synthetic_corpus(tmp_path)
     sc = _write_scenarios(
