@@ -142,10 +142,10 @@ evidence already retrieved instead of calling more tools.
 
 ### What the judge sees of opened cards
 
-The judge gets the full text of every `get_card`, `resolve` and `get_db_object` result, up to the
-35,000-character tool-result cap. Other tool results are cut to 3,500 characters. Each cut result
-is labelled `[truncated: shown N of M chars]`, and the judge must not blame a card for a detail
-that could sit in the cut part.
+The judge gets the full text of every `get_card`, `resolve` and `get_db_object` result, exactly as
+the assistant saw it. Other tool results are cut to 3,500 characters. Each cut result is labelled
+`[truncated: shown N of M chars]`, where M is the real result length. The judge must not blame a
+card for a detail that could sit in the cut part.
 
 ### Empty model roles and malformed judge JSON
 

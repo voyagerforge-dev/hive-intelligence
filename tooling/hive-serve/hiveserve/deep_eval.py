@@ -7,7 +7,7 @@ transcript directly against raw source records loaded via `hivegen.records.Libra
 validated relative corpus files.
 
 Never runs on the serving path. Enforces strict `CLIENTS_DIR` isolation when `--client` is
-omitted, a hard `--max-spend` USD circuit breaker, per-turn and per-scenario tool-call caps,
+omitted, a hard `--max-spend` USD circuit breaker, a per-turn tool-call cap,
 and an `empty_model_roles` refusal so silent model failures never masquerade as low scores.
 """
 from __future__ import annotations
@@ -80,7 +80,6 @@ DEFAULT_MAX_TOKENS_ANSWER = 4096
 DEFAULT_MAX_TOKENS_JUDGE = 8192
 DEFAULT_MAX_CHARS_PER_SOURCE = 18_000
 DEFAULT_MAX_TOTAL_SOURCE_CHARS = 85_000
-MAX_TOOL_RESULT_CHARS = 35_000
 TOOL_TRACE_EXCERPT_CHARS = 3_500
 CARD_TOOLS = frozenset({"get_card", "resolve", "get_db_object"})
 
@@ -793,8 +792,6 @@ class RetrievalToolExecutor:
 
     def _serialize_text(self, payload: Any) -> tuple[list[dict[str, Any]], str, bool]:
         text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
-        if len(text) > MAX_TOOL_RESULT_CHARS:
-            text = text[:MAX_TOOL_RESULT_CHARS] + "\n...[truncated]"
         return [{"type": "text", "text": text}], text, False
 
     def execute(self, name: str, arguments: Mapping[str, Any] | None) -> tuple[list[dict[str, Any]], str, bool]:
@@ -1474,11 +1471,11 @@ def run_scenario(
                         "cap_reason": cap_reason,
                         "had_image": had_img,
                         "result_chars": len(log_txt),
-                        "result_excerpt": log_txt[
-                            : MAX_TOOL_RESULT_CHARS
+                        "result_excerpt": (
+                            log_txt
                             if tc.name in CARD_TOOLS
-                            else TOOL_TRACE_EXCERPT_CHARS
-                        ],
+                            else log_txt[:TOOL_TRACE_EXCERPT_CHARS]
+                        ),
                     }
                 )
                 tool_result_blocks.append(

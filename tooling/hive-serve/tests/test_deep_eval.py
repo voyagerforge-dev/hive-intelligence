@@ -417,7 +417,7 @@ def test_end_to_end_multi_turn_tools_raw_source_judging_and_outputs(tmp_path):
     assert "calibration.timeout.sec=30" in report_md
 
 
-def test_suite_config_custom_dimensions_and_resume(tmp_path):
+def test_suite_config_custom_dimensions_and_fresh_results(tmp_path):
     paths = _seed_synthetic_corpus(tmp_path)
     (paths["eval"] / "suite_config.yaml").write_text(
         "corpus_name: Acme ERP Widget Suite\n"
@@ -1302,6 +1302,67 @@ def test_judge_sees_full_opened_card_text_and_labels_any_truncated_excerpt(tmp_p
     prompt = jdg.calls[0]["messages"][0]["content"]
     assert "Widget Core calibrates sensors at shift start using `calibration.retry.max`." in prompt
     assert "[truncated: shown 10 of " in prompt
+    assert prompt.count("[truncated: shown") == 1
+
+
+def test_judge_gets_a_card_longer_than_any_excerpt_cap_whole_and_true_lengths_for_cut_results(
+    tmp_path, monkeypatch
+):
+    paths = _seed_synthetic_corpus(tmp_path)
+    tail = "TAIL_MARKER_AT_THE_VERY_END"
+    (paths["concepts"] / "widget-core" / "huge-card.md").write_text(
+        "---\n"
+        "title: Huge Card\n"
+        "description: A very long card.\n"
+        "product: widget-core\n"
+        "type: concept\n"
+        "related: []\n"
+        "sources: []\n"
+        "---\n" + ("filler line for length. " * 4000) + tail + "\n",
+        encoding="utf-8",
+    )
+    sc = _write_scenarios(
+        paths["eval"] / "huge.jsonl",
+        [
+            {
+                "id": "h-01",
+                "title": "Huge card",
+                "turns": ["Open the huge card."],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM(
+        "claude-sonnet-5-5",
+        [
+            ModelResponse(
+                text="",
+                tool_calls=(
+                    ToolUseCall("c1", "get_card", {"card_id": "widget-core/huge-card"}),
+                    ToolUseCall("c2", "find_concepts", {"query": "calibration"}),
+                ),
+                stop_reason="tool_use",
+            ),
+            ModelResponse(text="Done."),
+        ],
+    )
+    jdg = StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))])
+    monkeypatch.setattr(deep_eval, "TOOL_TRACE_EXCERPT_CHARS", 10)
+    res = run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "out-huge",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=jdg,
+    )
+    trace = res["results"][0]["tool_trace"]
+    card_call, find_call = trace
+    assert card_call["result_chars"] > 90_000
+    assert card_call["result_chars"] == len(card_call["result_excerpt"])
+    prompt = jdg.calls[0]["messages"][0]["content"]
+    assert tail in prompt
+    assert f"[truncated: shown 10 of {find_call['result_chars']} chars]" in prompt
     assert prompt.count("[truncated: shown") == 1
 
 
