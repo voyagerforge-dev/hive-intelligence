@@ -897,7 +897,7 @@ conversations over the in-process retrieval tools (`list_concepts`, `find_concep
 `hivegen.records.Library` and/or safe relative corpus files.
 
 It enforces strict `CLIENTS_DIR` isolation when `--client` is omitted, a hard `--max-spend` USD
-circuit breaker, per-turn and per-scenario tool-call caps, path-traversal checks on relative
+circuit breaker, a per-turn tool-call cap, path-traversal checks on relative
 `raw_source_refs`, and `empty_model_roles` / malformed-judge refusal after writing `results.jsonl`,
 `summary.json`, and `report.md` (with `card_vs_raw_source_gaps`). See
 [evaluating a corpus](../guides/evaluating-a-corpus.md) for the scenario schema and CLI options.

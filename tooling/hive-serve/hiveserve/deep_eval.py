@@ -75,15 +75,14 @@ _DEFAULT_DIMENSION_DESCRIPTIONS: dict[str, str] = {
 }
 
 DEFAULT_MAX_TOOL_CALLS_PER_TURN = 8
-DEFAULT_MAX_TOOL_CALLS_PER_SCENARIO = 32
 DEFAULT_MAX_SPEND_USD = 10.0
-DEFAULT_SPEND_RESERVE_USD = 0.0
 DEFAULT_MAX_TOKENS_ANSWER = 4096
 DEFAULT_MAX_TOKENS_JUDGE = 8192
 DEFAULT_MAX_CHARS_PER_SOURCE = 18_000
 DEFAULT_MAX_TOTAL_SOURCE_CHARS = 85_000
 MAX_TOOL_RESULT_CHARS = 35_000
 TOOL_TRACE_EXCERPT_CHARS = 3_500
+CARD_TOOLS = frozenset({"get_card", "resolve", "get_db_object"})
 
 # USD per 1M (input, output) tokens. Unknown models fall back via prefix or conservative default.
 MODEL_PRICES: dict[str, tuple[float, float]] = {
@@ -222,7 +221,6 @@ class SpendTracker:
     """Cumulative USD circuit breaker across all assistant and judge calls."""
 
     cap: float
-    reserve: float = DEFAULT_SPEND_RESERVE_USD
     prices: dict[str, tuple[float, float]] = field(default_factory=dict)
     total: float = 0.0
     calls: int = 0
@@ -232,16 +230,12 @@ class SpendTracker:
     def __post_init__(self) -> None:
         if not math.isfinite(self.cap) or self.cap <= 0:
             raise DeepEvalConfigError(f"--max-spend must be a positive finite USD amount, got {self.cap!r}")
-        if not math.isfinite(self.reserve) or self.reserve < 0:
-            raise DeepEvalConfigError(f"--spend-reserve must be non-negative, got {self.reserve!r}")
 
-    def check(self, reserve: float | None = None) -> None:
-        """Raise `BudgetExceeded` if the cap is reached or `total + reserve > cap`."""
-        r = self.reserve if reserve is None else reserve
-        if self.total >= self.cap or (r > 0 and self.total + r > self.cap):
+    def check(self) -> None:
+        """Raise `BudgetExceeded` once cumulative spend has reached the cap."""
+        if self.total >= self.cap:
             raise BudgetExceeded(
                 f"cumulative spend ${self.total:.4f} reached --max-spend cap ${self.cap:.2f}"
-                + (f" (reserve ${r:.2f})" if r > 0 else "")
             )
 
     def charge(self, model: str, usage: TokenUsage | None) -> float:
@@ -327,17 +321,6 @@ def load_suite_config(
     if raw_prompt is not None and (not isinstance(raw_prompt, str) or not raw_prompt.strip()):
         raise DeepEvalConfigError("suite_config.yaml `system_prompt` must be a non-empty string")
     scored_dims, descriptions = _parse_dimensions(data.get("dimensions"))
-
-    extra_descs = data.get("dimension_descriptions")
-    if extra_descs is not None:
-        if not isinstance(extra_descs, dict):
-            raise DeepEvalConfigError("suite_config.yaml `dimension_descriptions` must be a mapping")
-        for k, v in extra_descs.items():
-            if not isinstance(k, str) or not isinstance(v, str):
-                raise DeepEvalConfigError(
-                    "suite_config.yaml `dimension_descriptions` keys and values must be strings"
-                )
-            descriptions[k.strip()] = v.strip()
 
     prices: dict[str, tuple[float, float]] = {}
     raw_prices = data.get("prices")
@@ -484,25 +467,25 @@ def _render_record_text(version: Version, anchor: str | None) -> str:
     return json.dumps(element.data, ensure_ascii=False, indent=2)
 
 
-def _validate_relative_source_path(rel: str, corpus_root: Path, *, client: str | None) -> Path:
-    """Resolve `rel` strictly inside `corpus_root`, refusing traversal and out-of-scope clients."""
+def _validate_relative_source_path(
+    rel: str,
+    corpus_root: Path,
+    *,
+    client: str | None,
+    clients_root: Path | None = None,
+) -> Path:
+    """Resolve `rel` strictly inside `corpus_root`, refusing traversal and out-of-scope clients.
+
+    Client memory lives under `<corpus_root>/clients` and under the configured `CLIENTS_DIR`,
+    whatever it is named. Without `client`, no target inside either may be read; with `client`,
+    only that client's own subdirectory of either may be read.
+    """
     if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
         raise DeepEvalConfigError(f"forbidden raw_source_ref path {rel!r}: must be a safe relative path")
-    parts = rel.split("/")
-    for seg in parts:
+    for seg in rel.split("/"):
         if not seg or seg in (".", "..") or ":" in seg:
             raise DeepEvalConfigError(
                 f"path traversal or forbidden segment in raw_source_ref {rel!r}"
-            )
-    if parts[0] == "clients":
-        if client is None:
-            raise DeepEvalConfigError(
-                f"raw_source_ref {rel!r} references client content while --client is unset "
-                "(CLIENTS_DIR isolation enforced)"
-            )
-        if len(parts) < 3 or parts[1] != client:
-            raise DeepEvalConfigError(
-                f"raw_source_ref {rel!r} is outside --client={client!r} scope"
             )
 
     root_res = corpus_root.resolve()
@@ -511,15 +494,21 @@ def _validate_relative_source_path(rel: str, corpus_root: Path, *, client: str |
         raise DeepEvalConfigError(
             f"path traversal refused for raw_source_ref {rel!r}: escapes corpus root {root_res}"
         )
-    rel_resolved = target.relative_to(root_res)
-    if (
-        rel_resolved.parts
-        and rel_resolved.parts[0] == "clients"
-        and (client is None or len(rel_resolved.parts) < 3 or rel_resolved.parts[1] != client)
-    ):
-        raise DeepEvalConfigError(
-            f"raw_source_ref {rel!r} resolves into out-of-scope client directory"
-        )
+    protected = [(root_res / "clients").resolve()]
+    if clients_root is not None:
+        protected.append(clients_root.resolve())
+    for base in protected:
+        if not target.is_relative_to(base):
+            continue
+        if client is None:
+            raise DeepEvalConfigError(
+                f"raw_source_ref {rel!r} references client content while --client is unset "
+                "(CLIENTS_DIR isolation enforced)"
+            )
+        if not target.is_relative_to(base / client):
+            raise DeepEvalConfigError(
+                f"raw_source_ref {rel!r} is outside --client={client!r} scope"
+            )
     if not target.is_file():
         raise DeepEvalConfigError(f"raw_source_ref file not found: {rel!r} under {root_res}")
     return target
@@ -530,6 +519,7 @@ def load_raw_sources(
     *,
     records_dir: Path | str = "",
     clients_dir: Path | str | None = None,
+    clients_root: Path | None = None,
     client: str | None = None,
     corpus_root: Path | None = None,
     max_per_source: int = DEFAULT_MAX_CHARS_PER_SOURCE,
@@ -538,7 +528,8 @@ def load_raw_sources(
     """Resolve scenario `raw_source_refs` via `hivegen.records.Library` and/or safe relative files.
 
     Enforces strict `CLIENTS_DIR` isolation: when `client is None`, `clients_dir` is ignored and
-    only shared records / non-`clients/` files can resolve.
+    only shared records and files outside `clients_root` (the configured `CLIENTS_DIR`) and
+    `<corpus_root>/clients` can resolve.
     """
     effective_clients_dir: Path | str = "" if client is None else (clients_dir or "")
     library: Library | None = None
@@ -571,7 +562,9 @@ def load_raw_sources(
                     f"raw_source_ref {ref!r} is a relative file path (not a record id), "
                     "so --corpus-root must name an existing directory."
                 )
-            target = _validate_relative_source_path(ref, corpus_root, client=client)
+            target = _validate_relative_source_path(
+                ref, corpus_root, client=client, clients_root=clients_root
+            )
             try:
                 text = target.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
@@ -881,7 +874,7 @@ class RetrievalToolExecutor:
             )
 
         if name == "get_db_object":
-            object_id = str(args.get("object_id") or args.get("card_id") or "")
+            object_id = str(args.get("object_id") or "")
             parts = object_id.split("/")
             if (
                 client_of_id(object_id) is not None
@@ -1197,7 +1190,9 @@ def build_judge_system_prompt(suite: SuiteConfig) -> str:
         "to the exact number of items.\n"
         "- card_vs_raw_source_gaps: list every important technical detail present in the RAW "
         "SOURCES that was missing from the assistant's retrieved cards or answers. Cite "
-        "`raw_source_ref`, `missing_detail`, and `severity` (`low`, `medium`, or `high`).\n"
+        "`raw_source_ref`, `missing_detail`, and `severity` (`low`, `medium`, or `high`). A tool "
+        "result marked `[truncated: shown N of M chars]` is incomplete: never blame a card for "
+        "missing a detail that could sit in the cut part.\n"
         "- overall_pass: true only when every scored dimension passes and `hallucination_count` is 0.\n\n"
         "Reply with ONLY valid JSON matching this schema:\n"
         f"{schema_text}"
@@ -1257,7 +1252,7 @@ def parse_judge_verdict(
     for idx, gap in enumerate(raw_gaps):
         if not isinstance(gap, dict):
             return None, False, f"gap #{idx} must be an object"
-        ref = gap.get("raw_source_ref") or gap.get("raw_source_path")
+        ref = gap.get("raw_source_ref")
         detail = gap.get("missing_detail")
         severity = str(gap.get("severity") or "").strip().lower()
         if not isinstance(ref, str) or not ref.strip():
@@ -1346,10 +1341,16 @@ def _build_judge_user_prompt(
 
     parts.append("\n=== TOOL CALL TRACE ===")
     for tc in tool_trace:
+        excerpt = tc["result_excerpt"]
+        marker = (
+            f"\n[truncated: shown {len(excerpt)} of {tc['result_chars']} chars]"
+            if tc["result_chars"] > len(excerpt)
+            else ""
+        )
         parts.append(
             f"[Turn {tc['turn']} | {tc['tool']}({json.dumps(tc['input'], ensure_ascii=False)}) | "
             f"capped={tc['capped']} | had_image={tc['had_image']} | chars={tc['result_chars']}]\n"
-            f"{tc['result_excerpt'][:1800]}"
+            f"{excerpt}{marker}"
         )
 
     parts.append("\n=== VERBATIM RAW SOURCES (GROUND TRUTH) ===")
@@ -1371,7 +1372,6 @@ def run_scenario(
     suite: SuiteConfig,
     spend: SpendTracker,
     max_tool_calls_per_turn: int = DEFAULT_MAX_TOOL_CALLS_PER_TURN,
-    max_tool_calls_per_scenario: int = DEFAULT_MAX_TOOL_CALLS_PER_SCENARIO,
     max_tokens_answer: int = DEFAULT_MAX_TOKENS_ANSWER,
     max_tokens_judge: int = DEFAULT_MAX_TOKENS_JUDGE,
 ) -> dict[str, Any]:
@@ -1435,19 +1435,11 @@ def run_scenario(
                 cap_reason: str | None = None
                 if calls_this_turn >= max_tool_calls_per_turn:
                     cap_reason = "per_turn"
-                elif calls_this_scenario >= max_tool_calls_per_scenario:
-                    cap_reason = "per_scenario"
 
                 if cap_reason is not None:
                     capped_tool_calls += 1
-                    limit_val = (
-                        max_tool_calls_per_turn
-                        if cap_reason == "per_turn"
-                        else max_tool_calls_per_scenario
-                    )
-                    scope_word = "turn" if cap_reason == "per_turn" else "scenario"
                     msg = (
-                        f"Tool call limit ({limit_val}) reached for this {scope_word}. "
+                        f"Tool call limit ({max_tool_calls_per_turn}) reached for this turn. "
                         "Answer now using the evidence already retrieved."
                     )
                     blocks: list[dict[str, Any]] = [{"type": "text", "text": msg}]
@@ -1482,7 +1474,11 @@ def run_scenario(
                         "cap_reason": cap_reason,
                         "had_image": had_img,
                         "result_chars": len(log_txt),
-                        "result_excerpt": log_txt[:TOOL_TRACE_EXCERPT_CHARS],
+                        "result_excerpt": log_txt[
+                            : MAX_TOOL_RESULT_CHARS
+                            if tc.name in CARD_TOOLS
+                            else TOOL_TRACE_EXCERPT_CHARS
+                        ],
                     }
                 )
                 tool_result_blocks.append(
@@ -1894,24 +1890,19 @@ def run_deep_eval(
     client: str | None = None,
     scenario_ids: Sequence[str] | None = None,
     max_spend: float = DEFAULT_MAX_SPEND_USD,
-    spend_reserve: float = DEFAULT_SPEND_RESERVE_USD,
     max_tool_calls_per_turn: int = DEFAULT_MAX_TOOL_CALLS_PER_TURN,
-    max_tool_calls_per_scenario: int = DEFAULT_MAX_TOOL_CALLS_PER_SCENARIO,
     max_cards: int = 8,
     max_chars: int = 40_000,
     max_chars_per_source: int = DEFAULT_MAX_CHARS_PER_SOURCE,
     max_total_source_chars: int = DEFAULT_MAX_TOTAL_SOURCE_CHARS,
-    resume: bool = False,
 ) -> dict[str, Any]:
     """Validate inputs, run multi-turn raw-source evaluation, and write output artifacts."""
     if max_tool_calls_per_turn < 1:
         raise DeepEvalConfigError("--max-tool-calls-per-turn must be >= 1")
-    if max_tool_calls_per_scenario < 1:
-        raise DeepEvalConfigError("--max-tool-calls-per-scenario must be >= 1")
 
     validated_client = validate_client_name(client)
     suite = load_suite_config(suite_config_path, scenarios_path=scenarios_path)
-    spend = SpendTracker(cap=max_spend, reserve=spend_reserve, prices=suite.prices)
+    spend = SpendTracker(cap=max_spend, prices=suite.prices)
     scenarios = load_scenarios(scenarios_path, client=validated_client)
 
     if scenario_ids:
@@ -1929,6 +1920,10 @@ def run_deep_eval(
         scenarios=scenarios,
     )
 
+    configured_clients = (
+        Path(str(clients_dir).strip()).expanduser() if str(clients_dir or "").strip() else None
+    )
+
     # Pre-validate ALL raw_source_refs before making any LLM call.
     preloaded_sources: dict[str, list[RawSource]] = {}
     for sc in scenarios:
@@ -1936,6 +1931,7 @@ def run_deep_eval(
             sc["raw_source_refs"],
             records_dir=rdir_str,
             clients_dir=effective_clients,
+            clients_root=configured_clients,
             client=validated_client,
             corpus_root=corpus_root,
             max_per_source=max_chars_per_source,
@@ -1949,15 +1945,6 @@ def run_deep_eval(
     report_path = out_resolved / "report.md"
 
     results: list[dict[str, Any]] = []
-    done_ids: set[str] = set()
-    if resume and results_path.is_file():
-        for line in results_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            prior = json.loads(line)
-            results.append(prior)
-            done_ids.add(str(prior["id"]))
-    discard_prior_rows = not resume
 
     executor = RetrievalToolExecutor(
         concepts_dir=concepts,
@@ -1972,8 +1959,6 @@ def run_deep_eval(
     budget_exceeded = False
     halted_reason: str | None = None
     for sc in scenarios:
-        if sc["id"] in done_ids:
-            continue
         try:
             spend.check()
             row = run_scenario(
@@ -1985,18 +1970,16 @@ def run_deep_eval(
                 suite=suite,
                 spend=spend,
                 max_tool_calls_per_turn=max_tool_calls_per_turn,
-                max_tool_calls_per_scenario=max_tool_calls_per_scenario,
             )
         except BudgetExceeded as exc:
             budget_exceeded = True
             halted_reason = str(exc)
             break
-        results.append(row)
-        with results_path.open("w" if discard_prior_rows else "a", encoding="utf-8") as fh:
+        with results_path.open("a" if results else "w", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        discard_prior_rows = False
+        results.append(row)
 
-    if discard_prior_rows:
+    if not results:
         results_path.write_text("", encoding="utf-8")
 
     summary = summarize_results(
@@ -2102,25 +2085,10 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         help=f"Hard USD spend cap across assistant and judge calls (default {DEFAULT_MAX_SPEND_USD}).",
     )
     parser.add_argument(
-        "--spend-reserve",
-        type=float,
-        default=DEFAULT_SPEND_RESERVE_USD,
-        help="Optional USD reserve checked before each model call (default 0.0).",
-    )
-    parser.add_argument(
         "--max-tool-calls-per-turn",
         type=int,
         default=DEFAULT_MAX_TOOL_CALLS_PER_TURN,
         help=f"Maximum tool calls allowed per user turn (default {DEFAULT_MAX_TOOL_CALLS_PER_TURN}).",
-    )
-    parser.add_argument(
-        "--max-tool-calls-per-scenario",
-        type=int,
-        default=DEFAULT_MAX_TOOL_CALLS_PER_SCENARIO,
-        help=(
-            f"Maximum total tool calls allowed per scenario "
-            f"(default {DEFAULT_MAX_TOOL_CALLS_PER_SCENARIO})."
-        ),
     )
     parser.add_argument(
         "--answer-model",
@@ -2131,11 +2099,6 @@ def add_cli_arguments(parser: argparse.ArgumentParser) -> None:
         "--judge-model",
         default=DEFAULT_JUDGE_MODEL,
         help=f"Raw-source judge model ID (default {DEFAULT_JUDGE_MODEL}).",
-    )
-    parser.add_argument(
-        "--resume",
-        action="store_true",
-        help="Skip scenarios already recorded in <out>/results.jsonl.",
     )
 
 
@@ -2179,12 +2142,9 @@ def run_cli(
             answer_llm=answer_llm,
             judge_llm=judge_llm,
             max_spend=args.max_spend,
-            spend_reserve=args.spend_reserve,
             max_tool_calls_per_turn=args.max_tool_calls_per_turn,
-            max_tool_calls_per_scenario=args.max_tool_calls_per_scenario,
             max_cards=s.max_cards,
             max_chars=s.max_chars,
-            resume=args.resume,
         )
     except DeepEvalConfigError as exc:
         raise SystemExit(str(exc)) from None

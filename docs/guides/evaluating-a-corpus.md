@@ -45,12 +45,12 @@ You can run the same command through the module entrypoint:
 python -m hiveserve.deep_eval widget_deep \
   --out ./eval-out/widget-core \
   --max-spend 5.00 \
-  --max-tool-calls-per-turn 8 \
-  --max-tool-calls-per-scenario 32
+  --max-tool-calls-per-turn 8
 ```
 
-Use `--ids s1,s2` to run a subset of scenarios, `--resume` to skip scenarios already saved in
-`<out>/results.jsonl`, and `--answer-model` / `--judge-model` to choose models.
+Use `--ids s1,s2` to run a subset of scenarios, and `--answer-model` / `--judge-model` to choose
+models. Every run writes fresh `results.jsonl`, `summary.json` and `report.md`, and one spend
+total covers the whole run.
 
 ## Scenario pack format
 
@@ -110,7 +110,8 @@ By default (`--client` omitted), `eval-deep` runs in **shared-only mode**:
 - `CLIENTS_DIR` is forced off (`clients_dir=None`), even if `CLIENTS_DIR` is exported in the
   environment.
 - Any scenario with a non-null `client` field is refused before any model call.
-- Any `raw_source_refs` file path under `clients/` is refused before any model call.
+- Any `raw_source_refs` file path under `<corpus-root>/clients` or under the configured
+  `CLIENTS_DIR` (whatever its name) is refused before any model call.
 - In-process retrieval tools (`find_concepts`, `get_card`, `resolve`, `find_records`, `get_record`,
   `get_asset`) cannot read client cards, client records, or client visual assets.
 
@@ -122,7 +123,7 @@ that exact client.
 
 `eval-deep` tracks cumulative input, cache, and output token spend across every assistant call and
 judge call. Before each scenario and before each model request, the tracker checks cumulative spend
-against `--max-spend` (and optional `--spend-reserve`).
+against `--max-spend`.
 
 When the cap is reached, the harness stops before the next call, writes `results.jsonl`,
 `summary.json`, and `report.md` for all completed scenarios with `"budget_exceeded": true`, and
@@ -134,12 +135,17 @@ The assistant runs live in-process `hive-serve` retrieval tools (`list_concepts`
 `get_card`, `resolve`, `find_db_objects`, `get_db_object`, `find_records`, `get_record`, and
 `get_asset` when `ASSETS_DIR` is set).
 
-- `--max-tool-calls-per-turn` (default `8`) caps tool calls in each user turn.
-- `--max-tool-calls-per-scenario` (default `32`) caps total tool calls across all turns of a
-  scenario.
+`--max-tool-calls-per-turn` (default `8`) caps tool calls in each user turn.
 
-When a cap is reached, the harness returns a limit message to the assistant so it answers from the
+When the cap is reached, the harness returns a limit message to the assistant so it answers from the
 evidence already retrieved instead of calling more tools.
+
+### What the judge sees of opened cards
+
+The judge gets the full text of every `get_card`, `resolve` and `get_db_object` result, up to the
+35,000-character tool-result cap. Other tool results are cut to 3,500 characters. Each cut result
+is labelled `[truncated: shown N of M chars]`, and the judge must not blame a card for a detail
+that could sit in the cut part.
 
 ### Empty model roles and malformed judge JSON
 
@@ -153,7 +159,8 @@ A silent model failure is an absent measurement, not a low score:
   `answer_error` or `judge_api_error`, and repeats the first message in `summary.json`
   (`model_errors`) and in the diagnostic.
 - The harness does not call the judge for a scenario whose assistant reply was empty. That row has no
-  verdict, so it never enters the score, hallucination or gap totals.
+  verdict. It is left out of the mean scores and of the hallucination and gap totals, and it counts
+  as a non-pass in the pass rates.
 - If the assistant keeps requesting tools until the round limit for a turn, the turn is recorded as
   `rounds_exhausted`. That is not an empty reply: the scenario cannot pass, and the count appears
   in `summary.json`, but the run does not fail.

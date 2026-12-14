@@ -457,34 +457,58 @@ def test_suite_config_custom_dimensions_and_resume(tmp_path):
     assert cfg.scored_dimensions == dims
     assert cfg.all_dimensions == (*dims, "hallucinations", "card_vs_raw_source_gaps")
 
-    out_dir = tmp_path / "resume-out"
-    # First run: only s1
-    run_deep_eval(
+    out_dir = tmp_path / "suite-out"
+    ans = StubLLM("stub-answer", [ModelResponse(text="Answer 1", usage=TokenUsage(100, 50))])
+    res = run_deep_eval(
         scenarios_path=scenarios_path,
         out_dir=out_dir,
         concepts_dir=paths["concepts"],
         records_dir=paths["records"],
         scenario_ids=["s1"],
-        answer_llm=StubLLM("stub-answer", [ModelResponse(text="Answer 1", usage=TokenUsage(100, 50))]),
+        answer_llm=ans,
         judge_llm=StubLLM("stub-judge", [ModelResponse(text=json.dumps(_valid_verdict(dimensions=dims)))]),
     )
+    assert ans.calls[0]["system"] == "Custom system prompt for Acme ERP."
+    assert res["summary"]["dimensions"] == list(dims)
+    assert res["summary"]["scenarios_completed"] == 1
 
-    # Second run with resume=True over both s1 and s2: only s2 calls LLMs!
     ans2 = StubLLM("stub-answer", [ModelResponse(text="Answer 2", usage=TokenUsage(100, 50))])
-    jdg2 = StubLLM("stub-judge", [ModelResponse(text=json.dumps(_valid_verdict(dimensions=dims)))])
     res2 = run_deep_eval(
         scenarios_path=scenarios_path,
         out_dir=out_dir,
         concepts_dir=paths["concepts"],
         records_dir=paths["records"],
+        scenario_ids=["s2"],
         answer_llm=ans2,
-        judge_llm=jdg2,
-        resume=True,
+        judge_llm=StubLLM("stub-judge", [ModelResponse(text=json.dumps(_valid_verdict(dimensions=dims)))]),
     )
-    assert len(ans2.calls) == 1
-    assert ans2.calls[0]["system"] == "Custom system prompt for Acme ERP."
-    assert res2["summary"]["scenarios_completed"] == 2
-    assert res2["summary"]["dimensions"] == list(dims)
+    rows = [json.loads(line) for line in (out_dir / "results.jsonl").read_text().splitlines()]
+    assert [r["id"] for r in rows] == ["s2"]
+    assert res2["summary"]["scenarios_completed"] == 1
+
+
+def test_suite_config_top_level_dimension_descriptions_is_not_a_spelling(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    (paths["eval"] / "suite_config.yaml").write_text(
+        "dimensions:\n"
+        "  - name: api_exactness\n"
+        "dimension_descriptions:\n"
+        "  api_exactness: Ignored alternate spelling.\n",
+        encoding="utf-8",
+    )
+    scenarios_path = _write_scenarios(
+        paths["eval"] / "alias.jsonl",
+        [
+            {
+                "id": "a1",
+                "title": "Alias",
+                "turns": ["Hi"],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    cfg = load_suite_config(None, scenarios_path=scenarios_path)
+    assert cfg.dimension_descriptions.get("api_exactness") != "Ignored alternate spelling."
 
 
 # -- 2. Strict CLIENTS_DIR isolation ----------------------------------------------------------
@@ -723,10 +747,10 @@ def test_non_positive_max_spend_refused_before_llm(tmp_path):
         )
 
 
-# -- 4. Per-turn and per-scenario tool-call caps ----------------------------------------------
+# -- 4. Per-turn tool-call cap ----------------------------------------------
 
 
-def test_per_turn_and_per_scenario_tool_call_caps(tmp_path):
+def test_per_turn_tool_call_cap(tmp_path):
     paths = _seed_synthetic_corpus(tmp_path)
     sc = _write_scenarios(
         paths["eval"] / "cap.jsonl",
@@ -740,9 +764,9 @@ def test_per_turn_and_per_scenario_tool_call_caps(tmp_path):
         ],
     )
 
-    # Cap per turn = 2, cap per scenario = 3.
+    # Cap per turn = 2.
     # Turn 1 requests 4 calls -> 2 execute, 2 capped (per_turn).
-    # Turn 2 requests 2 calls -> 1 executes (total=3), 1 capped (per_scenario).
+    # Turn 2 requests 2 calls -> both execute, because the cap resets for each turn.
     ans = StubLLM(
         "claude-sonnet-5-5",
         [
@@ -765,7 +789,7 @@ def test_per_turn_and_per_scenario_tool_call_caps(tmp_path):
                 ),
                 stop_reason="tool_use",
             ),
-            ModelResponse(text="Turn 2 done after scenario cap."),
+            ModelResponse(text="Turn 2 done."),
         ],
     )
     jdg = StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))])
@@ -778,21 +802,20 @@ def test_per_turn_and_per_scenario_tool_call_caps(tmp_path):
         answer_llm=ans,
         judge_llm=jdg,
         max_tool_calls_per_turn=2,
-        max_tool_calls_per_scenario=3,
     )
     row = res["results"][0]
-    assert row["total_tool_calls"] == 3
-    assert row["capped_tool_calls"] == 3
+    assert row["total_tool_calls"] == 4
+    assert row["capped_tool_calls"] == 2
     assert [tc["cap_reason"] for tc in row["tool_trace"]] == [
         None,
         None,
         "per_turn",
         "per_turn",
         None,
-        "per_scenario",
+        None,
     ]
     assert row["turns"][0]["tool_calls"] == 2
-    assert row["turns"][1]["tool_calls"] == 1
+    assert row["turns"][1]["tool_calls"] == 2
 
 
 # -- 5. empty_model_roles refusal & malformed judge JSON --------------------------------------
@@ -1169,12 +1192,142 @@ def test_symlink_escape_and_symlink_into_clients_are_refused(tmp_path):
 
     client_link = paths["corpus"] / "sources" / "widget-core" / "sneaky-client.md"
     client_link.symlink_to(paths["clients"] / "acme-erp" / "raw-note.md")
-    with pytest.raises(DeepEvalConfigError, match="out-of-scope client"):
+    with pytest.raises(DeepEvalConfigError, match="CLIENTS_DIR isolation"):
         load_raw_sources(
             ["sources/widget-core/sneaky-client.md"],
             corpus_root=paths["corpus"],
             client=None,
         )
+
+
+def test_file_refs_honor_a_configured_clients_dir_with_a_non_default_name(tmp_path):
+    corpus = tmp_path / "corpus"
+    (corpus / "client-memory" / "acme").mkdir(parents=True)
+    (corpus / "client-memory" / "beta-corp").mkdir(parents=True)
+    (corpus / "shared").mkdir()
+    (corpus / "client-memory" / "acme" / "notes.md").write_text("ACME NOTES", encoding="utf-8")
+    (corpus / "client-memory" / "beta-corp" / "x.md").write_text("BETA NOTES", encoding="utf-8")
+    (corpus / "shared" / "ok.md").write_text("SHARED", encoding="utf-8")
+    clients_root = corpus / "client-memory"
+
+    for ref in ("client-memory/acme/notes.md", "client-memory/beta-corp/x.md"):
+        with pytest.raises(DeepEvalConfigError, match="CLIENTS_DIR isolation"):
+            deep_eval._validate_relative_source_path(
+                ref, corpus, client=None, clients_root=clients_root
+            )
+
+    own = deep_eval._validate_relative_source_path(
+        "client-memory/acme/notes.md", corpus, client="acme", clients_root=clients_root
+    )
+    assert own.read_text(encoding="utf-8") == "ACME NOTES"
+    with pytest.raises(DeepEvalConfigError, match="outside --client='acme' scope"):
+        deep_eval._validate_relative_source_path(
+            "client-memory/beta-corp/x.md", corpus, client="acme", clients_root=clients_root
+        )
+    shared = deep_eval._validate_relative_source_path(
+        "shared/ok.md", corpus, client=None, clients_root=clients_root
+    )
+    assert shared.read_text(encoding="utf-8") == "SHARED"
+
+
+def test_shared_run_refuses_file_ref_into_configured_clients_dir_before_any_llm_call(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    renamed = paths["corpus"] / "client-memory"
+    (renamed / "acme").mkdir(parents=True)
+    (renamed / "acme" / "notes.md").write_text("ACME NOTES", encoding="utf-8")
+    sc = _write_scenarios(
+        paths["eval"] / "renamed.jsonl",
+        [
+            {
+                "id": "n-01",
+                "title": "Renamed clients dir",
+                "turns": ["Read notes."],
+                "raw_source_refs": ["client-memory/acme/notes.md"],
+            }
+        ],
+    )
+    ans = StubLLM("claude-sonnet-5-5", [])
+    jdg = StubLLM("claude-opus-5-5", [])
+    with pytest.raises(DeepEvalConfigError, match="CLIENTS_DIR isolation"):
+        run_deep_eval(
+            scenarios_path=sc,
+            out_dir=tmp_path / "out-renamed",
+            concepts_dir=paths["concepts"],
+            records_dir=paths["records"],
+            clients_dir=renamed,
+            corpus_root=paths["corpus"],
+            answer_llm=ans,
+            judge_llm=jdg,
+        )
+    assert ans.calls == [] and jdg.calls == []
+
+
+def test_judge_sees_full_opened_card_text_and_labels_any_truncated_excerpt(tmp_path, monkeypatch):
+    paths = _seed_synthetic_corpus(tmp_path)
+    sc = _write_scenarios(
+        paths["eval"] / "fulltext.jsonl",
+        [
+            {
+                "id": "f-01",
+                "title": "Full card text",
+                "turns": ["Open the card."],
+                "raw_source_refs": ["widget-core/doc/calibration-guide@v1"],
+            }
+        ],
+    )
+    ans = StubLLM(
+        "claude-sonnet-5-5",
+        [
+            ModelResponse(
+                text="",
+                tool_calls=(
+                    ToolUseCall("c1", "get_card", {"card_id": "widget-core/calibration-routine"}),
+                    ToolUseCall("c2", "find_concepts", {"query": "calibration"}),
+                ),
+                stop_reason="tool_use",
+            ),
+            ModelResponse(text="Done."),
+        ],
+    )
+    jdg = StubLLM("claude-opus-5-5", [ModelResponse(text=json.dumps(_valid_verdict()))])
+    monkeypatch.setattr(deep_eval, "TOOL_TRACE_EXCERPT_CHARS", 10)
+    run_deep_eval(
+        scenarios_path=sc,
+        out_dir=tmp_path / "out-fulltext",
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+        answer_llm=ans,
+        judge_llm=jdg,
+    )
+    prompt = jdg.calls[0]["messages"][0]["content"]
+    assert "Widget Core calibrates sensors at shift start using `calibration.retry.max`." in prompt
+    assert "[truncated: shown 10 of " in prompt
+    assert prompt.count("[truncated: shown") == 1
+
+
+def test_get_db_object_accepts_only_its_declared_object_id_argument(tmp_path):
+    paths = _seed_synthetic_corpus(tmp_path)
+    executor = RetrievalToolExecutor(
+        concepts_dir=paths["concepts"],
+        records_dir=paths["records"],
+    )
+    _, declared, _ = executor.execute(
+        "get_db_object", {"object_id": "widget-core/db/tables/CALIBRATION_JOB"}
+    )
+    _, alias, _ = executor.execute(
+        "get_db_object", {"card_id": "widget-core/db/tables/CALIBRATION_JOB"}
+    )
+    assert "CALIBRATION_JOB" in declared
+    assert alias.startswith("No database object found")
+
+
+def test_gap_with_raw_source_path_instead_of_raw_source_ref_is_malformed():
+    reply = _valid_verdict(
+        gaps=[{"raw_source_path": "a", "missing_detail": "d", "severity": "low"}]
+    )
+    verdict, _, err = parse_judge_verdict(json.dumps(reply), deep_eval.DEFAULT_SCORED_DIMENSIONS)
+    assert verdict is None
+    assert err is not None and "raw_source_ref" in err
 
 
 def test_preflight_refuses_missing_concepts_dir_and_missing_records_dir(tmp_path):
