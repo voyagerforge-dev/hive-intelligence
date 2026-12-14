@@ -176,6 +176,9 @@ and profile discovery rules.
 
 ## hive-prep
 
+> **Deprecated.** These settings remain for existing consumers. See the
+> [deprecation notice](hive-prep.md).
+
 | Variable | Default | Notes |
 |---|---|---|
 | `CORPUS_ROOT` | empty | corpus-profile lookup hint only, and read from the environment, so it must be **exported**. The raw tree comes from the curation plan or the command argument. Not hive-gen's `CARD_CORPUS_ROOT` |
