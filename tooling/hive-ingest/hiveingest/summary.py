@@ -170,12 +170,13 @@ def _near_duplicates(job: Job) -> dict[str, object]:
         }
     raw_pairs = held.get("pairs")
     pairs = list(raw_pairs) if isinstance(raw_pairs, list) else []
+    count = int(held.get("count", len(pairs)))
     return {
         "threshold": held.get("threshold", DEFAULT_THRESHOLD),
         "checked": int(held.get("checked", 0)),
-        "count": int(held.get("count", len(pairs))),
+        "count": count,
         "pairs": pairs[:LIST_LIMIT],
-        "not_listed": max(0, len(pairs) - LIST_LIMIT),
+        "not_listed": max(0, count - min(len(pairs), LIST_LIMIT)),
     }
 
 

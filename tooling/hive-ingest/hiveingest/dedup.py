@@ -1,4 +1,4 @@
-"""Zero-dependency stdlib 64-bit SimHash + exact Jaccard cross-document near-duplicate detector.
+"""64-bit SimHash (stdlib blake2b) + exact Jaccard cross-document near-duplicate detector.
 
 Used during `hive-ingest scan` to flag exact and near-duplicate documents across folders without
 mutating, excluding, or deleting any file in the ledger.
@@ -6,7 +6,6 @@ mutating, excluding, or deleting any file in the ledger.
 from __future__ import annotations
 
 import hashlib
-import io
 import logging
 import math
 import re
@@ -33,7 +32,6 @@ SCAN_DOC_FORMATS = frozenset({"docx", "pdf", "html", "markdown", "text", "json"}
 
 _MAX_RAW_BYTES = 256 * 1024
 _MAX_EXTRACTED_CHARS = 64 * 1024
-_EXACT_PAIRWISE_LIMIT = 2_000
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _W_TEXT = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"
 
@@ -151,15 +149,6 @@ def hamming_threshold(jaccard_threshold: float) -> int:
     return min(64, max(12, math.ceil(expected + 3.5 * stddev)))
 
 
-def simhash_bands(fingerprint: int, *, bands: int = 8) -> tuple[int, ...]:
-    """Split a 64-bit SimHash into `bands` equal-width integer chunks for LSH bucketing."""
-    if bands < 1 or 64 % bands != 0:
-        raise ValueError(f"bands must divide 64 evenly, got {bands}")
-    width = 64 // bands
-    mask = (1 << width) - 1
-    return tuple((fingerprint >> (band * width)) & mask for band in range(bands))
-
-
 def signature(
     doc_id: str,
     text: str,
@@ -187,34 +176,19 @@ def signature(
 def _candidate_pairs(
     signatures: Sequence[DocumentSignature], *, max_hamming: int
 ) -> Iterator[tuple[int, int, int]]:
-    """Yield `(i, j, hamming_distance)` pairs with `i < j` and `hamming <= max_hamming`."""
-    count = len(signatures)
-    hashes = [sig.simhash for sig in signatures]
-    if count <= _EXACT_PAIRWISE_LIMIT or max_hamming >= 24:
-        for i in range(count):
-            hi = hashes[i]
-            for j in range(i + 1, count):
-                dist = (hi ^ hashes[j]).bit_count()
-                if dist <= max_hamming:
-                    yield i, j, dist
-        return
+    """Yield `(i, j, hamming_distance)` for every pair with `i < j` and `hamming <= max_hamming`.
 
-    # For large collections (>2K docs), band the 64-bit fingerprint into 8x8-bit buckets.
-    buckets: list[dict[int, list[int]]] = [{} for _ in range(8)]
-    seen: set[tuple[int, int]] = set()
-    for idx, fp in enumerate(hashes):
-        for band, key in enumerate(simhash_bands(fp, bands=8)):
-            peers = buckets[band].get(key)
-            if peers:
-                for prev in peers:
-                    pair = (prev, idx)
-                    if pair in seen:
-                        continue
-                    seen.add(pair)
-                    dist = (hashes[prev] ^ fp).bit_count()
-                    if dist <= max_hamming:
-                        yield prev, idx, dist
-            buckets[band].setdefault(key, []).append(idx)
+    Exhaustive on purpose: banding the fingerprint only finds every pair when `max_hamming` is
+    below the band count, and the Hamming cutoff for a useful Jaccard floor is well above that.
+    """
+    hashes = [sig.simhash for sig in signatures]
+    count = len(hashes)
+    for i in range(count):
+        hi = hashes[i]
+        for j in range(i + 1, count):
+            dist = (hi ^ hashes[j]).bit_count()
+            if dist <= max_hamming:
+                yield i, j, dist
 
 
 def find_near_duplicates(
@@ -313,7 +287,7 @@ def _read_pdf_text(path: Path) -> str | None:
     log.setLevel(logging.ERROR)
     try:
         with path.open("rb") as handle:
-            reader = PdfReader(io.BytesIO(handle.read()))
+            reader = PdfReader(handle)
             if reader.is_encrypted:
                 reader.decrypt("")
             parts: list[str] = []
@@ -374,8 +348,12 @@ def scan_near_duplicates(
     threshold: float = DEFAULT_THRESHOLD,
     shingle_size: int = DEFAULT_SHINGLE_SIZE,
     min_tokens: int = DEFAULT_MIN_TOKENS,
+    keep: int,
 ) -> dict[str, object]:
-    """Flag exact and near-duplicate document pairs across a scanned ingest folder."""
+    """Flag exact and near-duplicate document pairs across a scanned ingest folder.
+
+    `count` is every pair found; `pairs` holds only the first `keep`, strongest first.
+    """
     if not (0.0 < threshold <= 1.0):
         raise ValueError(f"near-duplicate threshold must be in (0, 1], got {threshold}")
     signatures: list[DocumentSignature] = []
@@ -411,6 +389,6 @@ def scan_near_duplicates(
                 "hamming_distance": pair.hamming,
                 "exact": pair.exact,
             }
-            for pair in pairs
+            for pair in pairs[:keep]
         ],
     }

@@ -29,7 +29,7 @@ from hiveingest.registry import (
     credential_reason,
     unhandled,
 )
-from hiveingest.summary import summarise
+from hiveingest.summary import LIST_LIMIT, summarise
 
 
 class ScanError(ValueError):
@@ -222,7 +222,7 @@ def scan_folder(path: str | os.PathLike[str], store: JobStore,
         raise ledger.LedgerGateError(ledger.gate_message(problems))
     ledger.verify(entries, len(after))
     near_duplicates = scan_near_duplicates(
-        root, entries, threshold=near_duplicate_threshold
+        root, entries, threshold=near_duplicate_threshold, keep=LIST_LIMIT
     )
 
     job = store.save(

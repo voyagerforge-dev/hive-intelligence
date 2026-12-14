@@ -2221,7 +2221,7 @@ creates each job directory with access for its owner only.
 | `apispec.py` | hand the files of the `api` handler to hive-apispec |
 | `registry.py` | turn the claims into one routing result |
 | `pins.py` | read and apply the routing file |
-| `dedup.py` | zero-dependency stdlib 64-bit SimHash + exact shingle Jaccard cross-document near-duplicate check |
+| `dedup.py` | 64-bit SimHash (stdlib blake2b) + exact shingle Jaccard cross-document near-duplicate check |
 | `scan.py` | walk the folder, build the entries and run the gate |
 | `ledger.py` | the checks of the two gates: files and elements |
 | `bloat/` | the bloat rules, the clean pass and its check, the grey zone on the ladder and the restore |
