@@ -37,7 +37,9 @@ caller-selected context into identity-bound authorization.
 
 ## Working on it
 
-Each package under `tooling/` is its own distribution with its own venv, `pyproject.toml` and tests.
+Each package under `tooling/` is its own distribution with its own venv, `pyproject.toml` and tests,
+except `hive-reader`, a standalone container service that ships as a Docker image and not as a wheel
+(no `[project]` table; tests install `requirements-test.txt`, settings are in `hive_reader/settings.py`).
 Where a package has settings, its `config.py` is the authority for them and its `.env.example` is
 what an operator copies. `hive-dbparse`, `hive-apispec` and `hive-ingest` are the exceptions: no
 `config.py`, no `.env.example` - they are configured on the command line (`hive-ingest` also reads

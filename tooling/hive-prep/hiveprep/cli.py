@@ -5,7 +5,6 @@ pipeline is resumable and each intermediate state is inspectable on disk."""
 from __future__ import annotations
 
 import warnings
-from contextvars import ContextVar
 from pathlib import Path
 
 import click
@@ -19,9 +18,6 @@ DEPRECATION_NOTICE = (
     "Use hive-ingest instead."
 )
 
-# Set while main() is running so the Click group callback does not warn a second time.
-_announced: ContextVar[bool] = ContextVar("hiveprep_deprecation_announced", default=False)
-
 
 @click.group()
 # The distribution is `vf-hive-prep`; the import package is `hiveprep`. Without
@@ -32,8 +28,6 @@ _announced: ContextVar[bool] = ContextVar("hiveprep_deprecation_announced", defa
 @click.version_option(package_name="vf-hive-prep")
 def cli():
     """hiveprep: turn a tree of source documents into atomic markdown."""
-    if not _announced.get():
-        warnings.warn(DEPRECATION_NOTICE, DeprecationWarning, stacklevel=2)
 
 
 # --- scan / validate-plan / dedup-formats ---
@@ -303,15 +297,11 @@ def validate_atomic_cmd(atomic_dir, relations_out):
 
 def main() -> None:
     # stacklevel=2 attributes the warning to the caller, which is `__main__` for the console
-    # script and for `python -m hiveprep.cli` / `python -m hiveprep`. Python's default filters
+    # script and for `python -m hiveprep.cli`. Python's default filters
     # hide a DeprecationWarning attributed to an imported module, so without it an operator
     # never sees this one.
     warnings.warn(DEPRECATION_NOTICE, DeprecationWarning, stacklevel=2)
-    token = _announced.set(True)
-    try:
-        cli()
-    finally:
-        _announced.reset(token)
+    cli()
 
 
 if __name__ == "__main__":

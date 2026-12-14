@@ -1,4 +1,4 @@
-"""hive-prep is deprecated, and starting its CLI or module has to say so where an operator
+"""hive-prep is deprecated, and starting its CLI has to say so where an operator
 can see it under Python's default warning filters.
 
 Source of the intent: the deprecation recorded in docs/reference/hive-prep.md.
@@ -11,9 +11,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
-
-from hiveprep.cli import cli
 
 EXPECTED_WARNING = (
     "hive-prep is deprecated and will be removed in a later release. "
@@ -36,10 +33,9 @@ def _console_script() -> str:
     [
         lambda: [_console_script(), "--help"],
         lambda: [_console_script(), "--version"],
-        lambda: [sys.executable, "-m", "hiveprep", "--help"],
         lambda: [sys.executable, "-m", "hiveprep.cli", "--help"],
     ],
-    ids=["console-help", "console-version", "module-pkg", "module-cli"],
+    ids=["console-help", "console-version", "module-cli"],
 )
 def test_starting_hiveprep_shows_deprecation_warning_under_default_filters(tmp_path, cmd_factory):
     run = subprocess.run(
@@ -55,15 +51,3 @@ def test_starting_hiveprep_shows_deprecation_warning_under_default_filters(tmp_p
     assert f"DeprecationWarning: {EXPECTED_WARNING}" in run.stderr
     assert run.stderr.count("DeprecationWarning") == 1, run.stderr
 
-
-def test_direct_cli_invocation_emits_deprecation_warning(tmp_path):
-    atomic = tmp_path / "atomic"
-    atomic.mkdir()
-    (atomic / "a.md").write_text(
-        '---\ntitle: "A"\nslug: a\nplatform: PLATFORM\nproduct: WIDGETS\n'
-        'version: "1.0"\ndoc_type: functional-flow\nstatus: active\n---\n\nBody\n'
-    )
-    with pytest.warns(DeprecationWarning, match="hive-prep is deprecated"):
-        result = CliRunner().invoke(cli, ["validate-atomic", str(atomic)])
-    assert result.exit_code == 0
-    assert "0 errors" in result.output

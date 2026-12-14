@@ -4,9 +4,14 @@
 > later release. It remains in the published engine group for existing consumers; new setups
 > should use [`hive-ingest`](hive-ingest.md#use-it-from-an-assistant).
 >
-> Starting `hiveprep` (either the console script or `python -m hiveprep` / `python -m hiveprep.cli`)
-> emits a `DeprecationWarning` pointing to `hive-ingest`, and every command otherwise behaves as
-> before. The rest of this page is for existing consumers.
+> `hive-ingest` does not yet cover every use: it
+> [does not yet extract DOC](hive-ingest.md#document-records) and it replaces no `hive-prep`
+> command in a scripted run without an assistant session. Keep using `hive-prep` for those until
+> it does.
+>
+> Starting `hiveprep` (either the console script or `python -m hiveprep.cli`) emits a
+> `DeprecationWarning` pointing to `hive-ingest`, and every command otherwise behaves as before.
+> The rest of this page is for existing consumers.
 
 Raw documents to atomic markdown. Package `hiveprep`, CLI `hiveprep`.
 
@@ -17,14 +22,15 @@ Narrative version: [building a corpus](../guides/building-a-corpus.md).
 `hive-prep` is **deprecated** in favour of [`hive-ingest`](hive-ingest.md#use-it-from-an-assistant)
 and stays published only for existing consumers until a later removal release. Where an assistant
 session drives ingest, use `hive-ingest` (which keeps its own file ledger, reads no curation plan,
-and writes exact [records](hive-ingest.md#document-records) instead of atomic markdown).
+and writes exact [records](hive-ingest.md#document-records) instead of atomic markdown). It
+replaces no `hive-prep` command in a scripted run without an assistant session.
 
 | Uses it | What it uses | Why it remains for now |
 |---|---|---|
 | existing scripted runs | every command; `normalize`, `route`, `transform` and `stamp` take the curation plan as `--plan` | existing scripted pipelines continue to run until migrated |
 | the release smoke test, `tools/smoke-installed.py` | `validate-atomic`, and `stamp` with a plan | proves the published wheel while it remains in the released set |
 | `hive-gen` | reads atomic markdown in the re-topic pass, the product facet stamp and the [deprecated model stages](hive-gen.md#deprecated-model-stages) | existing consumers still migrating off atomic markdown |
-| legacy Office sources | `normalize` converts `.doc`, `.ppt` and `.xls` with LibreOffice | existing pipelines handling legacy binary Office files |
+| legacy Office sources | `normalize` converts `.doc`, `.ppt` and `.xls` with LibreOffice | [`hive-ingest` does not yet extract DOC](hive-ingest.md#document-records) |
 
 No released package imports `hiveprep`. `hive-ingest` carries its own copy of the
 [boilerplate rules](hive-ingest.md#bloat-removal) it started from.

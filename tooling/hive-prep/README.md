@@ -3,7 +3,9 @@
 > **Deprecated.** `hive-prep` (`vf-hive-prep`) is deprecated and planned for removal in a
 > later release. It remains in the published engine group for existing consumers; new setups
 > should use [`hive-ingest`](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md).
-> Starting `hiveprep` emits a `DeprecationWarning`. The instructions below are for existing
+> `hive-ingest` does not yet extract DOC files and replaces no `hive-prep` command in a scripted
+> run without an assistant session; keep using `hive-prep` for those. Starting `hiveprep` emits a
+> `DeprecationWarning`. The instructions below are for existing
 > consumers.
 
 Raw documents to atomic markdown.

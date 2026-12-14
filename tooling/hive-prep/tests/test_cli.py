@@ -4,9 +4,6 @@ from click.testing import CliRunner
 
 from hiveprep.cli import cli
 
-# These invoke the deprecated hiveprep CLI; tests/test_deprecation.py asserts the warning.
-pytestmark = pytest.mark.filterwarnings("ignore:hive-prep is deprecated:DeprecationWarning")
-
 
 def test_cli_lists_sovereign_commands():
     out = CliRunner().invoke(cli, ["--help"]).output

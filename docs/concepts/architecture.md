@@ -100,7 +100,8 @@ See [hive-ingest](../reference/hive-ingest.md).
 
 > **Deprecated.** `hive-prep` is deprecated and planned for removal in a later release; new setups
 > should use [`hive-ingest`](../reference/hive-ingest.md#use-it-from-an-assistant). It remains
-> published for existing scripted pipelines. See
+> published for existing scripted pipelines. `hive-ingest` does not yet extract DOC and replaces no
+> `hive-prep` command in a scripted run without an assistant session. See
 > [what still uses hive-prep](../reference/hive-prep.md#what-still-uses-hive-prep).
 
 It takes a directory of raw documents and produces **atomic markdown**: one clean, single-topic

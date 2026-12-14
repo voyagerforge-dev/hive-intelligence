@@ -114,7 +114,9 @@ builds.
 ## Scripted preparation route (`hive-prep`, deprecated)
 
 > **Deprecated.** `hive-prep` is deprecated and planned for removal in a later release; new setups
-> should use `hive-ingest` above. It remains published for existing scripted runs. See
+> should use `hive-ingest` above. It remains published for existing scripted runs.
+> `hive-ingest` does not yet extract DOC and replaces no `hive-prep` command in a scripted run
+> without an assistant session. See
 > [what still uses hive-prep](../reference/hive-prep.md#what-still-uses-hive-prep).
 
 A scripted run also needs a model gateway for the curation pass and any vision pages. Any

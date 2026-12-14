@@ -69,8 +69,9 @@ lives, and that is where fixes end up regardless.
 - **New features for `vf-hive-author`.** The only supported write route is the
   [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant); see the
   [deprecation notice](docs/reference/hive-author.md).
-- **New features for `vf-hive-prep`.** Use [`hive-ingest`](docs/reference/hive-ingest.md); see the
-  [deprecation notice](docs/reference/hive-prep.md).
+- **New features for `vf-hive-prep`.** Use [`hive-ingest`](docs/reference/hive-ingest.md), which
+  does not yet extract DOC and has no route for a scripted run without an assistant session; see
+  the [deprecation notice](docs/reference/hive-prep.md).
 - **New features for `hive-gen`'s model stages.** Taxonomy, assignment and distillation are
   deprecated; see
   [what is deprecated and what replaces it](docs/reference/hive-gen.md#deprecated-model-stages).
