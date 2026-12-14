@@ -12,6 +12,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import anyio
@@ -760,3 +761,22 @@ def test_an_unreadable_record_costs_one_parse_and_does_not_stop_concept_search(
     clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 1
     assert set(search()) == {"core/other", "core/good-card"}
     assert builds == 2
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")
+def test_a_record_file_that_cannot_be_read_is_tried_again_after_its_mode_is_fixed(tmp_path):
+    shared_records = tmp_path / "records"
+    _write_doc_record(
+        shared_records / "core", "core", "locked", "v1",
+        sections=[("s1", "Codes", "Handles CLEAROBSORTLOCATION.")],
+    )
+    header = shared_records / "core" / "documents" / "locked" / "v1" / "record.yaml"
+    header.chmod(0)
+    try:
+        with pytest.raises(RecordError):
+            records.find(shared_records, "", "CLEAROBSORTLOCATION")
+    finally:
+        header.chmod(0o644)
+
+    hits = records.find(shared_records, "", "CLEAROBSORTLOCATION")
+    assert [h["id"] for h in hits] == ["core/doc/locked@v1#s1"]

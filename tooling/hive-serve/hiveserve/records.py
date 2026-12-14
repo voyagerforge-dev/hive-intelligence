@@ -258,10 +258,10 @@ def _cached(cache: dict, roots: list[Root], build: Callable[[list[Root]], Any]) 
 
     The files are stat-ed at most once in `DEFAULT_STAT_TTL_SECONDS`, so a warm call does not walk
     the disk; `clear_cache()` drops everything at once. A record that cannot be read fails the
-    build with a `RecordError`, which follows the content of the files, so that failure is kept like
-    a result and raised again, as a new error, until a record file changes: a broken record costs
-    one parse and not one for each call. An `OSError` is not kept, because a change of permissions
-    does not change the signature."""
+    build with a `RecordError`. When the content of a file caused it, that failure is kept like a
+    result and raised again, as a new error, until a record file changes: a broken record costs one
+    parse and not one for each call. A file that the operating system refused to read is not kept,
+    because a change of permissions does not change the signature; it is tried again on each call."""
     key = tuple((str(root.path), root.client) for root in roots)
     now = time.monotonic()
     with _cache_lock:                       # single flight: one parse, however many callers
@@ -276,6 +276,8 @@ def _cached(cache: dict, roots: list[Root], build: Callable[[list[Root]], Any]) 
                 try:
                     built = build(roots)
                 except RecordError as error:
+                    if isinstance(error.__cause__, OSError):
+                        raise
                     built = _Failed(str(error))
             cache[key] = (now, signature, built)
     if isinstance(built, _Failed):

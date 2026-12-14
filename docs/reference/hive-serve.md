@@ -333,9 +333,9 @@ The server keeps a search index in memory for each context. Filesystem `stat()` 
 are debounced by a short TTL (`DEFAULT_STAT_TTL_SECONDS = 5.0`), rebuilding automatically once the
 TTL expires and a record file changed; `records.clear_cache()` invalidates immediately. A record
 file that cannot be read makes the call fail with the name of the file. For `find_records`, a record
-that cannot be parsed is kept as the failure of its context until a record file changes or
-`records.clear_cache()` is called, so it costs one parse and not one for each call; an operating
-system error such as a refused permission is tried again on each call. `get_record` reads only the
+whose content cannot be parsed is kept as the failure of its context until a record file changes or
+`records.clear_cache()` is called, so it costs one parse and not one for each call; a file that the
+operating system refuses to read, such as one without permission, is tried again on each call. `get_record` reads only the
 record it is asked for and keeps no failure. `find_concepts` does not fail on it: it logs the
 problem and ranks without cited-record identifiers until the record is fixed.
 
