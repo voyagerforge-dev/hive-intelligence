@@ -19,8 +19,6 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from hivegen.records import strip_frontmatter
-
 _MIN_TOKEN_LEN = 4
 _MAX_TOKEN_LEN = 128
 
@@ -30,7 +28,6 @@ _MARKDOWN_ANCHOR = re.compile(r"\{#[^{}\s]+\}")
 _MD_ROW_ID = re.compile(r"^\|\s*(?:row|t\d+\.r\d+)\s*(?=\|)")
 _URL_ORIGIN = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/\s]+")
 _ROW_TOKEN = re.compile(r"^t\d+\.r\d+$", re.IGNORECASE)
-_FIGURE_OCR_PREFIXES = ("[[figure ", "Text in the picture:", "Diagram:")
 
 _NON_CONFIG_SUFFIXES = (
     ".com", ".org", ".net", ".io", ".gov", ".edu", ".html", ".htm",
@@ -208,26 +205,18 @@ def _scan_line(line: str, found: set[str]) -> None:
             found.update(emitted)
 
 
-def extract_exact_identifiers(
-    text: str | None,
-    *,
-    strip_front_matter: bool = False,
-    skip_figure_ocr: bool = False,
-) -> frozenset[str]:
+def extract_exact_identifiers(text: str | None) -> frozenset[str]:
     """Extract normalized exact technical identifiers from `text`.
 
-    When `strip_front_matter=True`, strips leading YAML frontmatter, Markdown `{#anchor}`
-    syntax, and table row-id prefixes so metadata never leaks as identifiers. Tracked-change
-    deletions (`{--...--}`) are removed and insertions (`{++...++}`) are unwrapped.
+    Markdown `{#anchor}` syntax and table row-id prefixes are dropped, so they never leak as
+    identifiers. Tracked-change deletions (`{--...--}`) are removed and insertions
+    (`{++...++}`) are unwrapped. The text is expected without YAML frontmatter.
     """
     if not text:
         return frozenset()
-    body = strip_frontmatter(text) if strip_front_matter else text
-    body = _accept_tracked(body)
+    body = _accept_tracked(text)
     found: set[str] = set()
     for raw_line in body.splitlines():
-        if skip_figure_ocr and raw_line.lstrip().startswith(_FIGURE_OCR_PREFIXES):
-            continue
         line = _MARKDOWN_ANCHOR.sub("", raw_line)
         line = _MD_ROW_ID.sub("|", line)
         if not line.strip():
@@ -270,10 +259,6 @@ class ExactIdentifierIndex:
     def doc_count(self) -> int:
         return len(self._doc_tokens)
 
-    @property
-    def token_count(self) -> int:
-        return len(self._postings)
-
     def add(self, doc_id: str, identifiers: Iterable[str]) -> None:
         """Register pre-extracted or raw exact identifiers for `doc_id`."""
         bucket = self._doc_tokens.setdefault(doc_id, set())
@@ -284,30 +269,12 @@ class ExactIdentifierIndex:
             bucket.add(tok)
             self._postings.setdefault(tok, set()).add(doc_id)
 
-    def add_text(
-        self,
-        doc_id: str,
-        text: str | None,
-        *,
-        strip_front_matter: bool = False,
-        skip_figure_ocr: bool = False,
-    ) -> frozenset[str]:
-        """Extract exact identifiers from `text`, register them for `doc_id`, and return them."""
-        ids = extract_exact_identifiers(
-            text, strip_front_matter=strip_front_matter, skip_figure_ocr=skip_figure_ocr
-        )
-        self.add(doc_id, ids)
-        return ids
-
     def lookup(self, identifier: str) -> frozenset[str]:
         """Return owning doc ids matching `identifier` by strict normalized token equality."""
         tok = normalize_identifier(identifier)
         if not tok:
             return frozenset()
         return frozenset(self._postings.get(tok, ()))
-
-    def identifiers_for(self, doc_id: str) -> frozenset[str]:
-        return frozenset(self._doc_tokens.get(doc_id, ()))
 
     def doc_freq(self, identifier: str) -> int:
         tok = normalize_identifier(identifier)
@@ -317,14 +284,3 @@ class ExactIdentifierIndex:
         total = max(1, self.doc_count)
         df = self.doc_freq(identifier)
         return math.log((1.0 + total) / (1.0 + df)) + 1.0
-
-    def query(self, query_text: str) -> dict[str, frozenset[str]]:
-        """Extract exact identifiers from `query_text` and return `{doc_id: matched_tokens}`."""
-        wanted = extract_exact_identifiers(query_text)
-        if not wanted:
-            return {}
-        matches: dict[str, set[str]] = {}
-        for tok in wanted:
-            for doc_id in self._postings.get(tok, ()):
-                matches.setdefault(doc_id, set()).add(tok)
-        return {doc_id: frozenset(toks) for doc_id, toks in matches.items()}

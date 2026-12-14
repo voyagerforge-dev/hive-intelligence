@@ -433,13 +433,13 @@ BM25F field weights (`title`, `id`, `tags`/`facets`, `description` and cached bo
 frequencies) plus exact-identifier matches routed through `hivegen.exact_index.ExactIdentifierIndex`
 lookups. One index of the identifiers of each card is built with the `load_index` entry. When
 `RECORDS_DIR` (or client records under `CLIENTS_DIR`) is configured, a card also matches the
-identifiers of the newest version of each record it cites, looked up in an index cached with the
-records, under strict `client_of_id` isolation (shared cards never see client record
+identifiers of the newest version of each record it cites, looked up in the manifest that
+`find_records` searches and caches, under strict `client_of_id` isolation (shared cards never see client record
 identifiers). The same newest-version rule scopes `find_records(card_id=...)`, so an identifier
 that ranks a card is one `find_records` can find in the records that card cites. It stays pure CPU with no embeddings, no network,
 and no ML dependencies; with the [semantic layer](#semantic-layer-optional-off-by-default) off, the
 only process-local state on this path is the fingerprinted `load_index` cache described under
-[the resolver](#resolverpy-the-whole-retrieval-algorithm) and the TTL-debounced record exact-ID
+[the resolver](#resolverpy-the-whole-retrieval-algorithm) and the TTL-debounced record manifest
 cache, which exist so a warm search does not re-parse every card or record.
 
 **`find_concepts` takes an optional `client`** (MCP only). With a client, search includes that
@@ -924,7 +924,7 @@ escape its directory.
 it. Both doors, the metrics collector and the eval all funnel through here, so none of them can
 disagree about what "unset" means.
 
-**`load_index`** builds the index from frontmatter, read-only body term-frequency mappings with body lengths, and exact-identifier sets.
+**`load_index`** builds the index from frontmatter, read-only body term-frequency mappings with body lengths, exact-identifier index and cited record ids.
 It retains no full body strings and exposes no body field through search or listings.
 It populates `related` from the unique union of typed `links` targets and legacy `related` targets.
 Candidate-union graph expansion in `candidates.py` therefore works on typed-link cards without extra reads.

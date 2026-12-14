@@ -22,7 +22,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -52,6 +52,7 @@ from hivegen.records import (
 from hiveserve import dbobjects
 from hiveserve.resolver import (
     card_path,
+    cited_record_ids,
     client_of_id,
     clients_base,
     parse_frontmatter,
@@ -79,10 +80,6 @@ _INSERTED = re.compile(r"\{\+\+(.*?)\+\+\}", re.DOTALL)
 _IDENTIFIER = re.compile(r"\w+_\w+|[a-z]+[A-Z]\w*|(?:[A-Z][a-z0-9]+){2,}")
 # The lines of a section that are entries of their own: its tables and figures.
 _APART = re.compile(r"\||Table t\d+ \{#|\[\[figure |Caption: |Text in the picture: |Diagram: ")
-_PART = r"[^/@#\s]+"
-_VERSIONLESS_RECORD_ID = re.compile(
-    rf"(?:{_PART}/)*(?:doc|mapping|table|diagram)/{_PART}"
-)
 
 
 def _accepted(text: object) -> str:
@@ -100,62 +97,19 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else f"{text[:limit]}..."
 
 
-# -- card citation selectors ------------------------------------------------------------------
-
-def extract_card_record_selectors(
-    frontmatter: Mapping[str, Any],
-) -> tuple[list[tuple[str | None, str]], set[str]]:
-    """Extract `(optional_cite, record_id)` pairs and the set of cited record ids from `sources:`.
-
-    Accepts bare strings or mappings with `ref`, supporting both full versioned record ids
-    (`<ns>/<kind>/<name>@<version>[#<anchor>]`) and versionless record ids
-    (`<ns>/<kind>/<name>`). Non-record sources (URLs, plain filenames, SQL paths) are ignored.
-    """
-    if not isinstance(frontmatter, Mapping):
-        return [], set()
-    sources = frontmatter.get("sources")
-    if sources is None:
-        return [], set()
-    items = sources if isinstance(sources, list) else [sources]
-    selectors: list[tuple[str | None, str]] = []
-    record_ids: set[str] = set()
-    seen: set[tuple[str | None, str]] = set()
-    for item in items:
-        raw = item.get("ref") if isinstance(item, Mapping) else item
-        if not isinstance(raw, str):
-            continue
-        stripped = raw.strip()
-        if not stripped or "://" in stripped:
-            continue
-        parsed = parse_id(stripped)
-        if parsed is not None:
-            pair: tuple[str | None, str] = (parsed.cite, parsed.record)
-            if pair not in seen:
-                seen.add(pair)
-                selectors.append(pair)
-            record_ids.add(parsed.record)
-            continue
-        bare = stripped.split("#", 1)[0].strip()
-        if _VERSIONLESS_RECORD_ID.fullmatch(bare):
-            pair = (None, bare)
-            if pair not in seen:
-                seen.add(pair)
-                selectors.append(pair)
-            record_ids.add(bare)
-    return selectors, record_ids
-
-
 # -- the manifest: a ranked index of the elements, and an exact-identifier index of them ------
 
 def _entry(version: Version, element: Element, section: str, title: str, preview: object,
-           names: list[str], tags: list[str], text: list[str], pending: bool
+           names: list[str], tags: list[str], text: list[str], pending: bool,
+           identifiers: frozenset[str] | None = None
            ) -> tuple[tuple, list[str], str, str, frozenset[str]]:
     cite = version.cite if element.anchor is None else f"{version.cite}#{element.anchor}"
     row = (cite, element.type, version.kind, version.record, version.version, version.client,
            section, title, preview, pending)
     record_name = version.record.replace("/", " ")
-    exact = extract_exact_identifiers("\n".join(part for part in (*names, *text) if part))
-    return row, names, " ".join([record_name, section, *tags]), " ".join(text), exact
+    if identifiers is None:
+        identifiers = extract_exact_identifiers("\n".join(part for part in (*names, *text) if part))
+    return row, names, " ".join([record_name, section, *tags]), " ".join(text), identifiers
 
 
 def _cells(fields: dict) -> dict[str, str]:
@@ -175,7 +129,9 @@ def _row_entry(version: Version, element: Element, section: str, key: str, tags:
     names = leading + [v for v in values if _IDENTIFIER.fullmatch(v) and v not in leading]
     return _entry(version, element, section, _cut(" - ".join(leading), _CELL),
                   {k: _cut(v, _CELL) for k, v in cells.items()},
-                  names, [*tags, *cells], [*values, *extra], _pending(fields))
+                  names, [*tags, *cells], [*values, *extra], _pending(fields),
+                  extract_table_row_identifiers([{"fields": fields}])
+                  | extract_exact_identifiers("\n".join(extra)))
 
 
 def _document_entries(version: Version) -> Iterator[tuple]:
@@ -249,7 +205,8 @@ def _diagram_entries(version: Version) -> Iterator[tuple]:
 
 class _Manifest(NamedTuple):
     ranked: dbobjects.Index
-    exact: ExactIdentifierIndex
+    exact: ExactIdentifierIndex       # element number -> identifiers of the element
+    by_record: ExactIdentifierIndex   # record id -> identifiers of its newest version
 
 
 def _build(roots: list[Root]) -> _Manifest:
@@ -260,6 +217,7 @@ def _build(roots: list[Root]) -> _Manifest:
             versions.setdefault((version.kind, version.record), []).append(version)
     index = dbobjects.Index()
     exact = ExactIdentifierIndex()
+    by_record = ExactIdentifierIndex()
     for _, held in sorted(versions.items()):
         for version in newest(held):
             entries = (_document_entries(version) if version.kind == DOC
@@ -267,14 +225,14 @@ def _build(roots: list[Root]) -> _Manifest:
                        else _sheet_entries(version))
             for row, names, tags, text, identifiers in entries:
                 exact.add(str(len(index.rows)), identifiers)
+                by_record.add(row[3], identifiers)
                 index.add_entry(row, names, tags, text, identifiers_in_description=True)
-    return _Manifest(index, exact)
+    return _Manifest(index, exact, by_record)
 
 
 _cache_lock = threading.Lock()
 # key -> (checked_monotonic_ts, signature, built)
 _cache: dict[tuple, tuple[float, tuple, _Manifest]] = {}
-_record_exact_cache: dict[tuple, tuple[float, tuple, ExactIdentifierIndex]] = {}
 
 
 def _signature(roots: list[Root]) -> tuple:
@@ -316,67 +274,6 @@ def _index_for(roots: list[Root]) -> _Manifest:
     return _cached(_cache, roots, _build)
 
 
-def _version_exact_ids(version: Version) -> frozenset[str]:
-    """Extract all exact technical identifiers from one record version (body + full table rows)."""
-    if version.kind == DOC:
-        body_ids = extract_exact_identifiers(version.body_text, skip_figure_ocr=True)
-        row_ids = extract_table_row_identifiers(version.rows)
-        return body_ids | row_ids
-    if version.kind == DIAGRAM:
-        parts: list[str] = []
-        for kind in ("node", "edge", "label", "diagram row"):
-            for element in version.elements(kind):
-                data = element.data
-                if (data.get("review") or {}).get("state") == "rejected":
-                    continue
-                for field in ("label", "text", "from_label", "to_label"):
-                    val = data.get(field)
-                    if val:
-                        parts.append(str(val))
-                for seq_key in ("detail", "cells"):
-                    for item in data.get(seq_key) or ():
-                        parts.append(str(item))
-        return extract_exact_identifiers("\n".join(parts))
-    found = set(extract_table_row_identifiers(version.rows))
-    for row in version.rows:
-        field_name = row.get("field")
-        if field_name:
-            found.update(extract_exact_identifiers(str(field_name)))
-        for comment in row.get("comments") or ():
-            if isinstance(comment, Mapping) and comment.get("text"):
-                found.update(extract_exact_identifiers(str(comment["text"])))
-    return frozenset(found)
-
-
-def _build_record_exact_index(roots: list[Root]) -> ExactIdentifierIndex:
-    """One exact-identifier index over `roots`: a record's id owns the identifiers of its newest
-    version, the one `find_records` searches and a card's citation names."""
-    versions: dict[tuple[str, str], list[Version]] = {}
-    for root in roots:
-        for location in locations(root):
-            try:
-                version = Version(location)
-                key = (version.kind, version.record)
-            except (RecordError, OSError):
-                logger.warning("skipping unreadable record at %s during exact-id propagation",
-                               location.path)
-                continue
-            versions.setdefault(key, []).append(version)
-
-    index = ExactIdentifierIndex()
-    for _, held in sorted(versions.items()):
-        found: set[str] = set()
-        for version in newest(held):
-            try:
-                found |= _version_exact_ids(version)
-            except (RecordError, OSError):
-                logger.warning("skipping unreadable record %s during exact-id propagation",
-                               version.cite)
-        if found:
-            index.add(held[0].record, found)
-    return index
-
-
 def propagate_record_exact_ids(
     cards: list[dict],
     records_dir: object = None,
@@ -384,8 +281,8 @@ def propagate_record_exact_ids(
     *,
     client: str | None = None,
 ) -> list[dict]:
-    """Give each scoped candidate card the records it cites and the cached exact-identifier
-    indexes that own those records' identifiers (`_cited_records`, `_record_indexes`).
+    """Give each scoped candidate card that cites records (`_cited_records`) the cached
+    exact-identifier indexes that own those records' identifiers (`_record_indexes`).
 
     Strictly enforces client isolation via `client_of_id`:
     - Shared cards (`client_of_id(id) is None`) ONLY see the index of shared records under
@@ -407,16 +304,19 @@ def propagate_record_exact_ids(
         if has_client
         else []
     )
-    shared = (_cached(_record_exact_cache, shared_roots, _build_record_exact_index)
-              if shared_roots else None)
-    own = (_cached(_record_exact_cache, client_only_roots, _build_record_exact_index)
-           if client_only_roots else None)
+    try:
+        shared = _index_for(shared_roots).by_record if shared_roots else None
+        own = _index_for(client_only_roots).by_record if client_only_roots else None
+    except (RecordError, OSError):
+        logger.warning("skipping cited-record exact identifiers: a record cannot be read",
+                       exc_info=True)
+        return cards
     if shared is None and own is None:
         return cards
 
     enriched: list[dict] = []
     for card in cards:
-        _, cited = extract_card_record_selectors(card)
+        cited = card.get("_cited_records")
         card_client = client_of_id(str(card.get("id") or ""))
         if not cited or (card_client is not None and card_client != client):
             enriched.append(card)
@@ -427,17 +327,15 @@ def propagate_record_exact_ids(
             enriched.append(card)
             continue
         updated = dict(card)
-        updated["_cited_records"] = frozenset(cited)
         updated["_record_indexes"] = indexes
         enriched.append(updated)
     return enriched
 
 
 def clear_cache() -> None:
-    """Forget every built manifest and record exact-ID index. For tests and deliberate reload."""
+    """Forget every built manifest. For tests and deliberate reload."""
     with _cache_lock:
         _cache.clear()
-        _record_exact_cache.clear()
 
 
 def _resolve_card_scope(
@@ -445,7 +343,7 @@ def _resolve_card_scope(
     clients_dir: object,
     card_id: str,
     client: str | None,
-) -> tuple[str | None, set[str]] | None:
+) -> tuple[str | None, frozenset[str]] | None:
     """Resolve `card_id` to `(card_client, cited_record_ids)` under strict client isolation.
 
     Returns `None` (fail-closed) when `card_id` is out of `client`'s scope, missing,
@@ -476,7 +374,7 @@ def _resolve_card_scope(
         frontmatter = parse_frontmatter(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return None
-    _, cited_records = extract_card_record_selectors(frontmatter)
+    cited_records = cited_record_ids(frontmatter)
     if not cited_records:
         return None
     return card_client, cited_records
@@ -496,7 +394,7 @@ def find(records_dir, clients_dir, query: str, client: str | None = None,
     if not 1 <= limit <= MAX_LIMIT:
         raise ValueError(f"limit must be 1 to {MAX_LIMIT}")
 
-    card_scope: tuple[str | None, set[str]] | None = None
+    card_scope: tuple[str | None, frozenset[str]] | None = None
     if card_id is not None:
         card_scope = _resolve_card_scope(concepts_dir, clients_dir, card_id, client)
         if card_scope is None:

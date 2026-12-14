@@ -78,29 +78,14 @@ def test_uppercase_heading_stopwords_and_file_extensions_are_excluded():
         assert noisy not in found
 
 
-def test_frontmatter_tracked_changes_and_figure_ocr_stripping():
+def test_anchors_and_tracked_changes_are_not_identifiers():
     doc = (
-        "---\n"
-        "id: widget/doc/spec\n"
-        "converter:\n"
-        "  endpoint: /v1/read/file\n"
-        "  model: SyntheticReaderModel\n"
-        "---\n\n"
         "## 1 Setup {#setup-anchor-id}\n\n"
         "Active key {++service.buffered.scan.depth++} replaces {--service.old.scan.depth--}.\n"
-        "[[figure fig01]]\n"
-        "Text in the picture: OCR_ONLY_TOKEN /ocr/only/path\n"
     )
-    found = extract_exact_identifiers(doc, strip_front_matter=True, skip_figure_ocr=True)
+    found = extract_exact_identifiers(doc)
     assert "service.buffered.scan.depth" in found
-    for excluded in (
-        "/v1/read/file",
-        "syntheticreadermodel",
-        "setup-anchor-id",
-        "service.old.scan.depth",
-        "ocr_only_token",
-        "/ocr/only/path",
-    ):
+    for excluded in ("setup-anchor-id", "service.old.scan.depth"):
         assert excluded not in found
 
 
@@ -128,11 +113,21 @@ def test_table_row_identifiers_are_not_truncated_at_200_chars():
 # Strict dotted-key boundary & 0% negative-control false positives
 # ---------------------------------------------------------------------------
 
-def test_strict_dotted_key_boundaries_and_zero_negative_control_false_positives():
+def _indexed(**docs: str) -> ExactIdentifierIndex:
     idx = ExactIdentifierIndex()
-    idx.add_text("doc-a", "Configure pkg.loopPublish and svc.param for batching.")
-    idx.add_text("doc-b", "Set service.buffered.scan.depth. Call /api/v1/params/save.")
-    idx.add_text("doc-c", "Handle ERR::1010 and SVC_EXPORT_PRINT in OrderDocumentPreProcessor.")
+    for doc_id, text in docs.items():
+        idx.add(doc_id, extract_exact_identifiers(text))
+    return idx
+
+
+def test_strict_dotted_key_boundaries_and_zero_negative_control_false_positives():
+    idx = _indexed(
+        **{
+            "doc-a": "Configure pkg.loopPublish and svc.param for batching.",
+            "doc-b": "Set service.buffered.scan.depth. Call /api/v1/params/save.",
+            "doc-c": "Handle ERR::1010 and SVC_EXPORT_PRINT in OrderDocumentPreProcessor.",
+        }
+    )
 
     # Positive exact matches succeed (including sentence-ending period on dotted key).
     assert idx.lookup("pkg.loopPublish") == frozenset({"doc-a"})
@@ -156,26 +151,23 @@ def test_strict_dotted_key_boundaries_and_zero_negative_control_false_positives(
     ]
     for neg in negatives:
         assert idx.lookup(neg) == frozenset(), f"unexpected lookup match for {neg!r}"
-        assert idx.query(f"How does {neg} work?") == {}, f"unexpected query match for {neg!r}"
+        for token in extract_exact_identifiers(f"How does {neg} work?"):
+            assert idx.lookup(token) == frozenset(), f"unexpected query match for {neg!r}"
 
 
-def test_exact_identifier_index_metadata_and_query_mapping():
-    idx = ExactIdentifierIndex()
-    idx.add_text("card-1", "Calls /api/v1/params/save and handles ERR::1010.")
-    idx.add_text("card-2", "Also mentions ERR::1010 and CLEAROBSORTLOCATION.")
+def test_exact_identifier_index_counts_and_idf():
+    idx = _indexed(**{
+        "card-1": "Calls /api/v1/params/save and handles ERR::1010.",
+        "card-2": "Also mentions ERR::1010 and CLEAROBSORTLOCATION.",
+    })
     idx.add("card-3", [])
 
     assert idx.doc_count == 3
     assert idx.doc_freq("ERR::1010") == 2
     assert idx.doc_freq("CLEAROBSORTLOCATION") == 1
     assert idx.idf("CLEAROBSORTLOCATION") > idx.idf("ERR::1010")
-    assert idx.identifiers_for("card-2") == frozenset({"err::1010", "clearobsortlocation"})
-
-    hits = idx.query("Why does CLEAROBSORTLOCATION raise ERR::1010?")
-    assert hits == {
-        "card-1": frozenset({"err::1010"}),
-        "card-2": frozenset({"err::1010", "clearobsortlocation"}),
-    }
+    assert idx.lookup("ERR::1010") == frozenset({"card-1", "card-2"})
+    assert idx.lookup("clearobsortlocation") == frozenset({"card-2"})
 
 
 @pytest.mark.parametrize("raw, expected", [

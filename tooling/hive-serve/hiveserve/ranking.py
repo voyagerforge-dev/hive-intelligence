@@ -131,7 +131,7 @@ def exact_matches(card: dict, exact_query: frozenset[str] | set[str],
 
     Both come from the exact-identifier indexes cached beside the card index (`_exact_index`, one
     per `load_index` entry) and beside the records (`_record_indexes`, one per records cache entry,
-    attached with `_cited_records` by `propagate_record_exact_ids`), so a lookup costs the
+    attached by `propagate_record_exact_ids` to a card with `_cited_records`), so a lookup costs the
     identifier and not the corpus. `owners` memoizes one lookup for the whole query."""
     def owned_by(index, token: str) -> frozenset[str]:
         key = (id(index), token)
@@ -145,7 +145,7 @@ def exact_matches(card: dict, exact_query: frozenset[str] | set[str],
     own = frozenset(t for t in exact_query
                     if own_index is not None and cid in owned_by(own_index, t))
     cited = card.get("_cited_records")
-    if not cited:
+    if not cited or "_record_indexes" not in card:
         return own, frozenset()
     cited_by = frozenset(t for t in exact_query
                          if any(not cited.isdisjoint(owned_by(index, t))

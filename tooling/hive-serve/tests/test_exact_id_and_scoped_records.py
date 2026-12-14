@@ -713,3 +713,21 @@ def test_stat_signature_is_debounced_within_ttl_across_many_docs(
     records.clear_cache()
     records.find(shared_records, "", "SVC_QUEUE_0001")
     assert sig_calls == 3
+
+
+def test_an_unreadable_record_does_not_stop_concept_search(tmp_path):
+    concepts = tmp_path / "concepts"
+    shared_records = tmp_path / "records"
+    cite = _write_doc_record(
+        shared_records / "core", "core", "good", "v1",
+        sections=[("s1", "Codes", "Handles CLEAROBSORTLOCATION.")],
+    )
+    _write_doc_record(shared_records / "core", "core", "broken", "v1")
+    (shared_records / "core" / "documents" / "broken" / "v1" / "record.yaml").write_text(
+        ": : not yaml [", encoding="utf-8")
+    _write_card(concepts, "core/good-card", title="Good Card", sources=[cite])
+    _write_card(concepts, "core/other", title="Other Card about CLEAROBSORTLOCATION usage")
+
+    hits = [h["id"] for h in tools.find_concepts(concepts, "CLEAROBSORTLOCATION",
+                                                 records_dir=shared_records)]
+    assert "core/other" in hits
