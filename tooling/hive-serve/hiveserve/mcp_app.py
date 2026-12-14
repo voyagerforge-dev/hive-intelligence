@@ -1,7 +1,7 @@
 """MCP door: read + ledger tools over one resolver+ledger core."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from hivegen.corpus import require_dir
 from hivegen.records import require_shared_records
@@ -162,8 +162,19 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
     def get_card(card_id: str) -> str:
         """Return the full markdown of one OKF card (concept or client memory) by id. Strictly
         text-only; when ASSETS_DIR is configured and the card links to available visual assets,
-        appends a plain-text notice listing those asset ids for inspection with `get_asset`."""
-        return tools.get_card_text(cdir, card_id, cldir, assets_dir=adir)
+        appends a plain-text notice listing those asset ids for inspection with `get_asset`. When
+        RECORDS_DIR (or client records under CLIENTS_DIR) is configured and the card cites
+        resolvable source records, appends a bounded plain-text `Available source records` notice
+        listing size, table count, top sections and technical anchors for inspection with
+        `get_record` or `find_records`."""
+        return tools.get_card_text(
+            cdir,
+            card_id,
+            cldir,
+            assets_dir=adir,
+            records_dir=rdir,
+            record_notice_max_bytes=settings.record_notice_max_bytes,
+        )
 
     @mcp.tool(**_read_only("Resolve Card Bundle"))
     @track_tool("resolve")
@@ -198,16 +209,49 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
 
     @mcp.tool(**_read_only("Get Record Element"))
     @track_tool("get_record")
-    def get_record(record_id: str, client: str | None = None, offset: int = 0) -> dict:
-        """Return one section, table, table row, mapping row, figure, tracked change or diagram
-        element of a record, or the outline of a whole record, by its id:
-        `<namespace>/<doc|mapping|table|diagram>/<name>@<version>#<element>`, as `find_records`
+    def get_record(
+        record_id: str,
+        client: str | None = None,
+        offset: int = 0,
+        mode: Literal["auto", "outline", "full"] = "auto",
+        sections: list[str] | None = None,
+        table_format: Literal["markdown", "json"] = "markdown",
+    ) -> dict:
+        """Return one element, multiple elements, or one version of a record by its id:
+        `<namespace>/<doc|mapping|table|diagram>/<name>@<version>[#<element>]`, as `find_records`
         returns it and as a card cites it in `sources`. A client record needs that `client`.
-        `newest_versions` says whether a newer version exists. If the answer holds
-        `next_offset`, pass it back as `offset` for the rest. `{--text--}` is a deletion and
-        `{++text++}` an insertion that the source file still tracks."""
-        return records.get(rdir, cldir, record_id, client=client, offset=offset,
-                           max_chars=settings.max_chars)
+
+        For whole document records (no `#<element>`):
+        - `mode="auto"` (default): returns the full clean body (`text`) plus the `sections`/
+          `tables`/`figures` outline (`inline_full: true`) in one call when the body fits within
+          `RECORD_AUTO_INLINE_MAX_BYTES` (default 16 KB); otherwise returns the outline with
+          `text_bytes`, `inline_full: false` and a hint to pass `mode="full"` or `sections=[...]`.
+        - `mode="full"`: returns paged full document text (`offset`, up to `MAX_CHARS`).
+        - `mode="outline"`: returns the outline only.
+
+        Pass `sections=["sec-a", "sec-b", "t1"]` on a whole document record to fetch multiple
+        sections and/or tables in requested order within `MAX_CHARS` (reporting any overflow in
+        `truncated_sections`).
+
+        For tables (`#t1` or tables in `sections`): `table_format="markdown"` (default) renders
+        compact Markdown pipe tables (>=3 columns) or `key: value` bullet lines (2 columns);
+        `table_format="json"` preserves the raw JSON row array.
+
+        `newest_versions` says whether a newer version exists. If the answer holds `next_offset`,
+        pass it back as `offset` for the rest. `{--text--}` is a deletion and `{++text++}` an
+        insertion that the source file still tracks."""
+        return records.get(
+            rdir,
+            cldir,
+            record_id,
+            client=client,
+            offset=offset,
+            max_chars=settings.max_chars,
+            mode=mode,
+            sections=sections,
+            table_format=table_format,
+            auto_inline_max_bytes=settings.record_auto_inline_max_bytes,
+        )
 
     @mcp.tool(**_read_only("Get Visual Asset"), structured_output=False)
     @track_tool("get_asset")

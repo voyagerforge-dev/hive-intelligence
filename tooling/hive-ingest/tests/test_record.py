@@ -336,3 +336,21 @@ def test_an_item_written_in_several_formats_stays_one_item(label):
     assert only["kind"] == ("list item" if label == "list_item" else "section")
     expected = "- Size: ten widgets" if label == "list_item" else "## Size: ten widgets {#size-ten-widgets}"
     assert expected in record.markdown
+
+
+def test_record_precomputes_text_bytes_and_technical_anchors_without_figure_ocr_noise():
+    doc = Doc()
+    doc.heading("1 Queue Config")
+    doc.text("Call /api/v1/params/save with service.param.depth and ERR::1010.")
+    doc.table([["Key", "Value"], ["allowDuplicateScan", "WID_SPROCKET_QUEUE"]])
+    pic = doc.picture(b"diagram-bytes")
+    doc.text("UNCORROBORATED_OCR_TOKEN", parent=pic)
+    record = of(doc)
+    assert record.text_bytes == len(record.markdown.encode("utf-8"))
+    assert len(record.anchors) <= 8
+    assert "/api/v1/params/save" in record.anchors
+    assert "service.param.depth" in record.anchors
+    assert "ERR::1010" in record.anchors
+    assert "WID_SPROCKET_QUEUE" in record.anchors
+    assert "UNCORROBORATED_OCR_TOKEN" not in record.anchors
+    assert "queue-config" not in record.anchors

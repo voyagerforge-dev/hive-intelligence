@@ -16,7 +16,8 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from typing import Any, Literal
 
 from hivegen.records import (
     DIAGRAM,
@@ -37,6 +38,11 @@ from hivegen.records import (
 from hiveserve import dbobjects
 
 MAX_LIMIT = 100
+DEFAULT_AUTO_INLINE_MAX_BYTES = 16_000
+RecordMode = Literal["auto", "outline", "full"]
+TableFormat = Literal["markdown", "json"]
+_VALID_MODES = ("auto", "outline", "full")
+_VALID_TABLE_FORMATS = ("markdown", "json")
 _PREVIEW = 300
 _CELL = 200
 _DELETED = re.compile(r"\{--.*?--\}", re.DOTALL)
@@ -287,8 +293,99 @@ def _section(version: Version, element: Element, offset: int, max_chars: int) ->
     return found
 
 
-def _whole(version: Version, offset: int, max_chars: int) -> dict:
-    """The outline of a document or a spreadsheet record, or a diagram record whole, in pages."""
+def _table_columns(declared: object, rows: Sequence[dict[str, Any]]) -> list[str]:
+    cols: list[str] = []
+    seen: set[str] = set()
+    for row in rows:
+        fields = row.get("fields")
+        if isinstance(fields, dict):
+            for key in fields:
+                name = str(key)
+                if name not in seen:
+                    seen.add(name)
+                    cols.append(name)
+    if cols:
+        return cols
+    if isinstance(declared, list):
+        return [str(c) for c in declared]
+    return []
+
+
+def _collapse_cell(value: object) -> str:
+    return " ".join(str("" if value is None else value).split())
+
+
+def _md_cell(value: object) -> str:
+    return _collapse_cell(value).replace("|", "\\|")
+
+
+def _render_table_markdown(
+    declared_columns: object,
+    rows: Sequence[dict[str, Any]],
+    offset: int,
+    max_chars: int | None,
+) -> tuple[str, list[dict[str, Any]], int | None]:
+    """Render rows of a table as Markdown pipe table (>=3 cols or 1 col) or key: value bullets (2 cols)."""
+    cols = _table_columns(declared_columns, rows)
+    if not rows or offset >= len(rows):
+        if len(cols) == 2 or not cols:
+            return "", [], None
+        header = "| " + " | ".join(_md_cell(c) for c in cols) + " |"
+        sep = "|" + "|".join("---" for _ in cols) + "|"
+        return f"{header}\n{sep}", [], None
+
+    page_rows: list[dict[str, Any]] = []
+    if len(cols) == 2:
+        k_col, v_col = cols[0], cols[1]
+        lines: list[str] = []
+        used = 0
+        for row in rows[offset:]:
+            fields = row.get("fields") or {}
+            key = _collapse_cell(fields.get(k_col, ""))
+            val = _collapse_cell(fields.get(v_col, ""))
+            if key and val:
+                line = f"- {key}: {val}"
+            elif key:
+                line = f"- {key}"
+            else:
+                line = f"- {val}"
+            added = len(line) + (1 if lines else 0)
+            if page_rows and max_chars is not None and used + added > max_chars:
+                break
+            lines.append(line)
+            page_rows.append(row)
+            used += added
+        reached = offset + len(page_rows)
+        next_offset = reached if reached < len(rows) else None
+        return "\n".join(lines), page_rows, next_offset
+
+    header = "| " + " | ".join(_md_cell(c) for c in cols) + " |"
+    sep = "|" + "|".join("---" for _ in cols) + "|"
+    lines = [header, sep]
+    used = len(header) + 1 + len(sep)
+    for row in rows[offset:]:
+        fields = row.get("fields") or {}
+        line = "| " + " | ".join(_md_cell(fields.get(c, "")) for c in cols) + " |"
+        added = 1 + len(line)
+        if page_rows and max_chars is not None and used + added > max_chars:
+            break
+        lines.append(line)
+        page_rows.append(row)
+        used += added
+    reached = offset + len(page_rows)
+    next_offset = reached if reached < len(rows) else None
+    return "\n".join(lines), page_rows, next_offset
+
+
+def _whole(
+    version: Version,
+    offset: int,
+    max_chars: int,
+    *,
+    mode: RecordMode = "auto",
+    auto_inline_max_bytes: int = DEFAULT_AUTO_INLINE_MAX_BYTES,
+) -> dict:
+    """The outline or full text of a document, outline of a spreadsheet, or diagram whole."""
     header = version.header
 
     def listed(key: str, *fields: str) -> list[dict]:
@@ -296,10 +393,47 @@ def _whole(version: Version, offset: int, max_chars: int) -> dict:
                  **{f: item.get(f) for f in fields}} for item in version.listed(key)]
 
     if version.kind == DOC:
-        return _paged_lists(
+        body = version.body_text
+        text_bytes = len(body.encode("utf-8"))
+        if mode == "full":
+            found: dict[str, Any] = {
+                "text": body[offset: offset + max_chars],
+                "text_bytes": text_bytes,
+                "pending_change": _pending(body),
+            }
+            if offset + max_chars < len(body):
+                found["next_offset"] = offset + max_chars
+            return found
+
+        outline = _paged_lists(
             {"sections": listed("sections", "number", "title", "level"),
              "tables": listed("tables", "section", "rows", "columns", "caption"),
-             "figures": listed("figures", "section", "state", "caption")}, offset, max_chars)
+             "figures": listed("figures", "section", "state", "caption")},
+            offset, max_chars,
+        )
+        if mode == "outline":
+            return {**outline, "text_bytes": text_bytes}
+
+        # mode == "auto": inline full clean body when within the byte threshold and page budget.
+        if offset == 0 and text_bytes <= auto_inline_max_bytes and len(body) <= max_chars:
+            return {
+                **outline,
+                "text": body,
+                "text_bytes": text_bytes,
+                "inline_full": True,
+                "pending_change": _pending(body),
+            }
+        return {
+            **outline,
+            "text_bytes": text_bytes,
+            "inline_full": False,
+            "hint": (
+                f"Document body is {text_bytes} bytes (auto-inline threshold is "
+                f"{auto_inline_max_bytes} bytes). Pass mode='full' to read paged full text "
+                f"(up to {max_chars} chars per page) or sections=[...] to fetch specific "
+                f"sections/tables in one call."
+            ),
+        }
     if version.kind == DIAGRAM:
         paged = _paged_lists(
             {"nodes": version.listed("nodes"),
@@ -314,18 +448,193 @@ def _whole(version: Version, offset: int, max_chars: int) -> dict:
                             "notes": version.listed("notes")}, offset, max_chars)}
 
 
-def _content(version: Version, element: Element, offset: int, max_chars: int) -> dict:
+def _table_content(
+    version: Version,
+    element: Element,
+    offset: int,
+    max_chars: int,
+    *,
+    table_format: TableFormat = "markdown",
+) -> dict:
+    data = element.data
+    rows = [{"id": r["id"], "fields": r.get("fields")}
+            for r in version.rows_of_table(str(data["id"]))]
+    if table_format == "json":
+        return {"columns": data.get("columns"), "caption": data.get("caption"),
+                "table_format": "json",
+                **_paged(rows, offset, max_chars), "pending_change": _pending(rows)}
+    rendered, page_rows, next_offset = _render_table_markdown(
+        data.get("columns"), rows, offset, max_chars
+    )
+    found: dict[str, Any] = {
+        "columns": data.get("columns"),
+        "caption": data.get("caption"),
+        "table_format": "markdown",
+        "row_count": len(rows),
+        "text": rendered,
+        "pending_change": _pending(page_rows),
+    }
+    if next_offset is not None:
+        found["next_offset"] = next_offset
+    return found
+
+
+def _format_multi_element(
+    version: Version,
+    anchor: str,
+    element: Element,
+    *,
+    requested_set: set[str],
+    table_format: TableFormat,
+    max_chars: int,
+) -> str:
+    data = element.data
+    if element.type == "section":
+        title = str(data.get("title") or "").strip()
+        label = f" ({title})" if title else ""
+        has_explicit_child = any(str(s["id"]) in requested_set for s in version.subsections(anchor))
+        body = version.section_text(anchor, subsections=not has_explicit_child)
+        return f"=== {version.cite}#{anchor}{label} ===\n{body}"
+    if element.type == "table":
+        caption = str(data.get("caption") or "").strip()
+        label = f"Table: {caption}" if caption else "Table"
+        rows = [{"id": r["id"], "fields": r.get("fields")}
+                for r in version.rows_of_table(str(data["id"]))]
+        if table_format == "markdown":
+            rendered, _, _ = _render_table_markdown(data.get("columns"), rows, 0, None)
+        else:
+            rendered = json.dumps(rows, ensure_ascii=False)
+        return f"=== {version.cite}#{anchor} ({label}) ===\n{rendered}"
+    if element.type == "column row":
+        cols = ", ".join(str(c) for c in (data.get("columns") or ()))
+        return f"=== {version.cite}#{anchor} (Table columns) ===\n{cols}"
+    if element.type == "row":
+        fields = data.get("fields") or {}
+        if table_format == "markdown":
+            rendered = "\n".join(f"- {k}: {_collapse_cell(v)}" for k, v in fields.items())
+        else:
+            rendered = json.dumps(fields, ensure_ascii=False)
+        return f"=== {version.cite}#{anchor} (Table row) ===\n{rendered}"
+    if element.type == "figure":
+        parts = []
+        if data.get("caption"):
+            parts.append(f"Caption: {data['caption']}")
+        labels = [str(t) for t in (data.get("text") or ()) if str(t).strip()]
+        if labels:
+            parts.append("Text: " + "; ".join(labels))
+        if not parts and data.get("reason"):
+            parts.append(str(data["reason"]))
+        return f"=== {version.cite}#{anchor} (Figure) ===\n" + "\n".join(parts)
+    return f"=== {version.cite}#{anchor} ({element.type}) ===\n" + json.dumps(
+        data, ensure_ascii=False, default=str
+    )
+
+
+def _multi_sections(
+    version: Version,
+    sections: Sequence[str],
+    max_chars: int,
+    *,
+    table_format: TableFormat,
+) -> dict[str, Any]:
+    prefix = f"{version.cite}#"
+    normalized: list[str] = []
+    for raw in sections:
+        cleaned = raw.strip()
+        if cleaned.startswith(prefix):
+            cleaned = cleaned[len(prefix):]
+        elif cleaned.startswith("#"):
+            cleaned = cleaned[1:]
+        if cleaned:
+            normalized.append(cleaned)
+    wanted_anchors = list(dict.fromkeys(normalized))
+
+    resolved: list[tuple[str, Element]] = []
+    unknown: list[str] = []
+    for anchor in wanted_anchors:
+        try:
+            resolved.append((anchor, version.element(anchor)))
+        except Unresolved:
+            unknown.append(anchor)
+
+    if not resolved:
+        return {
+            "found": False,
+            "reason": f"unknown section/element id(s) in {version.cite}: {', '.join(unknown)}",
+            "unknown_sections": unknown,
+        }
+
+    requested_set = {anchor for anchor, _ in resolved}
+    parts: list[str] = []
+    returned: list[str] = []
+    truncated: list[str] = []
+    has_table = False
+    used = 0
+
+    for idx, (anchor, element) in enumerate(resolved):
+        if element.type in ("table", "row"):
+            has_table = True
+        block = _format_multi_element(
+            version,
+            anchor,
+            element,
+            requested_set=requested_set,
+            table_format=table_format,
+            max_chars=max_chars,
+        )
+        sep = 2 if parts else 0
+        if used + sep + len(block) <= max_chars:
+            parts.append(block)
+            returned.append(anchor)
+            used += sep + len(block)
+        elif not parts and max_chars > 0:
+            parts.append(block[:max_chars])
+            returned.append(anchor)
+            truncated.extend(a for a, _ in resolved[idx:])
+            break
+        else:
+            truncated.extend(a for a, _ in resolved[idx:])
+            break
+
+    text = "\n\n".join(parts)
+    result: dict[str, Any] = {
+        "text": text,
+        "sections_returned": returned,
+        "pending_change": _pending(text),
+    }
+    if has_table:
+        result["table_format"] = table_format
+    if truncated:
+        result["truncated_sections"] = truncated
+    if unknown:
+        result["unknown_sections"] = unknown
+    return result
+
+
+def _content(
+    version: Version,
+    element: Element,
+    offset: int,
+    max_chars: int,
+    *,
+    mode: RecordMode = "auto",
+    table_format: TableFormat = "markdown",
+    auto_inline_max_bytes: int = DEFAULT_AUTO_INLINE_MAX_BYTES,
+) -> dict:
     data = element.data
     match element.type:
         case "record":
-            return _whole(version, offset, max_chars)
+            return _whole(
+                version,
+                offset,
+                max_chars,
+                mode=mode,
+                auto_inline_max_bytes=auto_inline_max_bytes,
+            )
         case "section":
             return _section(version, element, offset, max_chars)
         case "table":
-            rows = [{"id": r["id"], "fields": r.get("fields")}
-                    for r in version.rows_of_table(str(data["id"]))]
-            return {"columns": data.get("columns"), "caption": data.get("caption"),
-                    **_paged(rows, offset, max_chars), "pending_change": _pending(rows)}
+            return _table_content(version, element, offset, max_chars, table_format=table_format)
         case "sheet":
             rows = [{k: v for k, v in r.items() if k != "sheet"}
                     for r in version.rows_of_sheet(str(element.anchor))]
@@ -344,27 +653,53 @@ def _content(version: Version, element: Element, offset: int, max_chars: int) ->
             return {**held, "pending_change": _pending(held)}
 
 
-def get(records_dir, clients_dir, record_id: str, client: str | None = None, offset: int = 0,
-        max_chars: int = 40_000) -> dict:
-    """One element of one version of a record, by id, as `client` sees the corpus.
+def get(
+    records_dir,
+    clients_dir,
+    record_id: str,
+    client: str | None = None,
+    offset: int = 0,
+    max_chars: int = 40_000,
+    *,
+    mode: RecordMode = "auto",
+    sections: list[str] | None = None,
+    table_format: TableFormat = "markdown",
+    auto_inline_max_bytes: int = DEFAULT_AUTO_INLINE_MAX_BYTES,
+) -> dict:
+    """One element, multiple elements, or one version of a record, by id, as `client` sees it.
 
     An id that resolves to nothing is an answer, `found: false` with the reason, and not an
     error. A client record that the context does not see is answered as one that is not there.
     """
     if offset < 0:
         raise ValueError("offset must not be negative")
+    if mode not in _VALID_MODES:
+        raise ValueError(f"mode must be one of {', '.join(_VALID_MODES)}")
+    if table_format not in _VALID_TABLE_FORMATS:
+        raise ValueError(f"table_format must be one of {', '.join(_VALID_TABLE_FORMATS)}")
+    if sections is not None and (
+        not isinstance(sections, list)
+        or not sections
+        or not all(isinstance(item, str) and item.strip() for item in sections)
+    ):
+        raise ValueError("sections must be a non-empty list of section or table ids")
     wanted = parse_id(record_id.strip())
     if wanted is None:
         return {"id": record_id, "found": False,
                 "reason": "not a record id: use <namespace>/<doc|mapping|table|diagram>/<name>"
                           "@<version>, with #<element> for one element"}
+    if sections is not None and wanted.anchor is not None:
+        raise ValueError(
+            "sections cannot be combined with a #element anchor in record_id; "
+            "pass the whole record id without #element"
+        )
     library = Library(record_roots(records_dir, clients_dir, client))
     try:
         version, element = library.resolve(wanted)
     except Unresolved as error:
         return {"id": record_id, "found": False, "reason": str(error)}
     versions = library.versions(wanted)
-    found: dict = {
+    found: dict[str, Any] = {
         "id": str(wanted), "found": True, "type": element.type, "record": version.record,
         "version": version.version, "versions": [v.version for v in versions],
         "newest_versions": [v.version for v in newest(versions)],
@@ -372,8 +707,28 @@ def get(records_dir, clients_dir, record_id: str, client: str | None = None, off
     }
     if version.client is not None:
         found["client"] = version.client
+    if sections is not None:
+        if version.kind != DOC:
+            return {
+                "id": str(wanted),
+                "found": False,
+                "reason": f"sections is only supported for document records, not {version.kind}",
+            }
+        multi = _multi_sections(version, sections, max_chars, table_format=table_format)
+        if multi.get("found") is False:
+            return {"id": str(wanted), **multi}
+        found["type"] = "sections"
+        return {**found, **{k: v for k, v in multi.items() if v is not None}}
     section = element.data.get("section") if version.kind == DOC else None
     if section:
         found["section"] = {"id": section, "title": version.section_title(section)}
-    content = _content(version, element, offset, max_chars)
+    content = _content(
+        version,
+        element,
+        offset,
+        max_chars,
+        mode=mode,
+        table_format=table_format,
+        auto_inline_max_bytes=auto_inline_max_bytes,
+    )
     return {**found, **{k: v for k, v in content.items() if v is not None}}

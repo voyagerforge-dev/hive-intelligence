@@ -85,6 +85,9 @@ def test_a_document_becomes_a_record_that_cites_its_file_and_version(store, fold
     assert record["converter"]["via"] == "docling-serve"
     assert record["checked"]["sections"] == [4, 4]
     assert record["sections"][0]["cite"] == f"{ID}#introduction"
+    assert isinstance(record["text_bytes"], int) and record["text_bytes"] > 0
+    assert isinstance(record["anchors"], list) and "WID_ORD_GEAR_Q" in record["anchors"]
+    assert len(record["anchors"]) <= 8
     assert json.loads((out / "docling.json").read_text()) == DOCUMENT
     rows = [json.loads(line) for line in (out / "rows.jsonl").read_text().splitlines()]
     assert rows[0]["id"] == f"{ID}#t1.r1"

@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from hiveapispec import mask
+from hivegen.records import extract_record_anchors
 
 from hiveingest.document import render
 from hiveingest.document.check import check
@@ -88,6 +89,9 @@ class Record:
     checked: dict[str, list[int]] = field(default_factory=dict)
     # Places whose drawings cannot be told apart and whose figures of the reader all stay.
     mixed_places: int = 0
+    # Precomputed UTF-8 byte length of `markdown` and compact technical anchors for serving.
+    text_bytes: int = 0
+    anchors: list[str] = field(default_factory=list)
 
 
 def _split_number(shown: str) -> tuple[str, str]:
@@ -787,6 +791,8 @@ class Builder:
         record.tables = shown(record.tables)
         record.rows, record.figures = shown(record.rows), shown(record.figures)
         record.elements, record.document = shown(record.elements), shown(record.document)
+        record.text_bytes = len(record.markdown.encode("utf-8"))
+        record.anchors = extract_record_anchors(record.markdown, record.rows, max_anchors=8)
         return record
 
 

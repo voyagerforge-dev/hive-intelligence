@@ -23,7 +23,7 @@ import glob
 import json
 import re
 from collections import Counter
-from collections.abc import Hashable, Iterator
+from collections.abc import Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -53,6 +53,179 @@ _FIGURE_LINE = re.compile(r"\[\[figure (fig\d+)\]\]")
 _DIAGRAM_LINE = re.compile(r"(Diagram: [^\s@]+)@\S+")
 _LIST_NUMBER = re.compile(r"^(\s*)\d+[.)] ")
 _ROW_ANCHOR = re.compile(r"(t\d+)\.r0")
+_YAML_FRONTMATTER = re.compile(
+    r"\A\ufeff?---[ \t]*\r?\n(?:.*?\r?\n)?---[ \t]*(?:\r?\n|\Z)\r?\n?", re.DOTALL
+)
+_DELETED = re.compile(r"\{--.*?--\}", re.DOTALL)
+_INSERTED = re.compile(r"\{\+\+(.*?)\+\+\}", re.DOTALL)
+_MARKDOWN_ANCHOR = re.compile(r"\{#[^{}\s]+\}")
+_MD_ROW_ID = re.compile(r"^\|\s*(?:row|t\d+\.r\d+)\s*(?=\|)")
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_SPACED_UNDERSCORE_L = re.compile(r"(?<=[A-Z0-9])\s+_\s*(?=[A-Za-z0-9])")
+_SPACED_UNDERSCORE_R = re.compile(r"(?<=[A-Za-z0-9])\s*_\s+(?=[A-Z0-9])")
+_SPACED_DOUBLE_COLON = re.compile(r"(?<=[A-Za-z0-9])\s*::\s*(?=[A-Za-z0-9])")
+_ROW_TOKEN = re.compile(r"^t\d+\.r\d+$", re.IGNORECASE)
+_FIGURE_OCR_PREFIXES = ("[[figure ", "Text in the picture:", "Diagram:")
+_NON_CONFIG_SUFFIXES = (
+    ".com", ".org", ".net", ".io", ".gov", ".edu", ".html", ".htm",
+    ".pdf", ".docx", ".xlsx", ".pptx", ".json", ".yaml", ".yml",
+    ".xml", ".csv", ".txt", ".md", ".png", ".jpg", ".jpeg", ".gif",
+    ".webp", ".svg",
+)
+_UPPER_HEADING_STOPWORDS = frozenset({
+    "ADDITIONAL", "APPENDICES", "BACKGROUND", "CONCLUSION", "CONDITIONS",
+    "CONFIDENTIAL", "CONFIGURATION", "COPYRIGHT", "DEFINITION", "DEFINITIONS",
+    "DESCRIPTION", "DISCLAIMER", "DOCUMENTATION", "ENVIRONMENT", "EVALUATION",
+    "EXCEPTIONS", "IMPLEMENTATION", "INFORMATION", "INSTRUCTIONS", "INTRODUCTION",
+    "LIMITATIONS", "MAINTENANCE", "MANAGEMENT", "OPERATIONS", "PARAMETERS",
+    "PERFORMANCE", "PERMISSIONS", "PREREQUISITES", "PROCEDURES", "PROCESSING",
+    "REFERENCES", "REQUIREMENTS", "RESTRICTIONS", "SPECIFICATION", "TROUBLESHOOTING",
+})
+_ANCHOR_PATTERNS: tuple[tuple[int, str, re.Pattern[str]], ...] = (
+    (4, "double_colon", re.compile(
+        r"(?<![A-Za-z0-9_:])[A-Za-z][A-Za-z0-9_]{1,20}::[A-Za-z0-9_.*-]{1,40}(?![A-Za-z0-9_:])"
+    )),
+    (4, "path", re.compile(
+        r"(?<![A-Za-z0-9_.:/-])/(?:[A-Za-z0-9_.-]+/){1,8}[A-Za-z0-9_.{}-]+"
+    )),
+    (4, "dotted", re.compile(
+        r"(?<![A-Za-z0-9_./-])[a-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*){2,}"
+        r"(?![A-Za-z0-9_./-])"
+    )),
+    (4, "dotted_camel", re.compile(
+        r"(?<![A-Za-z0-9_./-])[a-z][a-z0-9_-]*\.[a-z]+[A-Z][A-Za-z0-9_]*(?![A-Za-z0-9_./-])"
+    )),
+    (3, "colon_code", re.compile(
+        r"(?<![A-Za-z0-9_:])[A-Z]{2,8}:\d{2,6}(?![A-Za-z0-9_:])"
+    )),
+    (3, "screaming_snake", re.compile(
+        r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])"
+    )),
+    (3, "multi_underscore", re.compile(
+        r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+){2,}(?![A-Za-z0-9_])"
+    )),
+    (2, "camel", re.compile(
+        r"(?<![A-Za-z0-9_])[a-z]{2,}[A-Z][A-Za-z0-9]{2,}(?![A-Za-z0-9_])"
+    )),
+    (2, "pascal", re.compile(
+        r"(?<![A-Za-z0-9_])(?:[A-Z][a-z0-9]+){3,}(?![A-Za-z0-9_])"
+    )),
+    (2, "all_caps", re.compile(
+        r"(?<![A-Za-z0-9_-])[A-Z]{10,36}(?![A-Za-z0-9_-])"
+    )),
+)
+
+
+def strip_frontmatter(text: str) -> str:
+    """Return record markdown without its leading YAML frontmatter block."""
+    match = _YAML_FRONTMATTER.match(text)
+    return text[match.end():] if match is not None else text
+
+
+def _normalize_spaced_identifiers(text: str) -> str:
+    """Repair PDF-export spaces inserted around `_` and `::` in technical identifiers."""
+    prev = ""
+    while text != prev:
+        prev = text
+        text = _SPACED_UNDERSCORE_L.sub("_", text)
+        text = _SPACED_UNDERSCORE_R.sub("_", text)
+    return _SPACED_DOUBLE_COLON.sub("::", text)
+
+
+def _accept_tracked(text: str) -> str:
+    return _INSERTED.sub(r"\1", _DELETED.sub("", text))
+
+
+def _clean_anchor_candidate(kind: str, raw: str) -> str | None:
+    token = raw.rstrip(".,;:!?)")
+    if not 4 <= len(token) <= 64:
+        return None
+    low = token.lower()
+    if _ROW_TOKEN.fullmatch(token) or low in ("front-matter", "redacted", "masked"):
+        return None
+    if kind == "path":
+        if "//" in token or low.endswith(_NON_CONFIG_SUFFIXES):
+            return None
+        segments = [seg for seg in token.split("/") if seg]
+        if len(segments) < 2 or not any(any(ch.isalpha() for ch in seg) for seg in segments):
+            return None
+        if any(seg.startswith(".") for seg in segments):
+            return None
+    elif kind in ("dotted", "dotted_camel"):
+        if low.endswith(_NON_CONFIG_SUFFIXES):
+            return None
+    elif kind == "all_caps":
+        if token in _UPPER_HEADING_STOPWORDS:
+            return None
+    return token
+
+
+def _scan_anchor_chunk(chunk: str, *, boost: int, stats: dict[str, list[Any]]) -> None:
+    """Scan one cleaned text chunk, claiming higher-specificity spans first."""
+    cleaned = _normalize_spaced_identifiers(_URL.sub(" ", chunk))
+    claimed: list[tuple[int, int]] = []
+    for weight, kind, pattern in _ANCHOR_PATTERNS:
+        for match in pattern.finditer(cleaned):
+            start, end = match.span()
+            if any(start < c_end and end > c_start for c_start, c_end in claimed):
+                continue
+            token = _clean_anchor_candidate(kind, match.group())
+            if token is None:
+                continue
+            claimed.append((start, end))
+            key = token.casefold()
+            entry = stats.get(key)
+            if entry is None:
+                # [canonical_token, count, best_weight, first_order, case_counts]
+                stats[key] = [token, 1, weight + boost, len(stats), Counter({token: 1})]
+            else:
+                entry[1] += 1
+                entry[2] = max(entry[2], weight + boost)
+                entry[4][token] += 1
+                entry[0] = entry[4].most_common(1)[0][0]
+
+
+def extract_record_anchors(
+    body_text: str,
+    rows: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    max_anchors: int = 8,
+) -> list[str]:
+    """Extract up to `max_anchors` normalized technical anchors from a document record.
+
+    Always strips leading YAML frontmatter, markdown `{#anchor}` attributes, deleted tracked
+    changes, and raw figure OCR lines (`[[figure ...]]`, `Text in the picture:`, `Diagram:`) so
+    extraction metadata and uncorroborated OCR noise never leak as document anchors.
+    """
+    if max_anchors <= 0:
+        return []
+    body = _accept_tracked(strip_frontmatter(body_text))
+    stats: dict[str, list[Any]] = {}
+    for raw_line in body.splitlines():
+        stripped = raw_line.lstrip()
+        if stripped.startswith(_FIGURE_OCR_PREFIXES):
+            continue
+        line = _MARKDOWN_ANCHOR.sub("", raw_line)
+        line = _MD_ROW_ID.sub("|", line)
+        if not line.strip():
+            continue
+        _scan_anchor_chunk(line, boost=0, stats=stats)
+    if rows:
+        for row in rows:
+            fields = row.get("fields")
+            if not isinstance(fields, Mapping):
+                continue
+            for value in fields.values():
+                if value is None:
+                    continue
+                cell = _accept_tracked(str(value))
+                if cell.strip():
+                    _scan_anchor_chunk(cell, boost=1, stats=stats)
+    ranked = sorted(
+        stats.values(),
+        key=lambda item: (-(item[2] * 10 + min(item[1], 5)), item[3]),
+    )
+    return [str(item[0]) for item in ranked[:max_anchors]]
 
 
 class RecordError(ValueError):
@@ -302,14 +475,17 @@ class Version:
     # -- the text of a document ---------------------------------------------------------------
 
     @cached_property
+    def body_text(self) -> str:
+        """The document text without its leading YAML frontmatter."""
+        if self.kind != DOC:
+            return ""
+        return strip_frontmatter(self._read(self.location.path.with_name(TEXT)))
+
+    @cached_property
     def _segments(self) -> dict[str, list[str]]:
         """{section anchor: the lines from its heading to the next heading}, of the sections that
         the text holds. `front-matter` is what stands before the first heading."""
-        file = self.location.path.with_name(TEXT)
-        text = self._read(file)
-        if text.startswith("---\n"):
-            end = text.find("\n---\n", 3)
-            text = text[end + 5:] if end >= 0 else text
+        text = self.body_text
         known = {str(section["id"]) for section in self.listed("sections")}
         segments: dict[str, list[str]] = {}
         current = segments.setdefault(FRONT_MATTER, [])

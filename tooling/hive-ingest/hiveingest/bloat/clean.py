@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import cast
 
 import yaml
+from hivegen.records import extract_record_anchors
 
 from hiveingest import ledger
 from hiveingest import records as records_store
@@ -385,6 +386,8 @@ def _write(records: Records, record: Loaded, markdown: str) -> None:
     header = record.header
     states = Counter(str(e["state"]) for e in record.elements)
     header["elements"] = {state: states[state] for state in ledger.ELEMENT_STATES}
+    header["text_bytes"] = len(markdown.encode("utf-8"))
+    header["anchors"] = extract_record_anchors(markdown, record.rows, max_anchors=8)
     by_id = {str(e["id"]): e for e in record.elements}
     for figure in header["figures"]:
         entry = by_id[f"{record.cite}#{figure['id']}"]

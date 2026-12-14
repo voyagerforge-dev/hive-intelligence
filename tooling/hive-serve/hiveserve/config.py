@@ -70,6 +70,12 @@ class Settings(BaseSettings):
     # value that is not a directory of such records refuses at startup. The records of a client
     # sit under its folder of CLIENTS_DIR and need no setting of their own.
     records_dir: str = ""
+    # Hard UTF-8 byte budget for the optional `Available source records` notice appended to
+    # `get_card` when source records are configured. 0 disables the notice.
+    record_notice_max_bytes: int = Field(default=2500, ge=0)
+    # UTF-8 byte threshold for `get_record(..., mode="auto")` to inline a document's full clean
+    # body alongside its outline in one response. 0 disables auto-inlining.
+    record_auto_inline_max_bytes: int = Field(default=16000, ge=0)
     # External visual asset store (flat diagrams, screenshots, floorplans, photos) outside the
     # corpus Git repository, for `get_asset` and the optional plain-text availability notice on
     # `get_card`. Empty disables visual asset serving cleanly; a value that does not name an

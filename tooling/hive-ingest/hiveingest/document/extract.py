@@ -85,6 +85,8 @@ def _write(records: Records, namespace: str, identity: Identity, files: Sequence
         "checked": record.checked,
         "elements": {state: states[state] for state in ledger.ELEMENT_STATES},
         "tracked_changes": counts(record.elements),
+        "text_bytes": record.text_bytes,
+        "anchors": record.anchors,
         "sections": record.sections, "tables": record.tables, "figures": record.figures,
     }
     front = {"type": "document", "id": document, "version": identity.version,

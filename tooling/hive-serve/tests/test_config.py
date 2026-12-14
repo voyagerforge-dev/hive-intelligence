@@ -152,6 +152,28 @@ def test_a_copied_env_example_does_not_contradict_the_code_defaults(tmp_path):
     assert s.max_chars == Settings.model_fields["max_chars"].default
     assert s.max_cards == Settings.model_fields["max_cards"].default
     assert s.resolve_depth == Settings.model_fields["resolve_depth"].default
+    assert s.record_notice_max_bytes == Settings.model_fields["record_notice_max_bytes"].default
+    assert s.record_auto_inline_max_bytes == (
+        Settings.model_fields["record_auto_inline_max_bytes"].default
+    )
+
+
+def test_record_bridge_budget_settings_read_env_and_refuse_negative(monkeypatch):
+    s = Settings(_env_file=None)
+    assert s.record_notice_max_bytes == 2500
+    assert s.record_auto_inline_max_bytes == 16000
+    monkeypatch.setenv("RECORD_NOTICE_MAX_BYTES", "0")
+    monkeypatch.setenv("RECORD_AUTO_INLINE_MAX_BYTES", "8192")
+    s2 = Settings(_env_file=None)
+    assert s2.record_notice_max_bytes == 0
+    assert s2.record_auto_inline_max_bytes == 8192
+    monkeypatch.setenv("RECORD_NOTICE_MAX_BYTES", "-1")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+    monkeypatch.setenv("RECORD_NOTICE_MAX_BYTES", "2500")
+    monkeypatch.setenv("RECORD_AUTO_INLINE_MAX_BYTES", "-10")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
 
 
 def test_env_example_matches_the_shipped_model_defaults(tmp_path):
