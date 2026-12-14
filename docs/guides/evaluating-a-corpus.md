@@ -126,6 +126,11 @@ that exact client.
 judge call. Before each scenario and before each model request, the tracker checks cumulative spend
 against `--max-spend`.
 
+Assistant calls use Anthropic ephemeral prompt caching, so a multi-turn run reads its earlier turns
+at the cache-read rate. The cache-read rate follows the model id, not the `prices` entry: it is
+0.05 times the input price for `claude-sonnet-5-5` and `claude-opus-5-5`, and 0.10 times for other
+models. Cache writes cost 1.25 times the input price.
+
 When the cap is reached, the harness stops before the next call, writes `results.jsonl`,
 `summary.json`, and `report.md` for all completed scenarios with `"budget_exceeded": true`, and
 exits with status `1`.
