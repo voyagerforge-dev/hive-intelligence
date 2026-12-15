@@ -157,13 +157,12 @@ external LLMs:
 
 - **Exact-ID Existence Gate (always on, zero ML):** Checks concrete technical identifiers on each
   card against its cited source records (case-exact, with token boundaries, relaxed only as listed
-  below). Missing
-  identifiers emit a blocking `exact_id_missing` finding (exit `1`). When a card mixes record
-  citations with non-record `sources:` entries, missing identifiers downgrade to `warn` with
-  `partial_sources: true` (also set on `nli_not_entailed` warnings) instead of blocking against a
-  partial source set. Fenced code blocks are not
-  gated, because code and configuration examples carry illustrative placeholder names; only prose,
-  lists, and tables are checked. The gate relaxes exact matching in these cases:
+  below). Missing identifiers emit a blocking `exact_id_missing` finding (exit `1`). When a card
+  mixes record citations with non-record `sources:` entries, missing identifiers downgrade to
+  `warn` with `partial_sources: true` (also set on `nli_not_entailed` warnings) instead of blocking
+  against a partial source set. Fenced code blocks are not gated, because code and configuration
+  examples carry illustrative placeholder names; only prose, lists, and tables are checked. The
+  gate relaxes exact matching in these cases:
   - A structured token (one with `:`, `.`, `_` or `/`) may match across whitespace inside one
     `|`-separated table cell, because PDF export wraps long identifiers mid-word. A plain name
     gets that allowance only right after `:`, `.` or `/`. Ordinary prose lines never get it, so
@@ -186,9 +185,9 @@ external LLMs:
     without `@version`, or any `kind: record` entry with a bad ref, counts the same way. It
     emits an `unresolved_citation` warning that names the ref.
 
-  Cards with no cited source records are skipped and counted in
-  `cards_without_citations`. Cards whose citations all fail to resolve are counted in
-  `cards_skipped_unresolved`, which the summary line shows.
+  Cards with no cited source records are skipped and counted in `cards_without_citations`. Cards
+  whose citations all fail to resolve are counted in `cards_skipped_unresolved`, which the summary
+  line shows.
 - **Refusals (exit `1`):** a corpus with no cards, or a `--card` or `--prefix` that matches no card.
   Also any selected card (concept or client) that cites a record found nowhere while the shared
   records folder is missing (`--records` omitted and `<corpus>/sources` absent) or holds no record.
