@@ -1183,8 +1183,12 @@ def verify_corpus_cards(
         resolved_versions: list[Version] = []
         scopes: dict[str, list[Element] | None] = {}
         for raw_ref, record_id in refs:
+            version: Version | None = None
+            element: Element | None = None
             try:
-                version, element = library.resolve(record_id)
+                version = library.find(record_id)
+                if record_id.anchor is not None:
+                    element = version.element(record_id.anchor)
             except (Unresolved, RecordError) as error:
                 findings.append({
                     "severity": "warn",
@@ -1195,14 +1199,16 @@ def verify_corpus_cards(
                     "cited_records": [r[0] for r in refs],
                     "message": f"Card {card.id!r} cites {raw_ref!r} which could not be resolved: {error}",
                 })
+            if version is None:
                 continue
+            scoped = [] if element is None else [element]
             if version.cite not in scopes:
                 resolved_versions.append(version)
-                scopes[version.cite] = None if record_id.anchor is None else [element]
+                scopes[version.cite] = None if record_id.anchor is None else scoped
             elif record_id.anchor is None:
                 scopes[version.cite] = None
-            elif (scoped := scopes[version.cite]) is not None:
-                scoped.append(element)
+            elif (existing := scopes[version.cite]) is not None:
+                existing.extend(scoped)
 
         if not resolved_versions:
             cards_skipped_unresolved += 1

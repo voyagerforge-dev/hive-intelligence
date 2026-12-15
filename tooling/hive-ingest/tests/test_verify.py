@@ -571,6 +571,33 @@ def test_caveat_audit_and_premises_follow_the_cited_anchor(tmp_path: Path):
     assert len(dropped(report)) == 2
 
 
+def test_exact_id_gate_still_blocks_when_the_cited_anchor_does_not_exist(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/spec",
+        "v1",
+        "Spec",
+        "# Spec {#overview}\n\nRetries use `max_retries` before failing.\n",
+    )
+    c.card(
+        root,
+        "widgets/spec",
+        "Configure `max_retries` and `retry_limit_ms`.\n",
+        title="Spec",
+        product="widgets",
+        sources=[f"{cite}#section-9"],
+    )
+
+    report = verify_corpus_cards(root, verifier_mode="none")
+    assert report["cards_checked"] == 1
+    assert report["cards_skipped_unresolved"] == 0
+    assert report["counts_by_kind"]["unresolved_citation"] == 1
+    blocked = [f for f in report["findings"] if f["kind"] == "exact_id_missing"]
+    assert [f["identifier"] for f in blocked] == ["retry_limit_ms"]
+    assert report["blocking_count"] == 1
+
+
 # -- 5. Targeted enum_default_check Guardrail ----------------------------------------------------
 
 
