@@ -109,8 +109,12 @@ tools/build-release.sh                  # syncs licences, validates pins/metadat
 tools/verify-clean-install.sh           # installs wheels in a credential-free container and runs smoke tests
 ```
 
-3. Commit the release bump, create an annotated tag (`git tag -a v<X.Y.Z> -m "<X.Y.Z>"`), and push
+3. Write the release notes to `notes.txt`. Say what changed and what it breaks.
+4. Commit the release bump, create an annotated tag (`git tag -a v<X.Y.Z> -F notes.txt`), and push
    the tag.
+
+**Release notes.** The annotated tag message is the release record. Read it on the GitHub Tags page
+or offline with `git show v<X.Y.Z>`. The repository keeps no changelog file and no GitHub Releases.
 
 Adding a new package to the release set requires updating `tools/released-packages.sh`, adding an
 exercised step in `tools/smoke-installed.py` (otherwise smoke exits `SMOKE INCOMPLETE`), and

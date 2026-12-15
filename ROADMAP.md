@@ -54,8 +54,8 @@ are not wired into serving tools. Wiring them waits for calibrated thresholds.
 
 `hive-prep`, `hive-author`, `hive-zendesk`, and `hive-gen`'s deprecated model stages stay in the
 release set for existing consumers ([Deprecated packages](docs/deprecated.md)). `hive-prep`
-removal waits until `hive-ingest` handles legacy `.doc`, `.xls`, and `.ppt` files or consumers
-migrate. Removal is complete when each package and its release entries are deleted in a future
+removal waits until `hive-ingest` both extracts legacy `.doc`, `.xls`, and `.ppt` files and
+replaces `hive-prep` in a scripted run without an assistant session. Removal is complete when each package and its release entries are deleted in a future
 release.
 
 ## Deliberately not planned

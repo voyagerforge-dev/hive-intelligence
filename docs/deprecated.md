@@ -22,8 +22,8 @@ Scripted raw-document preparation (`scan`, `validate-plan`, `dedup-formats`, `du
   which builds verbatim records, excludes credentials, masks secrets, and enforces a strict file
   ledger.
 - **When it is still needed:** `hive-ingest` does not yet convert legacy `.doc`, `.xls`, and `.ppt`
-  files directly; existing scripted pipelines relying on `hive-prep` can continue running it until
-  migrated.
+  files directly, and it has no route for a scripted run without an assistant session. Existing
+  scripted pipelines relying on `hive-prep` can continue running it. Removal waits for both.
 - **Key legacy settings:** `CORPUS_ROOT` (must be exported; corpus-profile lookup hint only, not
   `CARD_CORPUS_ROOT`), `CORPUS_PROFILE`, `WORK_DIR` (`./hive-work`), `DOCLING_BASE` /
   `DOCLING_API_KEY` / `PREFER_DOCLING` (`true`), `QWEN_BASE` / `QWEN_API_KEY` / `QWEN_MODEL` /

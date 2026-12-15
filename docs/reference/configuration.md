@@ -136,6 +136,10 @@ The corpus (`CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `EVAL_DI
 `CARD_CORPUS_ROOT`) lives in a separate repository from this engine. Nothing derives a corpus path
 by walking up from `__file__`, and no `.env.example` may hold a personal home-directory path.
 
+The deprecated `hive-prep` has one exception: its `CORPUS_ROOT` is a corpus-profile lookup hint that
+nothing validates, and it must be exported to have any effect. It is not `CARD_CORPUS_ROOT`. See
+[hive-prep](../deprecated.md#hive-prep).
+
 Every consumer validates its corpus path at the point of use and refuses an unset, empty, or
 missing directory naming the setting. `Path("")` resolves to `Path(".")` (the working directory),
 so empty values are checked explicitly before touching `pathlib`. Where a setting is optional
