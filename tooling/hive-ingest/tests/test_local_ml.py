@@ -241,6 +241,34 @@ def test_onnx_backends_refuse_clearly_when_local_ml_extra_is_missing(monkeypatch
         local_ml.DebertaXsmallOnnxVerifier().verify([("p", "h")])
 
 
+class _ExplodingSession(_FakeOnnxSession):
+    def run(self, _output_names: Any, feeds: dict[str, Any]) -> list[Any]:
+        raise RuntimeError("onnxruntime blew up")
+
+
+def test_onnx_backends_report_every_runtime_failure_as_local_ml_error():
+    session = _ExplodingSession(["input_ids", "attention_mask"], outputs_by_call=[])
+    with pytest.raises(local_ml.LocalMlError, match="RuntimeError: onnxruntime blew up"):
+        local_ml.BgeSmallOnnxEmbedder(session=session, tokenizer=_FakeTokenizer())(["alpha"])
+    with pytest.raises(local_ml.LocalMlError, match="RuntimeError: onnxruntime blew up"):
+        local_ml.DebertaXsmallOnnxVerifier(
+            session=session, tokenizer=_FakeTokenizer(), id2label={0: "entailment", 1: "neutral", 2: "contradiction"}
+        ).verify([("p", "h")])
+
+
+def test_onnx_backends_report_loader_failures_as_local_ml_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
+    (tmp_path / "model.onnx").write_bytes(b"not a model")
+    (tmp_path / "tokenizer.json").write_text("not json", encoding="utf-8")
+    (tmp_path / "config.json").write_text("not json", encoding="utf-8")
+    with pytest.raises(local_ml.LocalMlError):
+        local_ml.BgeSmallOnnxEmbedder(model_dir=tmp_path)(["alpha"])
+    with pytest.raises(local_ml.LocalMlError):
+        local_ml.DebertaXsmallOnnxVerifier(model_dir=tmp_path).verify([("p", "h")])
+
+
 # -- Resolution fallback chain & explicit-mode refusal --------------------------------------------
 
 
@@ -587,3 +615,27 @@ def test_plan_splits_auto_local_ml_load_failure_falls_back_to_tfidf(
 
     assert main([*jobs, "plan-splits", str(root), "--scope", "widgets", "--embedder", "local-ml"]) == 1
     assert "offline" in capsys.readouterr().err
+
+
+def test_plan_splits_auto_falls_back_to_tfidf_when_onnx_runtime_cannot_load(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("HIVE_READER_URL", raising=False)
+    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
+
+    def broken_runtime(self: Any) -> None:
+        raise ImportError("libonnxruntime.so: cannot open shared object file")
+
+    monkeypatch.setattr(local_ml.BgeSmallOnnxEmbedder, "_ensure_loaded", broken_runtime)
+    store = JobStore(tmp_path / "jobs")
+    root = tmp_path / "corpus"
+    _build_over_cap_corpus(root)
+    jobs = ["--jobs-dir", str(store.directory)]
+
+    assert main([*jobs, "plan-splits", str(root), "--scope", "widgets"]) == 0
+    auto_out = json.loads(capsys.readouterr().out)
+    assert auto_out["embedder"].startswith("tfidf (fell back from local-ml:")
+    assert auto_out["plans"][0]["method"] == "tfidf_ward"

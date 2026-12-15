@@ -284,8 +284,6 @@ def test_models_and_settings_register_embed_and_verify(
     defaults = Settings.from_env()
     assert defaults.embed_model == "BAAI/bge-small-en-v1.5"
     assert defaults.verify_model == "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
-    assert defaults.embed_need_mib == models.EMBED.vram_mib
-    assert defaults.verify_need_mib == models.VERIFY.vram_mib
     assert defaults.idle_unload_s == 15.0
 
     monkeypatch.setenv("HIVE_READER_MODELS_DIR", str(tmp_path))

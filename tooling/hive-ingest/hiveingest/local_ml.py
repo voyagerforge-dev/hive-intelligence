@@ -15,7 +15,8 @@ import importlib.util
 import json
 import math
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -189,6 +190,16 @@ def _build_feeds(session: Any, encodings: Sequence[Any]) -> dict[str, Any]:
         ]
         feeds["token_type_ids"] = _as_int64_matrix(type_ids)
     return feeds
+
+
+@contextmanager
+def _local_ml_failures(what: str) -> Iterator[None]:
+    try:
+        yield
+    except LocalMlError:
+        raise
+    except Exception as error:
+        raise LocalMlError(f"{what} failed: {type(error).__name__}: {error}") from error
 
 
 def _resolve_model_file(
@@ -370,28 +381,28 @@ class BgeSmallOnnxEmbedder:
         items = list(texts)
         if not items:
             return []
-        self._ensure_loaded()
-        assert self._session is not None and self._tokenizer is not None
-
         embeddings: list[list[float]] = []
-        for start in range(0, len(items), self.batch_size):
-            batch = items[start : start + self.batch_size]
-            encodings = self._tokenizer.encode_batch(batch)
-            feeds = _build_feeds(self._session, encodings)
-            outputs = self._session.run(None, feeds)
-            raw = _to_nested_list(outputs[0])
-            if not isinstance(raw, list) or len(raw) != len(batch):
-                raise LocalMlError("ONNX embedder returned unexpected output batch size")
-            # Support both 3D token embeddings [batch, seq, dim] (CLS pooling at index 0)
-            # and pre-pooled 2D embeddings [batch, dim].
-            for row in raw:
-                if isinstance(row, list) and row and isinstance(row[0], list):
-                    cls_vec = row[0]
-                elif isinstance(row, list) and row:
-                    cls_vec = row
-                else:
-                    raise LocalMlError("ONNX embedder returned an empty embedding row")
-                embeddings.append(_l2_normalize(cls_vec))
+        with _local_ml_failures("local-ml embedder"):
+            self._ensure_loaded()
+            assert self._session is not None and self._tokenizer is not None
+            for start in range(0, len(items), self.batch_size):
+                batch = items[start : start + self.batch_size]
+                encodings = self._tokenizer.encode_batch(batch)
+                feeds = _build_feeds(self._session, encodings)
+                outputs = self._session.run(None, feeds)
+                raw = _to_nested_list(outputs[0])
+                if not isinstance(raw, list) or len(raw) != len(batch):
+                    raise LocalMlError("ONNX embedder returned unexpected output batch size")
+                # Support both 3D token embeddings [batch, seq, dim] (CLS pooling at index 0)
+                # and pre-pooled 2D embeddings [batch, dim].
+                for row in raw:
+                    if isinstance(row, list) and row and isinstance(row[0], list):
+                        cls_vec = row[0]
+                    elif isinstance(row, list) and row:
+                        cls_vec = row
+                    else:
+                        raise LocalMlError("ONNX embedder returned an empty embedding row")
+                    embeddings.append(_l2_normalize(cls_vec))
         return embeddings
 
 
@@ -484,24 +495,24 @@ class DebertaXsmallOnnxVerifier:
         items = list(pairs)
         if not items:
             return []
-        self._ensure_loaded()
-        assert (
-            self._session is not None
-            and self._tokenizer is not None
-            and self._id2label is not None
-        )
-
         scores: list[NliScore] = []
-        for start in range(0, len(items), self.batch_size):
-            batch = items[start : start + self.batch_size]
-            encodings = self._tokenizer.encode_batch(list(batch))
-            feeds = _build_feeds(self._session, encodings)
-            outputs = self._session.run(None, feeds)
-            logits_rows = _to_nested_list(outputs[0])
-            if not isinstance(logits_rows, list) or len(logits_rows) != len(batch):
-                raise LocalMlError("ONNX verifier returned unexpected output batch size")
-            for row in logits_rows:
-                scores.append(map_nli_logits(row, self._id2label))
+        with _local_ml_failures("local-ml verifier"):
+            self._ensure_loaded()
+            assert (
+                self._session is not None
+                and self._tokenizer is not None
+                and self._id2label is not None
+            )
+            for start in range(0, len(items), self.batch_size):
+                batch = items[start : start + self.batch_size]
+                encodings = self._tokenizer.encode_batch(list(batch))
+                feeds = _build_feeds(self._session, encodings)
+                outputs = self._session.run(None, feeds)
+                logits_rows = _to_nested_list(outputs[0])
+                if not isinstance(logits_rows, list) or len(logits_rows) != len(batch):
+                    raise LocalMlError("ONNX verifier returned unexpected output batch size")
+                for row in logits_rows:
+                    scores.append(map_nli_logits(row, self._id2label))
         return scores
 
 
