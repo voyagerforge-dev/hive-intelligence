@@ -495,3 +495,14 @@ def test_normalize_spaced_identifiers_repairs_lowercase_underscores_preserving_m
         _normalize_spaced_identifiers("- foo _ bar\n- _bullet_ item\nline1\n_line2")
         == "- foo_bar\n- _bullet_ item\nline1\n_line2"
     )
+
+
+def test_normalize_spaced_identifiers_repairs_ids_across_emphasis_lookalike_spans():
+    assert (
+        _normalize_spaced_identifiers("Use the CUST _ID field or the ORDER_ NO column")
+        == "Use the CUST_ID field or the ORDER_NO column"
+    )
+    assert (
+        _normalize_spaced_identifiers("| user _id | account_ status |")
+        == "| user_id | account_status |"
+    )

@@ -65,10 +65,12 @@ _MD_ROW_ID = re.compile(r"^\|\s*(?:row|t\d+\.r\d+)\s*(?=\|)")
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 _SPACED_UNDERSCORE_L = re.compile(r"(?<=[A-Za-z0-9])[ \t]+_[ \t]*(?=[A-Za-z0-9])")
 _SPACED_UNDERSCORE_R = re.compile(r"(?<=[A-Za-z0-9])[ \t]*_[ \t]+(?=[A-Za-z0-9])")
+_SPACED_UNDERSCORE_UPPER_L = re.compile(r"(?<=[A-Z0-9])[ \t]+_[ \t]*(?=[A-Za-z0-9])")
+_SPACED_UNDERSCORE_UPPER_R = re.compile(r"(?<=[A-Za-z0-9])[ \t]*_[ \t]+(?=[A-Z0-9])")
 _SPACED_DOUBLE_COLON = re.compile(r"(?<=[A-Za-z0-9])[ \t]*::[ \t]*(?=[A-Za-z0-9])")
 _INLINE_CODE_SPAN = re.compile(r"`[^`\n]+`")
 _MD_EMPHASIS_SPAN = re.compile(
-    r"(?<![A-Za-z0-9_])_(?:[^ \t\n_`]|[^ \t\n_`][^\n_`]*?[^ \t\n_`])_(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_])_(?:[^ \t\n_`|]|[^ \t\n_`|][^\n_`|]*?[^ \t\n_`|])_(?![A-Za-z0-9_])"
 )
 _ROW_TOKEN = re.compile(r"^t\d+\.r\d+$", re.IGNORECASE)
 _FIGURE_OCR_PREFIXES = ("[[figure ", "Text in the picture:", "Diagram:")
@@ -146,30 +148,37 @@ def doc_body_bytes(version: Version) -> int:
     return len(version.body_text.encode("utf-8"))
 
 
-def _repair_spaced_underscores(text: str) -> str:
+def _repair_spaced_underscores(text: str, protect_emphasis: bool) -> str:
     prev = ""
     while text != prev:
         prev = text
-        text = _SPACED_UNDERSCORE_L.sub("_", text)
-        text = _SPACED_UNDERSCORE_R.sub("_", text)
+        text = _SPACED_UNDERSCORE_UPPER_L.sub("_", text)
+        text = _SPACED_UNDERSCORE_UPPER_R.sub("_", text)
+    if not protect_emphasis:
+        prev = ""
+        while text != prev:
+            prev = text
+            text = _SPACED_UNDERSCORE_L.sub("_", text)
+            text = _SPACED_UNDERSCORE_R.sub("_", text)
+        return text
+    prev = ""
+    while text != prev:
+        prev = text
+        text = _sub_outside_emphasis(_SPACED_UNDERSCORE_L, text)
+        text = _sub_outside_emphasis(_SPACED_UNDERSCORE_R, text)
     return text
 
 
-def _normalize_plain_underscores(text: str) -> str:
-    if "_" not in text:
-        return text
-    out: list[str] = []
-    pos = 0
+def _sub_outside_emphasis(pattern: re.Pattern[str], text: str) -> str:
+    delimiters: set[int] = set()
     for emph in _MD_EMPHASIS_SPAN.finditer(text):
-        before = text[pos : emph.start()]
-        if before:
-            out.append(_repair_spaced_underscores(before))
-        out.append(emph.group())
-        pos = emph.end()
-    tail = text[pos:]
-    if tail:
-        out.append(_repair_spaced_underscores(tail))
-    return "".join(out)
+        delimiters.update((emph.start(), emph.end() - 1))
+
+    def _repair(match: re.Match[str]) -> str:
+        underscore = match.start() + match.group().index("_")
+        return match.group() if underscore in delimiters else "_"
+
+    return pattern.sub(_repair, text)
 
 
 def _normalize_spaced_identifiers(text: str) -> str:
@@ -180,12 +189,12 @@ def _normalize_spaced_identifiers(text: str) -> str:
         for code_match in _INLINE_CODE_SPAN.finditer(text):
             before = text[pos : code_match.start()]
             if before:
-                parts.append(_normalize_plain_underscores(before))
-            parts.append(_repair_spaced_underscores(code_match.group()))
+                parts.append(_repair_spaced_underscores(before, protect_emphasis=True))
+            parts.append(_repair_spaced_underscores(code_match.group(), protect_emphasis=False))
             pos = code_match.end()
         tail = text[pos:]
         if tail:
-            parts.append(_normalize_plain_underscores(tail))
+            parts.append(_repair_spaced_underscores(tail, protect_emphasis=True))
         text = "".join(parts)
     if "::" in text:
         text = _SPACED_DOUBLE_COLON.sub("::", text)
