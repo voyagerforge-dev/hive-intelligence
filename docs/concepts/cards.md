@@ -202,7 +202,7 @@ corrections in `resolve`.
 Avoid stuffing too many source documents into one concept card:
 
 - **`hiveingest plan-splits`** enforces a default cap of **6** substantive source documents per
-  card (documents of at least 400 frontmatter-stripped body bytes) and proposes deterministic
+  card (documents of at least 400 frontmatter-stripped body bytes) and proposes
   hub-and-child splits linked with `part_of`.
 - **`hivegen-citation-lint`** emits a non-fatal `WARNING` when any concept card cites more than
   **8** substantive document records.

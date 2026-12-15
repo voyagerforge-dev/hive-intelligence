@@ -54,6 +54,7 @@ Measure a new Jev version with `hiveingest replay-calibrate` before you use it. 
 ```bash
 pip install vf-hive-ingest                     # talks to a reader service or docling-serve
 pip install "vf-hive-ingest[local-docling]"    # adds Docling on this machine
+pip install "vf-hive-ingest[local-ml]"         # adds CPU ONNX text embeddings for plan-splits
 hiveingest --help
 ```
 
