@@ -70,11 +70,12 @@ def test_the_ladder_from_the_command_line(tmp_path, capsys):
 def test_a_run_that_needs_a_key_it_cannot_get_says_so(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.delenv("HIVE_INGEST_TYPESAFE_API_KEY", raising=False)
-    monkeypatch.delenv("HIVE_INGEST_PASS_ENTRY", raising=False)
     b.write(tmp_path / "in" / "a.csv", "Gadget,Cog\n1,2\n")
     jobs = ["--jobs-dir", str(tmp_path / "jobs")]
     assert main([*jobs, "scan", str(tmp_path / "in")]) == 0
     job = json.loads(capsys.readouterr().out)["job"]
     assert main([*jobs, "decide", job]) == 1
     err = capsys.readouterr().err
-    assert "hive/typesafe-jev" in err and "HIVE_INGEST_PASS_ENTRY" in err
+    assert "HIVE_INGEST_TYPESAFE_API_KEY" in err
+    assert "sops exec-env <voyagerforge-infra>/secrets/voyager-desk/typesafe-hive.enc.env '<command>'" in err
+    assert "pass" not in err

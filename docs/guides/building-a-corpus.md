@@ -15,7 +15,7 @@ For legacy `hive-prep`, `hive-author`, `hive-zendesk`, and deprecated `hive-gen`
 2. Install `vf-hive-ingest`, `vf-hive-gen`, `vf-hive-dbparse`, and `vf-hive-apispec`.
 3. Optional: run the self-hosted [`hive-reader`](../../tooling/hive-reader/README.md) GPU service
    beside `docling-serve` for high-accuracy PDF, table, diagram, and screenshot reading.
-4. Optional: configure `HIVE_INGEST_TYPESAFE_API_KEY` (or `pass` entry `HIVE_INGEST_PASS_ENTRY`)
+4. Optional: supply `HIVE_INGEST_TYPESAFE_API_KEY` (see [The Jev key](../reference/hive-ingest.md#the-jev-key))
    if you use Jev on the ingest escalation ladder.
 
 ## 1. Seed run: build your first corpus batch

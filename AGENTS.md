@@ -43,7 +43,7 @@ except `hive-reader`, a standalone container service that ships as a Docker imag
 Where a package has settings, its `config.py` is the authority for them and its `.env.example` is
 what an operator copies. `hive-dbparse`, `hive-apispec` and `hive-ingest` are the exceptions: no
 `config.py`, no `.env.example` - they are configured on the command line (`hive-ingest` also reads
-its Jev key from `HIVE_INGEST_TYPESAFE_API_KEY` or pass). Per package:
+its Jev key from `HIVE_INGEST_TYPESAFE_API_KEY` only). Per package:
 `uv sync --extra dev && uv run pytest`. Tests are colocated in `tests/` beside the package.
 
 The optional semantic layer speaks one model-neutral System One judgment contract, shared by

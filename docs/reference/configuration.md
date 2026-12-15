@@ -66,8 +66,7 @@ No `config.py` or `.env.example`. Pass paths and reader URLs as CLI flags (`--jo
 
 | Variable | Default | Notes |
 |---|---|---|
-| `HIVE_INGEST_TYPESAFE_API_KEY` | unset | Jev key for `hive-ingest` (does **not** read `TYPESAFE_API_KEY`) |
-| `HIVE_INGEST_PASS_ENTRY` | `hive/typesafe-jev` | `pass` entry read when `HIVE_INGEST_TYPESAFE_API_KEY` is unset |
+| `HIVE_INGEST_TYPESAFE_API_KEY` | unset | Jev key for `hive-ingest`, the only source of it (does **not** read `TYPESAFE_API_KEY`); see [The Jev key](hive-ingest.md#the-jev-key) |
 | `XDG_STATE_HOME` | unset | Sets default `--jobs-dir` to `$XDG_STATE_HOME/hive-ingest/jobs` when absolute |
 | `SSL_CERT_FILE` | unset | Optional private CA bundle for `--reader-url` or `--docling-url` |
 
