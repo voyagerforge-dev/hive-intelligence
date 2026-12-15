@@ -172,8 +172,9 @@ external LLMs:
     `order.extended.size`.
   - A REST path that starts with `/api/` also matches after one leading path component.
   - Spaces that PDF export inserts around `_` and `::` in the source are repaired before matching.
-  - The card side drops template placeholders (`{{..}}`, `<..>`, `%..%`) and unbalanced `{` REST
-    fragments before scanning.
+  - The card side drops template placeholders (`{{..}}`, `<..>`, `%..%`) before scanning.
+  - The shared identifier extractor rejects REST fragments with an unbalanced `{`. It does this on
+    the card and the source side, and in the hive-gen exact index.
   - Long all-caps words with no digit are plain English, so the gate skips them.
   - "Text in the picture:" OCR lines are excluded from NLI premises and caveats.
   - Caveat mining skips raw `row:` table dumps and neutral title-case headings that have no verb.

@@ -5,9 +5,12 @@ card text to an external LLM (keeping private `clients/<client>/...` cards offli
 
 1. Deterministic Exact-ID Existence Gate (always runs, zero ML dependencies):
    Extracts concrete technical identifiers from each card body and checks that every identifier
-   exists verbatim (case-exact, with strict token boundaries and clean backtick/punctuation
-   normalization) in at least one cited source record. Missing identifiers emit a blocking
-   `exact_id_missing` finding.
+   exists verbatim (case-exact, with token boundaries and clean backtick/punctuation
+   normalization) in at least one cited source record. Matching is relaxed only for identifiers
+   wrapped inside a PDF table cell, dotted-prefix tokens, and `/api/` paths with one leading
+   component. Missing identifiers emit a blocking `exact_id_missing` finding. The finding is a
+   `warn` tagged `partial_sources` when the card also cites non-record sources or a record that
+   does not resolve.
 
 2. Optional Local NLI Contradiction and Dropped-Caveat Audit (via `ReaderNliVerifier` or
    `DebertaXsmallOnnxVerifier`):
