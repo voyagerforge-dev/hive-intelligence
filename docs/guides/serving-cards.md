@@ -1,38 +1,36 @@
 # Serving cards
 
-`hive-serve` is one core with two doors. By default it makes no model calls, it holds no credential
-that can change the corpus, and it does not authenticate callers.
+`hive-serve` serves one corpus through two doors: REST and MCP. By default it makes zero model
+calls, holds no Git write credential, and does not authenticate callers itself.
 
-That last point is the one to read twice.
-
-## Running it
+## Running `hive-serve`
 
 ```bash
 CONCEPTS_DIR=/path/to/corpus/concepts \
 CLIENTS_DIR=/path/to/corpus/clients \
+RECORDS_DIR=/path/to/corpus/records \
+ASSETS_DIR=/path/to/external-assets \
 LEDGER_DSN=postgresql://user:password@host:5432/hive_ledger \
-uv run hiveserve serve --http     # or --stdio for MCP
+uv run hiveserve serve --http     # or --stdio for direct MCP clients
 ```
 
-`--http` serves REST and MCP over HTTP. `--stdio` is MCP over stdio, which is what most desktop
-and editor agents speak directly. Neither starts without `LEDGER_DSN`, unless `TOOL_PROFILE` is
-`retrieval`, which serves the retrieval tools alone and opens no ledger - see
-[a remote connector](#a-remote-connector).
+- `CONCEPTS_DIR` is **required** and has no default; startup fails if it is empty or missing.
+- `CLIENTS_DIR` is optional; leave it empty to disable client memory and client records cleanly.
+- `RECORDS_DIR` is optional; when set, it must contain at least one product record folder or
+  startup fails. Client records live under `CLIENTS_DIR` and need no extra setting.
+- `ASSETS_DIR` is optional; when set, it must point to an external image directory disjoint from
+  `CONCEPTS_DIR`, `CLIENTS_DIR`, and `RECORDS_DIR`, or startup fails.
+- `LEDGER_DSN` is **required** under the default `TOOL_PROFILE=full`, and ignored under
+  `TOOL_PROFILE=retrieval`.
 
-`CLIENTS_DIR` is optional: leave it empty to disable client memory and client records entirely.
-`RECORDS_DIR` is optional too: set it to serve shared [records](../reference/hive-serve.md#records)
-through `find_records` and `get_record`; if set, it must name a directory holding at least one
-product record folder or the server refuses to start. `ASSETS_DIR` is optional as well: set it to
-an external image folder to enable [visual assets](../reference/hive-serve.md#visual-assets) via
-`get_asset` and plain-text notices on `get_card`. `CONCEPTS_DIR` is required and has no
-default - see [configuration](../reference/configuration.md#concepts_dir-has-no-default) for why it
-lost the one it had, and [the table](../reference/configuration.md#hive-serve) for the full set.
+See [Configuration](../reference/configuration.md#hive-serve) for all settings.
 
-## What a deployment looks like
+## Deployment topology
 
-A deployment is a fork of this repository plus a corpus. It copies the neutral example files, edits
-them, and points at a corpus it owns. Where the engine itself comes from is then one choice, and
-the examples as shipped make it for you:
+A deployment lives in your own repository beside your corpus. Copy `tooling/hive-serve/deploy/compose.example.yml` and
+`tooling/hive-serve/.env.example` into it, mount your corpus read-only, and build from source or
+pin `vf-hive-serve==0.9.0` from PyPI. See [Configuration](../reference/configuration.md#hive-serve)
+for each setting.
 
 ```mermaid
 ---
@@ -56,70 +54,13 @@ config:
     width: 120
 ---
 flowchart TB
-    accTitle: Where a deployment's engine comes from
-    accDescr: A deployment copies the example Dockerfile, compose file and .env.example from this repository into its own repository and mounts a corpus repository at runtime. It builds its image either from the checkout, as shipped, or from PyPI by pinning vf-hive-serve.
-    engine[("This repository<br/>deploy/Dockerfile · compose.example.yml · .env.example")]
-    corpus[("Corpus repository<br/>concepts/ · clients/<br/>owned by whoever curated it")]
-    fork["A deployment<br/>its own repository: compose.yml,<br/>hive-serve.env, and one of these two images"]
-    src["Built from the checkout<br/>the shipped Dockerfile, context ../../..<br/>pip install ./hive-gen ./hive-serve"]
-    pin["Built from PyPI<br/>a Dockerfile the deployment writes<br/>pip install vf-hive-serve==0.9.0"]
-    engine -->|copied, then edited| fork
-    corpus -->|mounted at runtime| fork
-    fork -->|as shipped| src
-    fork -->|to run a released engine instead| pin
-    classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
-    classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
-    classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
-    classDef boundary fill:#f7e1dc,stroke:#a63d2f,stroke-width:3px,color:#1f2a1f
-    classDef actor fill:#eeeeee,stroke:#6b7280,color:#1f2a1f
-    class engine,corpus store
-```
-
-**As shipped, the example builds from source.** `compose.example.yml` sets `context: ../../..` and
-`deploy/Dockerfile` runs `pip install ./hive-gen ./hive-serve` against that checkout, so a fork
-that copies both files unchanged runs whatever its own tree currently holds. That suits a fork that
-tracks the engine and expects to change it.
-
-**To pin a published engine instead,** a deployment supplies its own Dockerfile - one that installs
-`vf-hive-serve==0.9.0`, which pins `vf-hive-gen` to the same version - and points the service at
-that rather than at this repository's build context. Nothing else in the compose file changes, and
-`pip show vf-hive-serve` then answers which engine is running.
-
-What that deployment then runs. Only the corpus mount and the ledger hold anything; the service
-itself is stateless, and the proxy is what makes the identity header mean something:
-
-```mermaid
----
-config:
-  theme: base
-  fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Noto Sans, Helvetica, Arial, sans-serif"
-  themeVariables:
-    fontSize: "16px"
-    primaryColor: "#f3ead6"
-    primaryTextColor: "#1f2a1f"
-    primaryBorderColor: "#2f5d50"
-    lineColor: "#4f7f70"
-    textColor: "#1f2a1f"
-    edgeLabelBackground: "#fdfaf3"
-    clusterBkg: "#faf6ee"
-    clusterBorder: "#8a9a95"
-    titleColor: "#1f2a1f"
-  sequence:
-    actorMargin: 24
-    messageMargin: 24
-    width: 120
----
-flowchart TB
-    accTitle: What a deployment runs
-    accDescr: Agent clients reach hive-serve only through an authenticating proxy that sets the identity header and strips it inbound. hive-serve binds to loopback unless something in front terminates TLS. The corpus is mounted read-only and the ledger is a Postgres on its own volume.
-    agents(["Agent clients<br/>MCP or HTTP"])
-    proxy["An authenticating proxy<br/>sets IDENTITY_HEADER,<br/>strips it inbound"]
-    svc["hive-serve :8000<br/>loopback unless something<br/>in front terminates TLS"]
-    corpus[("/data/concepts · /data/clients<br/>the corpus, mounted read-only")]
-    db[("Postgres<br/>LEDGER_DSN, on its own volume")]
-    agents --> proxy --> svc
-    corpus --> svc
-    svc <-->|objectives · entries · memory| db
+    accTitle: What a hive-serve deployment runs
+    accDescr: Agent clients reach hive-serve through an authenticating proxy that strips and sets IDENTITY_HEADER. hive-serve reads the mounted corpus, records, and external assets, and stores ledger state in Postgres.
+    agents(["Agent clients<br/>MCP or REST"]) --> proxy["Authenticating proxy<br/>terminates TLS · sets IDENTITY_HEADER"]
+    proxy --> svc["hive-serve :8000<br/>loopback · no LLM default"]
+    corpus[("Git corpus mount · read-only<br/>concepts/ · clients/ · records/")] --> svc
+    assets[("External assets mount · read-only<br/>ASSETS_DIR")] --> svc
+    svc <-->|"objectives · memory"| db[("Postgres<br/>LEDGER_DSN")]
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
     classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
     classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
@@ -127,40 +68,27 @@ flowchart TB
     classDef actor fill:#eeeeee,stroke:#6b7280,color:#1f2a1f
     class agents actor
     class proxy boundary
-    class corpus,db store
+    class corpus,assets,db store
 ```
 
-The engine ships no corpus and no deployment, deliberately; see
-[the product and deployment boundary](../architecture/product-deployment-boundary.md) for the rule,
-and [distributing the engine](../architecture/engine-distribution.md) for what a consumer pins.
+Cards are read live from disk, so editing a file in a mounted corpus takes effect immediately
+without restarting. **Foot-gun:** if a bind-mounted host directory is deleted and recreated, the
+container keeps the old inode and serves stale content until restarted.
 
 ## Identity, and what it is not
 
-`hive-serve` trusts a header. It does not verify one.
+`hive-serve` trusts `IDENTITY_HEADER` (default `x-forwarded-email`); it does **not** verify
+signatures, tokens, or sessions.
 
-`IDENTITY_HEADER` names the header carrying the caller's identity, and whatever arrives in it
-becomes the owner for ledger operations. It does not select or authorize a retrieval client. There
-is no signature check, no token validation, and no session.
-
-Hive serves **one trusted organization**. Authenticated personnel may select any client as retrieval
-context; there is no per-client authorization or cross-organization tenancy. Operators must keep
-confidential client information out of shared knowledge. That operating expectation is not evidence
-that an existing corpus contains no confidential material; private corpora and raw evaluation
-reports must still be handled privately.
-
-**This means anything that can reach the port can claim to be anyone.** The binding in the example
-compose file defaults to loopback for exactly this reason. In any deployment reachable beyond the
-host, an authenticating proxy is required to restrict access to organization personnel and establish
-ledger ownership. It does not restrict which client's knowledge an authenticated operator can read.
-
-The design is deliberate: authentication belongs to whatever your organisation already uses, and a
-service that implements its own is a service with its own auth bugs. But it is only safe if the
-proxy is actually there and actually strips the header from inbound requests.
-
-Which door can see what, and what identity does: REST serves shared cards only and never loads the
-clients tree, rejecting a `client` field on `POST /resolve` outright; MCP takes a caller-selected
-client as retrieval context, not authorization, and takes the ledger owner from the header the
-proxy is trusted to set.
+- **Ledger ownership only:** `IDENTITY_HEADER` sets the owner for Postgres work-ledger and
+  personal-memory operations. It does not select or authorize a retrieval client.
+- **One trusted organization:** Authenticated staff may select any `client` as retrieval context.
+  There is no per-client authorization or multi-tenant isolation inside one corpus. Keep
+  confidential client material out of shared `concepts/`. If clients need cryptographic or access
+  separation, run separate corpora with separate access controls.
+- **Authenticating proxy required:** Anything that reaches `hive-serve`'s port can spoof
+  `IDENTITY_HEADER`. Keep `HOST=127.0.0.1` unless an authenticating proxy terminates TLS, strips
+  any inbound `IDENTITY_HEADER`, and sets the verified value itself.
 
 ```mermaid
 ---
@@ -185,14 +113,14 @@ config:
 ---
 flowchart LR
     accTitle: Two doors, one scope rule
-    accDescr: REST serves shared cards only and never loads the clients tree; POST resolve rejects a client field with 422. MCP takes a caller-selected client as retrieval context and derives the ledger owner from a trusted header.
-    agent(["Agent client"]) --> rest["REST door · app.py<br/>shared cards only"]
-    agent --> mcp["MCP door · mcp_app.py<br/>client is retrieval context,<br/>not authorization"]
-    rest -->|"POST /resolve with a client field"| rej["422 unknown field<br/>never a plausible 200"]
+    accDescr: REST serves shared cards only and rejects client parameters with 422. MCP accepts a caller-selected client as retrieval context and derives ledger owner from the trusted identity header.
+    agent(["Agent client"]) --> rest["REST door<br/>shared cards only"]
+    agent --> mcp["MCP door<br/>client is retrieval context"]
+    rest -->|"POST /resolve with client"| rej["422 unknown field"]
     rest --> shared[("concepts/")]
     mcp --> shared
-    mcp -->|"the selected client only"| scoped[("clients/CLIENT/<br/>memory · issues")]
-    mcp -->|"owner from IDENTITY_HEADER"| ledger[("Postgres ledger")]
+    mcp -->|"selected client only"| scoped[("clients/CLIENT/")]
+    mcp -->|"IDENTITY_HEADER"| ledger[("Postgres ledger")]
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
     classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
     classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
@@ -203,141 +131,78 @@ flowchart LR
     class rej boundary
 ```
 
-## The REST door
+## Two doors and client isolation
 
-| Route | Returns |
-|---|---|
-| `GET /healthz` | `{"ok":true}` if the process is alive |
-| `GET /metrics` | Prometheus exposition |
-| `GET /concepts` | lean index: id, title, product, type |
-| `GET /find_concepts?q=` | metadata-only hits from keyword search over metadata and cached body words |
-| `GET /card/{card_id}` | one card as JSON `{"id", "markdown"}` |
-| `POST /resolve` | a bundle: several cards plus their corrections |
-
-### `/healthz` is not a corpus check
-
-It reports that the process is running. A service whose corpus mount has gone stale or empty
-returns `{"ok":true}` and serves nothing.
-
-This is not hypothetical. It has cost one outage of about two hours, during which health checks
-were green throughout. Alert on the card-count gauge, never on health. See
-[metrics](../reference/metrics.md).
-
-### REST serves shared knowledge only
-
-Use MCP for client context. See [the REST contract](../reference/hive-serve.md#rest) for its
-shared-only surface and how unsupported client parameters are handled.
-
-### `/resolve` is the interesting one
-
-Given ids, it returns a bundle: the cards, the cards they link to up to `depth`, and any approved
-corrections that target any of them. Bounded by `MAX_CARDS` and `MAX_CHARS` so a bundle cannot grow
-without limit.
-
-Corrections arrive whether or not they were asked for. An agent reading a bundle cannot see a
-superseded claim without also seeing the amendment.
-
-## The MCP door
-
-Eighteen tools in three groups, under the default `full` tool profile. Each one tells a client
-whether it is read-only, an additive write or a destructive one;
-[the reference](../reference/hive-serve.md#what-each-tool-declares) has the exact hints.
-
-**Retrieval**
-
-| Tool | Does | Declared |
-|---|---|---|
-| `list_concepts` | the lean index, optionally filtered by product or client | read-only |
-| `find_concepts` | ranked keyword search | read-only |
-| `get_card` | one card by id | read-only |
-| `resolve` | a bundle, with corrections attached | read-only |
-| `find_db_objects` | search the database-object tier, which is excluded from the index | read-only |
-| `find_records` | keyword search over [records](../reference/hive-serve.md#records): the exact content of source files | read-only |
-| `get_record` | one section, row, mapping row or diagram element by its record id | read-only |
-| `get_asset` | one verified [visual asset](../reference/hive-serve.md#visual-assets) (metadata text plus image block) by asset id | read-only |
-
-**Work ledger**
-
-| Tool | Does | Declared |
-|---|---|---|
-| `start_objective` | begin a piece of work in a mode | additive write |
-| `list_objectives` | this owner's objectives | read-only |
-| `get_objective` | one objective with its entries | read-only |
-| `append_entry` | add a finding, note or decision | additive write |
-| `set_status` | move an objective on, replacing its status | destructive write |
-| `record_quiz_result` | record a self-check against a concept | additive write |
-
-**Personal memory**
-
-| Tool | Does | Declared |
-|---|---|---|
-| `remember` | store a private note | additive write |
-| `recall` | retrieve private notes | read-only |
-| `forget` | delete one | destructive write |
-| `promote` | propose a private note become shared knowledge | destructive write |
-
-`promote` does not write to the corpus. It prepares a submission for the agent to file; see
-[corrections and memory](corrections-and-memory.md). It does mark the note `promotion_requested`
-in the ledger, and no tool undoes that.
-
-A declaration tells a client how to present a tool and when to ask before calling it. It stops
-nothing: every tool above runs when it is called, whatever it declares. What limits a caller is the
-tool profile, which decides which tools exist, and the ledger's owner scoping, which rests on the
-identity header.
+- **REST (`app.py`):** Exposes 6 routes (`GET /healthz`, `GET /metrics`, `GET /concepts`,
+  `GET /find_concepts`, `GET /card/{card_id}`, `POST /resolve`). REST serves shared `concepts/`
+  only and rejects a `client` field on `POST /resolve` with HTTP `422`.
+- **MCP (`mcp_app.py`):** Mounted at `/mcp` over HTTP or via `--stdio`. Under `TOOL_PROFILE=full`,
+  it registers 18 tools (8 retrieval, 6 work ledger, 4 personal memory). When a caller passes
+  `client`, retrieval scopes strictly to shared cards plus that client's `clients/<client>/` cards,
+  records, and assets. Retrieval filters out other clients' material, but `get_card` takes no
+  `client` and loads any known card id, so scope is not access control. See
+  [The resolver](../reference/hive-serve.md#the-resolver).
 
 ## A remote connector
 
-An assistant that runs in a vendor's cloud - a web or mobile chat app that accepts custom
-connectors - calls an MCP server from that cloud, so a connector for one is `serve --http` at a
-public address, with MCP at `/mcp`. Three things are then required, and tool declarations replace
-none of them:
+When exposing `hiveserve serve --http` at `/mcp` for a cloud assistant connector, enforce three
+controls:
 
-- **HTTPS.** `hive-serve` speaks plain HTTP. TLS terminates in front of it.
-- **Authentication in front.** The proxy authenticates every caller, sets `IDENTITY_HEADER` and
-  strips any inbound copy of it, as [above](#identity-and-what-it-is-not). It has to use a method
-  the assistant supports, and a per-person ledger needs one that identifies each person rather
-  than a key they all share.
-- **A tool profile chosen on purpose.** The default `full` profile is not read-only: seven of its
-  tools write the ledger rows of whoever the identity header names, and one of them, `forget`,
-  deletes a memory. For a connector that must not write, set `TOOL_PROFILE=retrieval`: the eight
-  retrieval tools, no ledger connection, and no `LEDGER_DSN` to hold. See
-  [tool profiles](../reference/hive-serve.md#tool-profiles), including how to check from outside
-  which profile a deployment is really serving.
+1. **Terminate TLS in front** (`hive-serve` speaks plain HTTP).
+2. **Authenticate callers at the proxy**, stripping inbound copies of `IDENTITY_HEADER`.
+3. **Choose `TOOL_PROFILE` deliberately:** Set `TOOL_PROFILE=retrieval` for read-only connectors.
+   It registers only the 8 retrieval tools, opens no Postgres connection, and requires no
+   `LEDGER_DSN`. Remember that `retrieval` is read-only, **not** public: it still serves client
+   cards when `CLIENTS_DIR` is set, so keep the authenticating proxy in front. Leave `CLIENTS_DIR`
+   empty if the connector must serve shared knowledge only.
 
-**Retrieval is read-only, not public.** It still hands a client's memory cards, issue cards and
-records to anyone who names that client, so it needs the same authentication in front. Never expose
-`hive-serve` without the proxy, in either profile. To keep client content off a connector, see
-[tool profiles](../reference/hive-serve.md#tool-profiles).
+## Backing up the ledger
 
-## Client context
+The Postgres database at `LEDGER_DSN` is **not in Git**. Cards rebuild from any Git clone, but
+objectives and personal memories vanish without database backups. Schedule automated backups for
+`LEDGER_DSN` before putting `TOOL_PROFILE=full` in production.
 
-Select the client whose system the question concerns, so its modifications and incidents do not
-become another site's guidance. See [the resolver's scope rules](../reference/hive-serve.md#the-resolver)
-and [search candidates](../reference/hive-serve.md#search) for the per-tool contract.
+## Metrics and alerts
 
-As explained in [the trust boundary](#identity-and-what-it-is-not), this is retrieval context, not
-access control. Anyone who can read the corpus repository can also read all of it. Deployments
-requiring an independent trust boundary need separate corpora and separately controlled access.
+`hive-serve` exposes Prometheus metrics at `GET /metrics` with no authentication; keep it internal
+to your monitoring network. Metrics deliberately carry **no `client` label** and record no
+per-card or per-user access counts.
 
-## The ledger
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `http_requests_total` | counter | `endpoint`, `method`, `status` | Bounded to `/healthz`, `/concepts`, `/resolve`, `/card/{id}` |
+| `http_request_duration_seconds` | histogram | `endpoint`, `method` | HTTP request latency |
+| `mcp_tool_calls_total` | counter | `tool`, `outcome` | `outcome` is `ok` or `error` |
+| `mcp_tool_duration_seconds` | histogram | `tool` | MCP tool call latency |
+| `hive_corpus_cards` | gauge | `product`, `regime` | Indexed cards (recomputed at most every 30 s) |
+| `hive_corpus_db_objects` | gauge | `product` | On-demand `dbobject` cards excluded from concept index |
+| `hive_ledger_rows` | gauge | `table` | Postgres ledger rows (absent under `TOOL_PROFILE=retrieval`) |
+| `jev_events_total` | counter | `event` | Optional semantic layer events (`request`, `select`, `degrade`, `abstain`, `hold`, `cache_hit`, `oversize`, `transient`, `permanent`, `posture`, `malformed`) |
+| `jev_input_tokens_total` | counter | (none) | Optional semantic layer input tokens |
 
-Postgres, at `LEDGER_DSN`, holding objectives, their entries, and personal memory, keyed by owner.
-The [hive-serve reference](../reference/hive-serve.md#the-ledger) has the storage contract; this
-page will not repeat it.
+### Never alert on `/healthz` alone
 
-**It is not in git.** Cards can be restored from any clone.
-The ledger cannot be restored from anywhere unless you have backed it up. If you take one
-operational action after reading this page, make it that one - and note that being a database
-someone's platform will back up is precisely why it stopped being a file.
+`/healthz` checks process liveness only; an empty or detached corpus mount still returns
+`{"ok":true}`. Alert on both corpus gauges using `or vector(0)` so a vanishing series still fires:
 
-## Corpus freshness
+```yaml
+- alert: HiveServeCorpusEmpty
+  expr: (sum(hive_corpus_cards{job="hive_serve"}) or vector(0)) == 0
+  for: 10m
+  labels: { severity: critical }
 
-Cards are read live from disk. A card edited in the corpus is served on the next request with no
-restart and no rebuild.
+- alert: HiveServeDbObjectsEmpty
+  expr: (sum(hive_corpus_db_objects{job="hive_serve"}) or vector(0)) == 0
+  for: 10m
+  labels: { severity: critical }
 
-Code changes need a rebuild. Corpus changes do not.
+- alert: HiveServeCorpusShrank
+  expr: sum(hive_corpus_cards{job="hive_serve"})
+        < 0.8 * sum(hive_corpus_cards{job="hive_serve"} offset 1h)
+  for: 15m
+  labels: { severity: warning }
+```
 
-One exception worth knowing, because it is a foot-gun: if the corpus directory is a **bind mount**
-and the host directory is deleted and recreated, the container keeps the old inode and keeps
-serving the old, now-detached contents. Re-seeding a corpus in place requires a restart. Editing
-files within it does not.
+Also alert on `up{job="hive_serve"} == 0`, 5xx rate above 5% over 5 m, and p95
+`http_request_duration_seconds` above `1.5s`. When the semantic layer is enabled, watch for rising
+`degrade`, `transient`, `posture`, or `malformed` counts in `jev_events_total`.

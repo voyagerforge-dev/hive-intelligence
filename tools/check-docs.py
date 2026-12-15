@@ -39,6 +39,13 @@ What it checks, and why each exists:
 - **No `.env.example` carries an absolute path under a home directory.** Those files are
   what a new operator copies, and a dead path there is invisible until it produces
   nothing; the packages' own rules say so, and this is the cheap tripwire.
+- **Package READMEs are link-checked** (both relative paths and self-repository GitHub
+  blob URLs), so broken `docs/` references on PyPI or GitHub fail CI.
+- **Active docs stay isolated from deprecated tools.** Guides and concepts cannot link to
+  removed legacy package docs, and deprecated tool headings belong only in
+  `docs/deprecated.md` (and the `README.md` table).
+- **Page-size budgets warn against sprawl.** Files under `docs/` warn above 350 lines and
+  `README.md` warns above 160 lines. A warning never changes the exit status.
 
 Exit status is non-zero with a one-line-per-problem report. Run from the repository root:
 
@@ -63,8 +70,15 @@ SCANNED_MD = sorted(
 )
 
 _LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]*)\)")
+_SELF_REPO_BLOB_PREFIX = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/"
 _VERSION_PIN_RE = re.compile(r"vf-hive-[a-z]+==(\d+\.\d+\.\d+)")
 _RELEASED_RE = re.compile(r"^RELEASED_PACKAGES=\((.*)\)$", re.MULTILINE)
+# Soft page-size budgets to catch PR-by-PR doc sprawl early.
+DOCS_LINE_BUDGET = 350
+README_LINE_BUDGET = 160
+# Active-vs-deprecated isolation patterns.
+_REMOVED_DEPRECATED_DOCS = ("hive-prep.md", "hive-author.md", "hive-zendesk.md", "issue-journal.md")
+_DEPRECATED_TOOL_HEADING_RE = re.compile(r"\b(?:hive-?(?:prep|author|zendesk))\b", re.IGNORECASE)
 # Standalone self-hosted container services under tooling/ that run from a Docker image
 # rather than shipping as PyPI wheels. Each must live under tooling/, carry a Dockerfile
 # and a test/lint-only pyproject.toml (no [project] table), and be listed in README.md.
@@ -176,20 +190,37 @@ def _released_packages() -> list[str]:
     return m.group(1).split()
 
 
+def _link_scanned_md() -> list[Path]:
+    """Product docs plus package READMEs under `tooling/*/README.md`."""
+    seen = set(SCANNED_MD)
+    out = list(SCANNED_MD)
+    tooling_dir = ROOT / "tooling"
+    if tooling_dir.is_dir():
+        for readme in sorted(tooling_dir.glob("*/README.md")):
+            if readme not in seen:
+                out.append(readme)
+                seen.add(readme)
+    return out
+
+
 def check_links() -> list[str]:
     problems: list[str] = []
-    for md in SCANNED_MD:
+    for md in _link_scanned_md():
         text = md.read_text()
         for i, line in enumerate(_without_fenced_blocks(text).splitlines(), 1):
             for target in _LINK_RE.findall(line):
                 target = target.strip()
-                if (
-                    not target
-                    or target.startswith(("http://", "https://", "mailto:", "#", "{{"))
-                ):
+                if not target:
                     continue
-                path_part, sep, anchor = target.partition("#")
-                resolved = (md.parent / path_part).resolve()
+                if target.startswith(_SELF_REPO_BLOB_PREFIX):
+                    rel_target = target.removeprefix(_SELF_REPO_BLOB_PREFIX)
+                    path_part, sep, anchor = rel_target.partition("#")
+                    resolved = (ROOT / path_part).resolve()
+                elif target.startswith(("http://", "https://", "mailto:", "#", "{{")):
+                    continue
+                else:
+                    path_part, sep, anchor = target.partition("#")
+                    resolved = (md.parent / path_part).resolve()
                 if not resolved.exists():
                     problems.append(
                         f"{md.relative_to(ROOT)}:{i}: broken link `{target}` -> {resolved}"
@@ -423,6 +454,65 @@ def check_env_examples() -> list[str]:
     return problems
 
 
+def check_deprecated_isolation() -> list[str]:
+    """Keep active guides/concepts isolated from removed deprecated package docs and headings."""
+    problems: list[str] = []
+    docs_dir = ROOT / "docs"
+    if not docs_dir.is_dir():
+        return problems
+
+    for folder in ("guides", "concepts"):
+        sub = docs_dir / folder
+        if not sub.is_dir():
+            continue
+        for md in sorted(sub.glob("*.md")):
+            text = _without_fenced_blocks(md.read_text())
+            for i, line in enumerate(text.splitlines(), 1):
+                for target in _LINK_RE.findall(line):
+                    path_part = target.strip().partition("#")[0]
+                    if path_part.endswith(_REMOVED_DEPRECATED_DOCS):
+                        problems.append(
+                            f"{md.relative_to(ROOT)}:{i}: active doc links to removed deprecated "
+                            f"page `{target}`; point to `docs/deprecated.md` instead"
+                        )
+
+    deprecated_page = (docs_dir / "deprecated.md").resolve()
+    for md in sorted(docs_dir.rglob("*.md")):
+        if ".venv" in md.parts or md.resolve() == deprecated_page:
+            continue
+        text = _without_fenced_blocks(md.read_text())
+        for i, line in enumerate(text.splitlines(), 1):
+            m = _ATX_HEADING_RE.match(line)
+            if m and _DEPRECATED_TOOL_HEADING_RE.search(m.group(2)):
+                problems.append(
+                    f"{md.relative_to(ROOT)}:{i}: deprecated tool heading `{m.group(2)}` belongs "
+                    f"in `docs/deprecated.md`, not in active docs"
+                )
+    return problems
+
+
+def check_doc_budgets() -> list[str]:
+    """Soft line-count budgets for `README.md` (160) and `docs/**/*.md` (350)."""
+    warnings: list[str] = []
+    targets: list[tuple[Path, int]] = []
+    readme = ROOT / "README.md"
+    if readme.is_file():
+        targets.append((readme, README_LINE_BUDGET))
+    docs_dir = ROOT / "docs"
+    if docs_dir.is_dir():
+        for md in sorted(docs_dir.rglob("*.md")):
+            if ".venv" in md.parts:
+                continue
+            targets.append((md, DOCS_LINE_BUDGET))
+    for md, limit in targets:
+        count = len(md.read_text().splitlines())
+        if count > limit:
+            warnings.append(
+                f"{md.relative_to(ROOT)}: {count} lines exceeds budget of {limit} lines"
+            )
+    return warnings
+
+
 def main() -> int:
     packages = _released_packages()
     version = _engine_version(packages)
@@ -433,6 +523,7 @@ def main() -> int:
         "package metadata": check_package_metadata(packages),
         "mermaid": check_mermaid(),
         "env examples": check_env_examples(),
+        "deprecated isolation": check_deprecated_isolation(),
     }
     failures = 0
     for name, problems in checks.items():
@@ -441,12 +532,17 @@ def main() -> int:
             print(f"{name}:")
             for p in problems:
                 print(f"  - {p}")
+    budget_warnings = check_doc_budgets()
+    if budget_warnings:
+        print("doc budget warnings (non-fatal):")
+        for w in budget_warnings:
+            print(f"  - {w}")
     if failures:
         print(f"\n{'-' * 60}\n{failures} repository-surface problem(s) - fix before this is green.")
         return 1
     print(
         "repository surfaces ok: links, version pins, released set, metadata, "
-        "mermaid structure and house style, env examples"
+        "mermaid structure and house style, env examples, deprecated isolation"
     )
     return 0
 

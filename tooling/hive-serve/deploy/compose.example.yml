@@ -1,7 +1,7 @@
 # Example deployment of hive-serve.
 #
 # Copy this file, change the marked values, and keep your copy with your infrastructure rather than
-# in this repository. See docs/architecture/product-deployment-boundary.md for why.
+# in this repository. See docs/concepts/how-hive-works.md#product-and-deployment-boundary for why.
 #
 #   CORPUS_DIR   directory of OKF concept cards to serve. Required.
 #   CLIENTS_DIR  directory of client-scoped memory cards and records. Optional; omit the mount to

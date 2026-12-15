@@ -30,7 +30,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"
-Documentation = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-prep.md"
+Documentation = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/deprecated.md#hive-prep"
 Source = "https://github.com/voyagerforge-dev/hive-intelligence"
 Issues = "https://github.com/voyagerforge-dev/hive-intelligence/issues"
 "Release notes" = "https://github.com/voyagerforge-dev/hive-intelligence/releases"

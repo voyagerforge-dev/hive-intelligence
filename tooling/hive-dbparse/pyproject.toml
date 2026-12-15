@@ -21,7 +21,7 @@ dependencies = ["sqlglot>=25", "PyYAML>=6.0"]
 
 [project.urls]
 Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"
-Documentation = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-dbparse.md"
+Documentation = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md#database-schemas"
 Source = "https://github.com/voyagerforge-dev/hive-intelligence"
 Issues = "https://github.com/voyagerforge-dev/hive-intelligence/issues"
 "Release notes" = "https://github.com/voyagerforge-dev/hive-intelligence/releases"

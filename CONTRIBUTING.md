@@ -4,7 +4,7 @@ Thanks for looking. Hive is free software under [Apache 2.0](LICENSE), and patch
 running it themselves are the ones that tend to find the real problems.
 
 This repository is the **engine** only. It contains no corpus and no deployment, and both
-omissions are load-bearing - [the README](README.md#what-this-repository-is-not) says why. If your
+omissions are load-bearing - [how Hive works](docs/concepts/how-hive-works.md#product-and-deployment-boundary) says why. If your
 change makes the engine assume a corpus lives at a particular path, it is the wrong change.
 
 [AGENTS.md](AGENTS.md) is the short, authoritative note on how this repository is built, tested and
@@ -209,7 +209,7 @@ distributions ship as one engine at one version, and
 changelog in this repository on purpose - a hand-maintained one rots, and nothing here generates
 one. The annotated tag is the record: `tools/set-release-version.sh` stamps the version, and the
 tag message written at release time says what changed
-([where to read it](README.md#releases-and-distribution)). Put the "why" in your commit message
+([where to read it](docs/architecture/engine-distribution.md)). Put the "why" in your commit message
 instead, where it is already expected.
 
 ## Licensing

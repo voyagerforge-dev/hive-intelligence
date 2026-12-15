@@ -1,7 +1,7 @@
 """hive-prep is deprecated, and starting its CLI has to say so where an operator
 can see it under Python's default warning filters.
 
-Source of the intent: the deprecation recorded in docs/reference/hive-prep.md.
+Source of the intent: the deprecation recorded in docs/deprecated.md#hive-prep.
 """
 from __future__ import annotations
 

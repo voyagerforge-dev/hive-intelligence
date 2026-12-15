@@ -18,8 +18,8 @@ writes one `dbobject` record for each module, schema, callout and specification 
 and masking secrets. A run fails when it cannot read an operation or a schema, or when a record
 differs from its source.
 
-**Full documentation: [docs/reference/hive-apispec.md](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-apispec.md)**, which covers the commands,
-the records, the gate and the plug-in seam.
+**Full documentation: [docs/reference/hive-ingest.md#api-specifications](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md#api-specifications)**, which covers the commands,
+the output layout, the gate and the plug-in seam.
 
 ## Install
 

@@ -1,7 +1,7 @@
 """hive-prep is deprecated and planned for removal in a later release, while every existing
 command keeps working for current consumers and emits a DeprecationWarning on startup.
 
-Source of the intent: the deprecation recorded in docs/reference/hive-prep.md.
+Source of the intent: the deprecation recorded in docs/deprecated.md#hive-prep.
 """
 from __future__ import annotations
 

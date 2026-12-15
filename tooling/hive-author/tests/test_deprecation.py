@@ -1,6 +1,6 @@
 """hive-author is deprecated, and starting it has to say so where an operator can see it.
 
-Source of the intent: the deprecation recorded in docs/reference/hive-author.md.
+Source of the intent: the deprecation recorded in docs/deprecated.md#hive-author.
 """
 from __future__ import annotations
 

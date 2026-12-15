@@ -13,7 +13,7 @@ body:
 
         - **A corpus, or anything that assumes one lives at a particular path.** The corpus is
           a separate repository; see
-          [the boundary](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/architecture/product-deployment-boundary.md).
+          [the boundary](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/concepts/how-hive-works.md#product-and-deployment-boundary).
         - **A deployment**: hosts, addresses, mount paths, schedulers.
         - **New features for `vf-hive-zendesk`**: see the
           [support policy](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/SUPPORT.md#what-is-not-supported-from-this-repository).

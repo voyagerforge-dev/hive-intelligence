@@ -96,7 +96,7 @@ guide_topics:
     carrier handover.
 
 # ---------------------------------------------------------------------------
-# linking  (hive-zendesk - deprecated; see docs/reference/hive-zendesk.md)
+# linking  (hive-zendesk - deprecated; see docs/deprecated.md#hive-zendesk)
 # ---------------------------------------------------------------------------
 # How issue cards are confined to a product when linking them to concept cards.
 #

@@ -1,7 +1,7 @@
 # hive-zendesk
 
 > **Deprecated.** See the
-> [deprecation and replacement workflow](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-zendesk.md).
+> [deprecation and replacement workflow](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/deprecated.md#hive-zendesk).
 > The instructions below are for existing consumers.
 
 Closed support tickets to client-scoped issue cards.
@@ -17,8 +17,8 @@ Hive Intelligence turns a body of documentation into reviewed, git-versioned con
 records and serves them to any MCP or REST client - no vector index, no embeddings, and no model call
 at serving time by default.
 
-**Full documentation: [docs/reference/hive-zendesk.md](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-zendesk.md)**, which covers the command
-surface, configuration, behaviour and the things that catch people out.
+**Full documentation: [docs/deprecated.md#hive-zendesk](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/deprecated.md#hive-zendesk)**, which records why this package is deprecated, what replaces it, and its
+key settings.
 
 ## Install
 

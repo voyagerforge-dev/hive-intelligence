@@ -1,33 +1,65 @@
 # Evaluating a corpus
 
-Use `hiveserve eval-deep` (or `python -m hiveserve.deep_eval`) to run multi-turn assistant
-conversations over live `hive-serve` retrieval tools and grade each conversation directly against
-verbatim raw source records.
+`hive-serve` ships two offline evaluation harnesses. Neither runs on the live serving path.
 
-This harness does not run on the serving path. It is separate from the single-turn
-`python -m hiveserve.run_eval` harness, which grades card bundles against labelled card IDs. Use
-`eval-deep` to measure multi-turn retrieval accuracy, detect factual hallucinations against raw
-sources, and surface `card_vs_raw_source_gaps` where concept cards drop important technical detail.
+| Harness | Command | What it measures |
+|---|---|---|
+| Single-turn eval | `python -m hiveserve.run_eval <mode> <qa-set>` | Card recall (`progressive` vs `ceiling`), and `correct` and `grounded` verdicts against the judge's reference (see [section 1](#1-single-turn-evaluation-run_eval)) |
+| Deep multi-turn eval | `hiveserve eval-deep <scenarios.jsonl>` | Multi-turn assistant conversations over live retrieval tools graded against verbatim raw sources |
 
-## Prerequisites
+Keep evaluation question sets inside your corpus repository, not in this engine repository.
 
-Set the corpus paths before you run an evaluation. Each setting matches
-[Configuration](../reference/configuration.md#hive-serve):
+## 1. Single-turn evaluation (`run_eval`)
 
-- `CONCEPTS_DIR`: required directory of concept cards. The command refuses an unset, missing, or
-  empty directory before any model call.
-- `RECORDS_DIR`: required when scenarios cite record IDs in `raw_source_refs` during a shared-only
-  run.
-- `EVAL_DIR`: required only when you pass a bare scenario set name instead of a file path.
-- `ASSETS_DIR`: optional external visual asset store. When set, the assistant can call `get_asset`.
-- `CLIENTS_DIR`: optional client memory directory. Ignored unless you pass `--client`.
-- `ANTHROPIC_API_KEY`: required for live Anthropic Messages API runs. The harness never prints or
-  logs this key.
-- `ANTHROPIC_BASE_URL`: optional Messages API base URL. The default is `https://api.anthropic.com`.
+Use `run_eval` to measure card selection and bundle grounding quickly across a labelled `.jsonl`
+set under `EVAL_DIR` (or an explicit path).
 
-## Run a deep evaluation
+```bash
+CONCEPTS_DIR=/path/to/corpus/concepts \
+CLIENTS_DIR=/path/to/corpus/clients \
+EVAL_DIR=/path/to/corpus/eval \
+BIFROST_BASE=https://your-gateway/v1 \
+BIFROST_API_KEY=... \
+uv run python -m hiveserve.run_eval progressive my_qa_set
+```
 
-Pass a path to a `.jsonl` scenario pack, or a bare set name under `EVAL_DIR`:
+- **Modes:** `progressive` asks `SELECT_MODEL` to pick cards from the index before resolving;
+  `ceiling` skips selection and resolves the labelled `expected_card_ids` directly to measure the
+  corpus upper bound.
+- **Models:** Uses `SELECT_MODEL`, `ANSWER_MODEL`, and `JUDGE_MODEL` over `BIFROST_BASE`. Set
+  `BIFROST_TEMPERATURE=omit` for models that reject a `temperature` parameter.
+- **Judge reference:** The judge's REFERENCE is the union of the row's `expected_card_ids` and the
+  exact card texts the answerer saw. Expected cards come first, with no duplicates and no
+  truncation. Expected-only cards that are missing are omitted. `grounded` is therefore a model
+  verdict against that union, not proof of support from the delivered bundle alone.
+- **Scoring contract change:** On 2026-09-06 the reference changed from expected cards only to this
+  union. `correct` and `grounded` scores from before that change are not comparable with later
+  scores. Never put them in one comparison table. Identify the contract by the evaluated engine
+  revision, not by the report date.
+- **Client check:** If any row requires client cards, an invalid or empty `CLIENTS_DIR` refuses
+  before calling any model.
+- **Empty-model refusal:** If any role returns empty output on any row, `run_eval` writes
+  `<OKF_DATA_DIR>/eval/report-<mode>-<set>.json`, names the failing role, and exits `1`. Silent
+  empty responses never count as zero scores.
+
+## 2. Multi-turn raw-source evaluation (`hiveserve eval-deep`)
+
+Use `hiveserve eval-deep` (or `python -m hiveserve.deep_eval`) to run realistic multi-turn tool
+conversations over live in-process `hive-serve` retrieval tools and grade answers directly against
+verbatim raw source records. It detects hallucinations and surfaces `card_vs_raw_source_gaps`
+where concept cards omit important source detail.
+
+### Prerequisites
+
+- `CONCEPTS_DIR` (required): concept cards directory. Refused if empty or missing.
+- `RECORDS_DIR`: required when shared scenarios cite record IDs in `raw_source_refs`.
+- `EVAL_DIR`: required only when passing a bare scenario set name instead of a file path.
+- `ASSETS_DIR`: optional external image store; enables `get_asset` during the run.
+- `CLIENTS_DIR`: optional; ignored unless you explicitly pass `--client <name>`.
+- `ANTHROPIC_API_KEY`: required for Anthropic Messages API calls (never printed or logged).
+- `ANTHROPIC_BASE_URL`: optional base URL (default `https://api.anthropic.com`).
+
+### Run `eval-deep`
 
 ```bash
 export CONCEPTS_DIR=/path/to/corpus/concepts
@@ -37,155 +69,80 @@ export ANTHROPIC_API_KEY=...
 hiveserve eval-deep /path/to/corpus/eval/widget_deep.jsonl \
   --out ./eval-out/widget-core \
   --corpus-root /path/to/corpus \
-  --max-spend 5.00
-```
-
-You can run the same command through the module entrypoint:
-
-```bash
-python -m hiveserve.deep_eval widget_deep \
-  --out ./eval-out/widget-core \
   --max-spend 5.00 \
   --max-tool-calls-per-turn 8
 ```
 
-Use `--ids s1,s2` to run a subset of scenarios, and `--answer-model` / `--judge-model` to choose
-models. Every run writes fresh `results.jsonl`, `summary.json` and `report.md`, and one spend
-total covers the whole run.
+Pass `--ids s1,s2` to run a subset, and `--answer-model` / `--judge-model` to override defaults
+(`claude-sonnet-5-5` / `claude-opus-5-5`).
 
-## Scenario pack format
+### Scenario pack format
 
-### `scenarios.jsonl`
-
-Put one JSON object per line. Each scenario requires `id`, `title`, `turns`, and
-`raw_source_refs`. Optional fields are `expected_facts`, `notes`, `expected_card_ids`,
+Create `scenarios.jsonl` with one JSON object per line. Required fields: `id`, `title`, `turns`,
+and `raw_source_refs`. Optional fields: `expected_facts`, `notes`, `expected_card_ids`,
 `expected_asset_ids`, `rubric`, and `client`.
 
 ```json
-{"id": "wc-01", "title": "Widget calibration limits and retry queue", "turns": ["How do I configure calibration retries in Widget Core?", "Which queue holds failed calibration jobs, and what is the timeout default?"], "raw_source_refs": ["widget-core/doc/calibration-guide@v1", "sources/widget-core/retry-limits.md"], "expected_facts": ["Default timeout is 30 seconds", "Failed jobs route to WID_RETRY_QUEUE"], "notes": "Verify that base configuration limits are distinguished from custom queue handlers."}
+{"id": "wc-01", "title": "Widget calibration retry limits", "turns": ["How do I configure calibration retries?", "Which queue holds failed jobs and what is the timeout?"], "raw_source_refs": ["widget/doc/calibration-guide@v1", "sources/widget/retry-limits.md"], "expected_facts": ["Default timeout is 30 seconds", "Failed jobs route to WID_RETRY_QUEUE"]}
 ```
 
-Each item in `raw_source_refs` is either:
+Each entry in `raw_source_refs` is either a record ID (`<ns>/<kind>/<name>@<ver>[#<elem>]`) or a
+safe relative file path under `--corpus-root`. Every ref is validated before the first model call
+so missing records or escaping paths fail at zero spend.
 
-- **A record ID** (`<namespace>/<doc|mapping|table|diagram>/<name>@<version>[#<element>]`),
-  resolved through `hivegen.records.Library`.
-- **A safe relative file path** under `--corpus-root` (for example
-  `sources/widget-core/retry-limits.md`). Absolute paths, backslashes, `..` segments, and symlinks
-  that escape `--corpus-root` are refused before any model call.
-
-All `raw_source_refs` are validated before the first model call so a missing record or invalid path
-fails at zero spend.
-
-### Optional `suite_config.yaml`
-
-Place `suite_config.yaml` next to `scenarios.jsonl` (or pass `--suite-config <path>`) to customize
-the corpus name, system prompt, rubric dimensions, or token pricing without changing engine code:
+Place an optional `suite_config.yaml` beside `scenarios.jsonl` (or pass `--suite-config`) to
+override `corpus_name`, `system_prompt`, rubric `dimensions`, or per-model `prices`:
 
 ```yaml
-corpus_name: "Acme ERP / Widget Core"
+corpus_name: "Widget Core"
 system_prompt: |
-  You are a technical engineer answering questions from the Acme ERP knowledge base.
-  Always verify parameters with retrieval tools before answering.
+  Verify exact parameters with retrieval tools before answering.
 dimensions:
   - name: domain_boundary_accuracy
-    description: "Distinguish standard Acme ERP configuration from custom extensions."
+    description: "Distinguish standard configuration from custom extensions."
   - name: implementation_depth
     description: "Provide exact parameter keys, endpoints, tables, and steps."
   - name: raw_source_fidelity
-    description: "Make zero claims that contradict the raw source records."
+    description: "Make zero claims that contradict raw source records."
 prices:
   claude-sonnet-5-5: [2.0, 10.0]
   claude-opus-5-5: [4.0, 20.0]
 ```
 
-When `suite_config.yaml` is omitted, `eval-deep` uses generic defaults for the five rubric
-dimensions: `domain_boundary_accuracy`, `implementation_depth`, `raw_source_fidelity`,
-`hallucinations`, and `card_vs_raw_source_gaps`.
+Default rubric dimensions are `domain_boundary_accuracy`, `implementation_depth`,
+`raw_source_fidelity`, `hallucinations`, and `card_vs_raw_source_gaps`.
 
-## Safety and isolation guards
+### Safety, isolation, and cost controls
 
-### Strict `CLIENTS_DIR` isolation
+- **Strict `CLIENTS_DIR` isolation:** Without `--client`, `eval-deep` forces `clients_dir=None`
+  even if `CLIENTS_DIR` is exported, refuses any scenario setting `client`, and rejects any
+  `raw_source_refs` path under `clients/`. Pass `--client <name>` with `CLIENTS_DIR` set to
+  evaluate one specific client scope.
+- **Hard `--max-spend` USD circuit breaker (default `$10.00`):** Tracks cumulative input, prompt
+  cache, and output token spend across assistant and judge calls using `MODEL_PRICES` (or
+  `suite_config.yaml` overrides). Assistant turns enable Anthropic ephemeral prompt caching:
+  cache writes cost `1.25x` input price; cache reads cost `0.05x` for `claude-sonnet-5-5` /
+  `claude-opus-5-5` and `0.10x` for other models. Reaching `--max-spend` halts before the next
+  call, writes outputs with `"budget_exceeded": true`, and exits `1`.
+- **Tool-call cap (`--max-tool-calls-per-turn`, default `8`):** The assistant accesses live
+  in-process retrieval tools (`list_concepts`, `find_concepts`, `get_card`, `resolve`,
+  `find_db_objects`, `get_db_object`, `find_records`, `get_record`, plus `get_asset` when
+  `ASSETS_DIR` is set). Hitting the cap instructs the assistant to answer from gathered evidence.
+- **Unbiased judge inputs and strict failure handling:** The judge receives the full text of every
+  opened `get_card`, `resolve`, and `get_db_object` result (other tool outputs truncate at 3,500
+  chars with a `[truncated: shown N of M chars]` marker). Each dimension passes at score `>= 4`,
+  and `overall_pass` requires all dimensions passing and zero hallucinations. Empty model replies
+  or malformed judge JSON write all output files and exit `1`.
 
-By default (`--client` omitted), `eval-deep` runs in **shared-only mode**:
+### Outputs
 
-- `CLIENTS_DIR` is forced off (`clients_dir=None`), even if `CLIENTS_DIR` is exported in the
-  environment.
-- Any scenario with a non-null `client` field is refused before any model call.
-- Any `raw_source_refs` file path under `<corpus-root>/clients` or under the configured
-  `CLIENTS_DIR` (whatever its name) is refused before any model call.
-- In-process retrieval tools (`find_concepts`, `get_card`, `resolve`, `find_records`, `get_record`,
-  `get_asset`) cannot read client cards, client records, or client visual assets.
-
-To evaluate one client's scope deliberately, pass `--client <name>` with `CLIENTS_DIR` set to an
-existing directory. The harness locks all tool calls and raw-source reads to shared content plus
-that exact client.
-
-### Hard `--max-spend` USD circuit breaker
-
-`eval-deep` tracks cumulative input, cache, and output token spend across every assistant call and
-judge call. Before each scenario and before each model request, the tracker checks cumulative spend
-against `--max-spend`.
-
-Assistant calls use Anthropic ephemeral prompt caching, so a multi-turn run reads its earlier turns
-at the cache-read rate. The cache-read rate follows the model id, not the `prices` entry: it is
-0.05 times the input price for `claude-sonnet-5-5` and `claude-opus-5-5`, and 0.10 times for other
-models. Cache writes cost 1.25 times the input price.
-
-When the cap is reached, the harness stops before the next call, writes `results.jsonl`,
-`summary.json`, and `report.md` for all completed scenarios with `"budget_exceeded": true`, and
-exits with status `1`.
-
-### Tool-call caps
-
-The assistant runs live in-process `hive-serve` retrieval tools (`list_concepts`, `find_concepts`,
-`get_card`, `resolve`, `find_db_objects`, `get_db_object`, `find_records`, `get_record`, and
-`get_asset` when `ASSETS_DIR` is set).
-
-`--max-tool-calls-per-turn` (default `8`) caps tool calls in each user turn.
-
-When the cap is reached, the harness returns a limit message to the assistant so it answers from the
-evidence already retrieved instead of calling more tools.
-
-### What the judge sees of opened cards
-
-The judge gets the full text of every `get_card`, `resolve` and `get_db_object` result, exactly as
-the assistant saw it. Other tool results are cut to 3,500 characters. Each cut result is labelled
-`[truncated: shown N of M chars]`, where M is the real result length. The judge must not blame a
-card for a detail that could sit in the cut part.
-
-### Empty model roles and malformed judge JSON
-
-A silent model failure is an absent measurement, not a low score:
-
-- If the assistant returns an empty reply on any turn, or the judge returns an empty reply on any
-  scenario, the harness records the role in `empty_model_roles`, persists all output files, prints
-  a diagnostic naming the role, and exits with status `1`.
-- An API failure is not retried unless it is a 429, a 5xx or a transport error. The harness stops
-  that scenario's remaining turns, records the HTTP status and the provider's error message in
-  `answer_error` or `judge_api_error`, and repeats the first message in `summary.json`
-  (`model_errors`) and in the diagnostic.
-- The harness does not call the judge for a scenario whose assistant reply was empty. That row has no
-  verdict. It is left out of the mean scores and of the hallucination and gap totals, and it counts
-  as a non-pass in the pass rates.
-- If the assistant keeps requesting tools until the round limit for a turn, the turn is recorded as
-  `rounds_exhausted`. That is not an empty reply: the scenario cannot pass, and the count appears
-  in `summary.json`, but the run does not fail.
-- The harness derives each dimension's `pass` (score of 4 or more), `hallucination_count` (the
-  length of `hallucinations`) and `overall_pass` (all dimensions pass and no hallucinations) from
-  the judge's scores and list. It does not trust the judge's own values for them.
-- If the judge returns malformed or incomplete JSON, the harness records `judge_error`, marks the
-  scenario `overall_pass: false` (never passing on an error), persists all output files, and exits
-  with status `1`.
-
-## Outputs
-
-Each run writes three files to `--out` (or `<OKF_DATA_DIR>/deep-eval/<set-name>`):
+Each `eval-deep` run writes three files to `--out` (default `<OKF_DATA_DIR>/deep-eval/<set-name>`):
 
 | File | Contents |
 |---|---|
-| `results.jsonl` | One JSON object per scenario: turns, full tool trace, opened cards/records/assets, judge scores, `hallucinations`, `card_vs_raw_source_gaps`, errors, and USD cost |
-| `summary.json` | Aggregate pass rates, per-dimension mean scores, total hallucinations, gap counts by severity (`high`, `medium`, `low`), isolation status, empty-role diagnostics, and token/USD ledger |
-| `report.md` | Plain-English Markdown scorecard summarizing aggregate scores, per-scenario verdicts, hallucinations, `card_vs_raw_source_gaps`, and token spend |
+| `results.jsonl` | Per-scenario turns, full tool trace, opened cards/records/assets, judge scores, `hallucinations`, `card_vs_raw_source_gaps`, errors, and USD cost |
+| `summary.json` | Pass rates, mean dimension scores, total hallucinations, gap counts by severity, isolation status, empty-role diagnostics, and token/USD ledger |
+| `report.md` | Human-readable scorecard summarizing aggregate scores, per-scenario verdicts, gaps, and spend |
 
-For serving internals and the single-turn evaluation harness, see
-[hive-serve reference](../reference/hive-serve.md#the-evaluation-harness).
+Next: see [Calibrating the semantic layer](calibrating-the-semantic-layer.md) if you plan to enable
+an optional System One reranking model.
