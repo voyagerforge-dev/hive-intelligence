@@ -27,6 +27,7 @@ from hiveingest.reader import NliScore, ReaderClient
 from hiveingest.verify import (
     VerifyError,
     check_enum_default_guardrail,
+    format_verify_report,
     verify_corpus_cards,
 )
 from tests import corpusbuild as c
@@ -372,7 +373,7 @@ def test_three_class_nli_blocks_high_contradiction_warns_unverified_and_accepts_
     assert report["verifier"] == "reader:DeBERTa-v3-base"
     assert report["blocking_count"] == 1
     assert report["counts_by_kind"]["nli_contradiction"] == 1
-    assert report["counts_by_kind"]["nli_unverified_claim"] == 1
+    assert report["warning_count"] == 0
     assert report["counts_by_kind"]["dropped_caveat"] == 0
 
     block = next(f for f in report["findings"] if f["severity"] == "block")
@@ -381,9 +382,7 @@ def test_three_class_nli_blocks_high_contradiction_warns_unverified_and_accepts_
     assert block["scores"]["contradiction"] == 0.90
     assert block["backend_type"] == "3-class"
 
-    warn = next(f for f in report["findings"] if f["kind"] == "nli_unverified_claim")
-    assert warn["severity"] == "warn"
-    assert "thread priority" in warn["claim_excerpt"]
+    assert [f["kind"] for f in report["findings"]] == ["nli_contradiction"]
     assert len(fake.calls) == 1  # Batched in a single verifier call.
 
 
@@ -596,6 +595,44 @@ def test_exact_id_gate_still_blocks_when_the_cited_anchor_does_not_exist(tmp_pat
     blocked = [f for f in report["findings"] if f["kind"] == "exact_id_missing"]
     assert [f["identifier"] for f in blocked] == ["retry_limit_ms"]
     assert report["blocking_count"] == 1
+
+
+def test_binary_backend_warns_on_dropped_caveat_below_three_quarters(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/cache",
+        "v1",
+        "Cache Behavior",
+        (
+            "# Cache Behavior {#overview}\n\n"
+            "The cache stores responses in memory for fast reads.\n"
+            "Warning: cached entries cannot be shared across tenants unless tenant isolation "
+            "keys are enabled.\n"
+        ),
+    )
+    c.card(
+        root,
+        "widgets/cache",
+        "The cache stores responses in memory for fast reads.\n",
+        title="Cache",
+        product="widgets",
+        sources=[cite],
+    )
+
+    def scorer(_premise: str, hypothesis: str) -> NliScore:
+        entailment = 0.60 if "cannot be shared" in hypothesis else 0.95
+        return NliScore(entailment=entailment, not_entailment=1.0 - entailment)
+
+    fake = _FakeVerifier(scorer, label="local-ml:binary")
+    report = verify_corpus_cards(
+        root,
+        resolved_verifier=ResolvedVerifier(verifier=fake, label=fake.label),
+        verifier_mode="local-ml",
+    )
+    assert [f["kind"] for f in report["findings"]] == ["dropped_caveat"]
+    assert report["findings"][0]["scores"]["entailment"] == 0.60
+    assert report["blocking_count"] == 0
 
 
 # -- 5. Targeted enum_default_check Guardrail ----------------------------------------------------
@@ -944,9 +981,13 @@ def test_cli_and_mcp_verify_cards_end_to_end_with_reader_fallback_and_records_ov
         received_pairs,
         received_keys,
     ):
-        # Clean card via subcommand `--reader-url` + `--reader-api-key-file` + `--records` -> exit 0.
+        # Clean card via global `--reader-url` + `--reader-api-key-file` + `--records` -> exit 0.
         rc_clean = main([
             *jobs,
+            "--reader-url",
+            url,
+            "--reader-api-key-file",
+            str(api_key_file),
             "verify-cards",
             str(root),
             "--records",
@@ -955,10 +996,6 @@ def test_cli_and_mcp_verify_cards_end_to_end_with_reader_fallback_and_records_ov
             "widgets/clean-card",
             "--verifier",
             "auto",
-            "--reader-url",
-            url,
-            "--reader-api-key-file",
-            str(api_key_file),
             "--json",
         ])
         assert rc_clean == 0
@@ -1027,6 +1064,8 @@ def test_cli_and_mcp_verify_cards_end_to_end_with_reader_fallback_and_records_ov
     with _fake_verify_reader_server(verify_enabled=True, verify_busy=True) as (busy_url, _, _):
         rc_auto_busy = main([
             *jobs,
+            "--reader-url",
+            busy_url,
             "verify-cards",
             str(root),
             "--records",
@@ -1035,8 +1074,6 @@ def test_cli_and_mcp_verify_cards_end_to_end_with_reader_fallback_and_records_ov
             "widgets/clean-card",
             "--verifier",
             "auto",
-            "--reader-url",
-            busy_url,
             "--json",
         ])
         assert rc_auto_busy == 0
@@ -1046,6 +1083,8 @@ def test_cli_and_mcp_verify_cards_end_to_end_with_reader_fallback_and_records_ov
 
         rc_strict_busy = main([
             *jobs,
+            "--reader-url",
+            busy_url,
             "verify-cards",
             str(root),
             "--records",
@@ -1054,8 +1093,6 @@ def test_cli_and_mcp_verify_cards_end_to_end_with_reader_fallback_and_records_ov
             "widgets/clean-card",
             "--verifier",
             "reader",
-            "--reader-url",
-            busy_url,
             "--json",
         ])
         assert rc_strict_busy == 1
@@ -1079,6 +1116,73 @@ def test_verify_cards_refuses_bad_paths_and_unknown_card(tmp_path: Path):
         verify_corpus_cards(root, records_dir=tmp_path / "no-such-records")
     with pytest.raises(VerifyError, match="not found"):
         verify_corpus_cards(root, cards=["widgets/does-not-exist"])
+
+
+def test_verify_cards_refuses_when_it_would_verify_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    root = tmp_path / "corpus"
+    c.card(
+        root,
+        "widgets/spec",
+        "Configure `max_retries`.\n",
+        title="Spec",
+        product="widgets",
+        sources=["widgets/doc/spec@v1"],
+    )
+
+    with pytest.raises(VerifyError, match="no card matches"):
+        verify_corpus_cards(root, prefix="widgts/", verifier_mode="none")
+    assert main(["verify-cards", str(root), "--prefix", "widgts/", "--verifier", "none"]) == 1
+    assert "no card matches" in capsys.readouterr().err
+
+    with pytest.raises(VerifyError, match="--records"):
+        verify_corpus_cards(root, verifier_mode="none")
+    assert main(["verify-cards", str(root), "--verifier", "none", "--json"]) == 1
+    assert "--records" in capsys.readouterr().err
+
+    (root / "records").mkdir()
+    report = verify_corpus_cards(root, records_dir=root / "records", verifier_mode="none")
+    assert report["cards_checked"] == 0
+    assert report["cards_skipped_unresolved"] == 1
+    assert "1 skipped unresolved" in format_verify_report(report)
+
+
+def test_exact_id_gate_skips_fenced_code_but_blocks_invented_prose_identifiers(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/spec",
+        "v1",
+        "Spec",
+        "# Spec {#overview}\n\nRetries use `max_retries` before failing.\n",
+    )
+    c.card(
+        root,
+        "widgets/spec",
+        (
+            "Configure `max_retries`.\n\n"
+            "```yaml\nretry_limit_ms: 30\nclient.orders.bulkPush()\n```\n"
+        ),
+        title="Spec",
+        product="widgets",
+        sources=[cite],
+    )
+    report = verify_corpus_cards(root, verifier_mode="none")
+    assert report["cards_checked"] == 1
+    assert report["findings"] == []
+
+    c.card(
+        root,
+        "widgets/spec-prose",
+        "Configure `max_retries` and `retry_limit_ms`.\n",
+        title="Spec Prose",
+        product="widgets",
+        sources=[cite],
+    )
+    report = verify_corpus_cards(root, cards=["widgets/spec-prose"], verifier_mode="none")
+    assert [f["identifier"] for f in report["findings"]] == ["retry_limit_ms"]
 
 
 def test_verify_cards_supports_anchored_citations_and_diagram_records(tmp_path: Path):

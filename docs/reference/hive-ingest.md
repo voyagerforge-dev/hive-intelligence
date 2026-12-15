@@ -68,7 +68,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `changes <job> [--limit N]` | List placements waiting for a card target or proposed change |
 | `write <job> <file.json>` | Submit proposed changes and deferred targets from a JSON list |
 | `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6] [--embedder auto\|reader\|local-ml\|tfidf]` | Plan hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes). `auto` tries `hive-reader` (`/v1/text/embed`), then optional `vf-hive-ingest[local-ml]` CPU ONNX (`BAAI/bge-small-en-v1.5`, only if its weights are already cached), then deterministic TF-IDF Ward. Writes nothing into the corpus and persists zero embeddings |
-| `verify-cards <corpus> [--records DIR] [--card ID]... [--prefix PREFIX] [--verifier auto\|reader\|local-ml\|none] [--reader-url URL] [--reader-api-key-file FILE] [--json]` | Verify concept and client cards against their cited raw source records (100% read-only, offline-safe). Runs the deterministic Exact-ID Existence Gate (blocks on missing concrete identifiers) and optional local NLI contradiction and dropped-caveat audits. Exits `1` if any blocking finding occurs, else `0` |
+| `verify-cards <corpus> [--records DIR] [--card ID]... [--prefix PREFIX] [--verifier auto\|reader\|local-ml\|none] [--json]` | Verify concept and client cards against their cited raw source records (100% read-only, offline-safe). Runs the deterministic Exact-ID Existence Gate (blocks on missing concrete identifiers) and optional local NLI contradiction and dropped-caveat audits. Uses the global `--reader-url` / `--reader-api-key-file`. Exits `1` on a blocking finding or when it refuses to run, else `0` |
 | `build-links <corpus> [--apply]` | Propose (or apply with `--apply`) deterministic cross-tier typed `links:` across a corpus |
 
 ## Use it from an assistant
@@ -157,20 +157,28 @@ external LLMs:
 
 - **Exact-ID Existence Gate (always on, zero ML):** Checks concrete technical identifiers on each
   card against its cited source records (case-exact, with strict token boundaries). Missing
-  identifiers emit a blocking `exact_id_missing` finding (exit `1`). Cards with no cited source
-  records are skipped and counted in `cards_without_citations`.
+  identifiers emit a blocking `exact_id_missing` finding (exit `1`). Fenced code blocks are not
+  gated, because code and configuration examples carry illustrative placeholder names; only prose,
+  lists, and tables are checked. Cards with no cited source records are skipped and counted in
+  `cards_without_citations`. Cards whose citations all fail to resolve are counted in
+  `cards_skipped_unresolved`, which the summary line shows.
+- **Refusals (exit `1`):** `--card` or `--prefix` that matches no card, and a run over cited concept
+  cards where `--records` is omitted and `<corpus>/sources` does not exist. Pass `--records DIR`
+  to name the shared records folder.
 - **Optional NLI Audit (`--verifier auto|reader|local-ml|none`, default `auto`):**
   - `auto` uses `hive-reader` (`/v1/text/verify`) when `--reader-url` advertises `verify`, else
     uses `vf-hive-ingest[local-ml]` only when its pinned ONNX weights are already cached locally
     (never downloading in `auto` mode), else falls back to `none`.
-  - A 3-class backend (`hive-reader`) blocks on high-confidence contradictions (`>= 0.80`) and
-    warns on unverified claims (`entailment < 0.75`). A binary backend (`DeBERTa-v3-xsmall` int8
+  - A 3-class backend (`hive-reader`) blocks on high-confidence contradictions (`>= 0.80`).
+    A binary backend (`DeBERTa-v3-xsmall` int8
     ONNX) emits `nli_not_entailed` warnings (`entailment < 0.50`) and never blocks as a
     contradiction.
   - A targeted `enum_default_check` warns when a claim asserts `default`, `only`, or `always` on an
     `UPPER_SNAKE` option that shares a premise with sibling options without direct binding.
   - Source caveat sentences (`must`, `only if`, `unless`, `default`, `cannot`, `warning`, limits,
-    and timeouts) that are not entailed by the card emit non-blocking `dropped_caveat` warnings.
+    and timeouts) that the card does not entail (`entailment < 0.75`, for both backends) emit
+    non-blocking `dropped_caveat` warnings. These findings in the report are the review queue:
+    `verify-cards` never writes a file.
 
 ### The Jev key
 

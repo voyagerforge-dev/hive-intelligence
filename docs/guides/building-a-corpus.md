@@ -182,8 +182,8 @@ hivegen-memory-lint /path/to/corpus/clients /path/to/corpus/concepts
 hivegen-index-generate /path/to/corpus/concepts
 ```
 
-All six commands are read-only or idempotent and run without external LLMs. Pass `--reader-url`
-(or `--verifier local-ml`) to `verify-cards` to enable local NLI contradiction blocking and
+All six commands are read-only or idempotent and run without external LLMs. Pass the global `--reader-url`
+before `verify-cards` (or pass `--verifier local-ml`) to enable local NLI contradiction blocking and
 dropped-caveat warnings alongside the deterministic Exact-ID Existence Gate. Optionally run
 `hivegen-facet-pass` if you configured a closed `FACET_TAXONOMY_PATH` and a calibrated System One
 model.

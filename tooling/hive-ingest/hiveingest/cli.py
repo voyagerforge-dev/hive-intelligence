@@ -238,11 +238,6 @@ def _parser() -> argparse.ArgumentParser:
         help="NLI verifier backend: auto (reader -> cached local-ml weights -> none), reader, "
              "local-ml (downloads pinned ONNX weights into the Hugging Face cache on first use), "
              "or none (Exact-ID gate only; default auto)")
-    verify.add_argument("--reader-url", dest="verify_reader_url", metavar="URL", default=None,
-                        help="URL of the unified reader service for /v1/text/verify")
-    verify.add_argument("--reader-api-key-file", dest="verify_reader_api_key_file",
-                        metavar="PATH", default=None,
-                        help="file that holds the API key of the unified reader service")
     verify.add_argument("--json", action="store_true",
                         help="emit structured JSON output instead of plain-text summary")
     ref_build = commands.add_parser(
@@ -329,25 +324,10 @@ def _configured_reader(args: argparse.Namespace) -> DoclingReader:
     )
 
 
-def _verify_reader_client(args: argparse.Namespace) -> ReaderClient | None:
-    global_url = args.reader_url.strip()
-    sub_url = (args.verify_reader_url or "").strip()
-    if global_url and sub_url and global_url != sub_url:
-        raise ConverterUnavailable("pass --reader-url only once with one value")
-    reader_url = sub_url or global_url
-    global_key = args.reader_api_key_file
-    sub_key = args.verify_reader_api_key_file
-    if global_key and sub_key and global_key != sub_key:
-        raise ConverterUnavailable("pass --reader-api-key-file only once with one value")
-    reader_key = sub_key if sub_key is not None else global_key
-    has_url = bool(reader_url or args.docling_url.strip())
-    if not has_url:
-        if reader_key or args.docling_api_key_file:
-            _reader(reader_url, reader_key, args.docling_url, args.docling_api_key_file)
+def _reader_client(args: argparse.Namespace) -> ReaderClient | None:
+    if not (args.reader_url.strip() or args.docling_url.strip()):
         return None
-    configured = _reader(
-        reader_url, reader_key, args.docling_url, args.docling_api_key_file
-    ).serve
+    configured = _configured_reader(args).serve
     return configured if isinstance(configured, ReaderClient) else None
 
 
@@ -407,13 +387,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
         return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
                             model=args.model, reference=args.reference)
     if args.command == "plan-splits":
-        has_url = bool(args.reader_url.strip() or args.docling_url.strip())
-        reader_client: ReaderClient | None = None
-        if has_url:
-            configured = _configured_reader(args).serve
-            if isinstance(configured, ReaderClient):
-                reader_client = configured
-        resolved = resolve_embedder(args.embedder, reader=reader_client)
+        resolved = resolve_embedder(args.embedder, reader=_reader_client(args))
         return plan_corpus_splits(
             args.corpus,
             scope=args.scope,
@@ -426,8 +400,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
             embedder_fallback_errors=resolved.fallback_errors,
         )
     if args.command == "verify-cards":
-        verify_reader = _verify_reader_client(args)
-        resolved_ver = resolve_verifier(args.verifier, reader=verify_reader)
+        resolved_ver = resolve_verifier(args.verifier, reader=_reader_client(args))
         return verify_corpus_cards(
             args.corpus,
             records_dir=args.records,

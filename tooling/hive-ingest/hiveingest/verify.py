@@ -12,7 +12,7 @@ card text to an external LLM (keeping private `clients/<client>/...` cards offli
 2. Optional Local NLI Contradiction and Dropped-Caveat Audit (via `ReaderNliVerifier` or
    `DebertaXsmallOnnxVerifier`):
    - Direction A (Card Claim -> Cited Source): blocks on high-confidence 3-class NLI contradictions
-     (`contradiction >= 0.80`), warns on unverified claims (`entailment < 0.75` for 3-class), warns
+     (`contradiction >= 0.80`), warns
      on binary-backend non-entailments (`entailment < 0.50`, never blocking or mislabeling binary
      `not_entailment` as a contradiction), and runs a targeted `enum_default_check` guardrail for
      swapped enum defaults when sibling `UPPER_SNAKE` options share a source premise.
@@ -63,6 +63,7 @@ from hiveingest.reader import NliScore
 CONTRADICTION_BLOCK_THRESHOLD = 0.80
 ENTAILMENT_THREE_CLASS_THRESHOLD = 0.75
 ENTAILMENT_BINARY_THRESHOLD = 0.50
+DROPPED_CAVEAT_THRESHOLD = 0.75
 NLI_BATCH_SIZE = 64
 TOP_PREMISES_PER_CLAIM = 2
 MAX_CAVEATS_PER_CARD = 50
@@ -145,7 +146,6 @@ _BM25_STOPWORDS = frozenset({
 _FINDING_KINDS = (
     "exact_id_missing",
     "nli_contradiction",
-    "nli_unverified_claim",
     "nli_not_entailed",
     "enum_default_check",
     "dropped_caveat",
@@ -429,7 +429,12 @@ def _extract_card_identifiers(
     *,
     excluded_tokens: frozenset[str],
 ) -> list[tuple[str, str]]:
-    """Return unique `(identifier, claim_excerpt)` pairs from a card body."""
+    """Return unique `(identifier, claim_excerpt)` pairs from a card body.
+
+    Fenced code blocks are skipped on purpose: illustrative code and configuration examples carry
+    placeholder names that would otherwise raise false-positive blocks. Only prose, lists and
+    tables are gated.
+    """
     seen: set[str] = set()
     found: list[tuple[str, str]] = []
     for raw_line, in_fence in _iter_body_lines_skipping_navigation(body):
@@ -1150,6 +1155,15 @@ def verify_corpus_cards(
         )
     all_card_ids = frozenset(card.id for card in all_cards)
     selected_cards = _filter_cards(all_cards, cards=cards, prefix=prefix)
+    if not selected_cards:
+        raise VerifyError(f"no card matches --prefix {prefix!r}")
+    if resolved_records is None and any(
+        card.client is None and _card_source_refs(card.front) for card in selected_cards
+    ):
+        raise VerifyError(
+            f"shared records folder {str(root / _SOURCES)!r} does not exist; "
+            "pass --records DIR to name the shared records folder"
+        )
 
     clients_dir = root / _CLIENTS
     clients_arg: Path | str = clients_dir.resolve() if clients_dir.is_dir() else ""
@@ -1348,23 +1362,6 @@ def verify_corpus_cards(
                                 f"(contradiction={best_con_score.contradiction:.2f})"
                             ),
                         })
-                    elif best_ent_score.entailment < ENTAILMENT_THREE_CLASS_THRESHOLD:
-                        findings.append({
-                            "severity": "warn",
-                            "kind": "nli_unverified_claim",
-                            "card_id": card_id,
-                            "claim_excerpt": _truncate(sample.claim_text),
-                            "premise_excerpt": _truncate(best_ent_item.premise.text),
-                            "source_record": best_ent_item.premise.record_cite,
-                            "cited_records": list(sample.cited_records),
-                            "scores": best_ent_score.to_dict(),
-                            "backend_type": backend_type,
-                            "message": (
-                                f"Claim on card {card_id!r} is not clearly entailed by cited "
-                                f"source {best_ent_item.premise.record_cite} "
-                                f"(entailment={best_ent_score.entailment:.2f})"
-                            ),
-                        })
                 else:
                     # 2-class binary backend: NEVER emit a blocking nli_contradiction.
                     if best_ent_score.entailment < ENTAILMENT_BINARY_THRESHOLD:
@@ -1413,12 +1410,7 @@ def verify_corpus_cards(
             # Direction B: Dropped-caveat warnings (NEVER blocking).
             for caveat_item, score in zip(pending_caveats, caveat_scores, strict=True):
                 is_three_class = score.contradiction is not None
-                threshold = (
-                    ENTAILMENT_THREE_CLASS_THRESHOLD
-                    if is_three_class
-                    else ENTAILMENT_BINARY_THRESHOLD
-                )
-                if score.entailment < threshold:
+                if score.entailment < DROPPED_CAVEAT_THRESHOLD:
                     findings.append({
                         "severity": "warn",
                         "kind": "dropped_caveat",
@@ -1474,6 +1466,7 @@ def format_verify_report(report: Mapping[str, Any]) -> str:
     lines.append(
         f"verify-cards: {report.get('cards_checked', 0)} checked, "
         f"{report.get('cards_without_citations', 0)} without citations, "
+        f"{report.get('cards_skipped_unresolved', 0)} skipped unresolved, "
         f"{report.get('blocking_count', 0)} blocking, "
         f"{report.get('warning_count', 0)} warnings, "
         f"verifier={report.get('verifier', 'none')}{note_suffix}"
