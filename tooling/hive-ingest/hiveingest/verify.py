@@ -55,6 +55,7 @@ from hivegen.records import (
     _normalize_spaced_identifiers,
     parse_id,
     record_roots,
+    require_shared_records,
 )
 
 from hiveingest.local_ml import NliVerifier, ResolvedVerifier
@@ -1130,6 +1131,18 @@ def _run_nli_batched(
     return scores
 
 
+def _require_shared_records(root: Path, resolved_records: Path | None) -> None:
+    if resolved_records is None:
+        raise VerifyError(
+            f"shared records folder {str(root / _SOURCES)!r} does not exist; "
+            "pass --records DIR to name the shared records folder"
+        )
+    try:
+        require_shared_records(resolved_records, "--records")
+    except ValueError as error:
+        raise VerifyError(str(error)) from error
+
+
 def verify_corpus_cards(
     corpus_root: str | Path,
     *,
@@ -1157,13 +1170,6 @@ def verify_corpus_cards(
     selected_cards = _filter_cards(all_cards, cards=cards, prefix=prefix)
     if not selected_cards:
         raise VerifyError(f"no card matches --prefix {prefix!r}")
-    if resolved_records is None and any(
-        card.client is None and _card_source_refs(card.front) for card in selected_cards
-    ):
-        raise VerifyError(
-            f"shared records folder {str(root / _SOURCES)!r} does not exist; "
-            "pass --records DIR to name the shared records folder"
-        )
 
     clients_dir = root / _CLIENTS
     clients_arg: Path | str = clients_dir.resolve() if clients_dir.is_dir() else ""
@@ -1204,6 +1210,8 @@ def verify_corpus_cards(
                 if record_id.anchor is not None:
                     element = version.element(record_id.anchor)
             except (Unresolved, RecordError) as error:
+                if isinstance(error, Unresolved):
+                    _require_shared_records(root, resolved_records)
                 findings.append({
                     "severity": "warn",
                     "kind": "unresolved_citation",

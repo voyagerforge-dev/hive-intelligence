@@ -162,9 +162,11 @@ external LLMs:
   lists, and tables are checked. Cards with no cited source records are skipped and counted in
   `cards_without_citations`. Cards whose citations all fail to resolve are counted in
   `cards_skipped_unresolved`, which the summary line shows.
-- **Refusals (exit `1`):** `--card` or `--prefix` that matches no card, and a run over cited concept
-  cards where `--records` is omitted and `<corpus>/sources` does not exist. Pass `--records DIR`
-  to name the shared records folder.
+- **Refusals (exit `1`):** `--card` or `--prefix` that matches no card. Also any selected card
+  (concept or client) whose citation cannot resolve while the shared records folder is missing
+  (`--records` omitted and `<corpus>/sources` absent) or holds no record. Pass `--records DIR`
+  to name the folder that holds `<product>/doc|mapping|table|diagram` records. A client card that
+  cites only its own `clients/<client>/` records needs no shared folder.
 - **Optional NLI Audit (`--verifier auto|reader|local-ml|none`, default `auto`):**
   - `auto` uses `hive-reader` (`/v1/text/verify`) when `--reader-url` advertises `verify`, else
     uses `vf-hive-ingest[local-ml]` only when its pinned ONNX weights are already cached locally

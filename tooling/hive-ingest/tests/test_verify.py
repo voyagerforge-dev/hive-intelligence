@@ -1143,10 +1143,53 @@ def test_verify_cards_refuses_when_it_would_verify_nothing(
     assert "--records" in capsys.readouterr().err
 
     (root / "records").mkdir()
-    report = verify_corpus_cards(root, records_dir=root / "records", verifier_mode="none")
+    with pytest.raises(VerifyError, match="holds no record"):
+        verify_corpus_cards(root, records_dir=root / "records", verifier_mode="none")
+    (root / "sources").mkdir()
+    with pytest.raises(VerifyError, match="holds no record"):
+        verify_corpus_cards(root, verifier_mode="none")
+    assert main(["verify-cards", str(root), "--verifier", "none"]) == 1
+    assert "holds no record" in capsys.readouterr().err
+
+    _write_doc_record(
+        root / "sources" / "widgets", "widgets/doc/other", "v1", "Other", "# Other {#overview}\n"
+    )
+    report = verify_corpus_cards(root, verifier_mode="none")
     assert report["cards_checked"] == 0
     assert report["cards_skipped_unresolved"] == 1
     assert "1 skipped unresolved" in format_verify_report(report)
+
+
+def test_client_cards_need_shared_records_only_when_they_cite_them(tmp_path: Path):
+    root = tmp_path / "corpus"
+    acme_cite = _write_doc_record(
+        root / "clients" / "acme",
+        "acme/doc/site-config",
+        "v1",
+        "Site Config",
+        "# Site Config {#overview}\n\nSite override uses `ACME_CUSTOM_HOOK`.\n",
+    )
+    c.memory(
+        root,
+        "clients/acme/memory/m01-own",
+        "Uses `ACME_CUSTOM_HOOK`.\n",
+        title="Own",
+        sources=[acme_cite],
+    )
+    c.memory(
+        root,
+        "clients/acme/memory/m02-shared",
+        "Uses `SHARED_QUEUE_IN`.\n",
+        title="Shared",
+        sources=["widgets/doc/core@v1"],
+    )
+
+    report = verify_corpus_cards(root, cards=["clients/acme/memory/m01-own"], verifier_mode="none")
+    assert report["cards_checked"] == 1
+    assert report["findings"] == []
+
+    with pytest.raises(VerifyError, match="--records"):
+        verify_corpus_cards(root, prefix="clients/acme/", verifier_mode="none")
 
 
 def test_exact_id_gate_skips_fenced_code_but_blocks_invented_prose_identifiers(tmp_path: Path):
