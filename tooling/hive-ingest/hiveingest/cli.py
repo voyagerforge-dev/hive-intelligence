@@ -375,6 +375,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
             max_docs=args.max_docs,
             embedder=resolved.embedder,
             embedder_label=resolved.label,
+            embedder_fallback_errors=resolved.fallback_errors,
         )
     if args.command == "build-reference":
         return build_reference(args.sources, args.out)

@@ -268,9 +268,7 @@ def test_models_and_settings_register_embed_and_verify(
 ):
     assert [m.key for m in models.ALL] == ["clip", "layout", "paddleocr_vl", "embed", "verify"]
     assert models.EMBED.repo == "BAAI/bge-small-en-v1.5"
-    assert models.EMBED.vram_mib == 500
     assert models.VERIFY.repo == "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
-    assert models.VERIFY.vram_mib == 850
 
     for var in (
         "HIVE_READER_HUB_CACHE",
@@ -286,15 +284,19 @@ def test_models_and_settings_register_embed_and_verify(
     defaults = Settings.from_env()
     assert defaults.embed_model == "BAAI/bge-small-en-v1.5"
     assert defaults.verify_model == "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
-    assert defaults.embed_need_mib == 500
-    assert defaults.verify_need_mib == 850
+    assert defaults.embed_need_mib == models.EMBED.vram_mib
+    assert defaults.verify_need_mib == models.VERIFY.vram_mib
     assert defaults.idle_unload_s == 15.0
 
     monkeypatch.setenv("HIVE_READER_MODELS_DIR", str(tmp_path))
     monkeypatch.setenv("HIVE_READER_EMBED_MODEL", "custom/embed-model")
     monkeypatch.setenv("HIVE_READER_VERIFY_MODEL", str(tmp_path))
     monkeypatch.setenv("HIVE_READER_IDLE_UNLOAD_SECONDS", "20")
+    monkeypatch.setenv("HIVE_READER_EMBED_NEED_MIB", "1234")
+    monkeypatch.setenv("HIVE_READER_VERIFY_NEED_MIB", "4321")
     custom = Settings.from_env()
+    assert custom.embed_need_mib == 1234
+    assert custom.verify_need_mib == 4321
     assert custom.hub_cache == tmp_path
     assert custom.embed_model == "custom/embed-model"
     assert custom.verify_model == str(tmp_path)

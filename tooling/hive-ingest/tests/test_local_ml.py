@@ -320,7 +320,7 @@ def test_resolve_verifier_fallback_chain_and_explicit_refusals(monkeypatch):
 
 
 @contextlib.contextmanager
-def _fake_reader_http_server(*, embed_enabled: bool = True):
+def _fake_reader_http_server(*, embed_enabled: bool = True, embed_busy: bool = False):
     embed_calls: list[list[str]] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -368,6 +368,9 @@ def _fake_reader_http_server(*, embed_enabled: bool = True):
             if self.path == "/v1/text/embed" and embed_enabled:
                 texts = payload["texts"]
                 embed_calls.append(list(texts))
+                if embed_busy:
+                    self._send_json(503, {"detail": "embed needs 500 MiB"})
+                    return
                 # Deterministic topic-aligned unit vectors for synthetic billing/alerting/caching docs.
                 vectors: list[list[float]] = []
                 for text in texts:
@@ -515,3 +518,72 @@ def test_plan_splits_cli_and_mcp_use_reader_embedder_fallback_and_persist_zero_e
     # Corpus and jobs directory remain untouched (zero embeddings persisted anywhere on disk).
     assert _snapshot_tree(root) == before_corpus
     assert _snapshot_tree(store.directory) == {}
+
+
+def test_plan_splits_auto_falls_back_to_tfidf_when_backend_fails_at_embed_time(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("HIVE_READER_URL", raising=False)
+    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
+    store = JobStore(tmp_path / "jobs")
+    root = tmp_path / "corpus"
+    _build_over_cap_corpus(root)
+    jobs = ["--jobs-dir", str(store.directory)]
+
+    with _fake_reader_http_server(embed_enabled=True, embed_busy=True) as (url, embed_calls):
+        # The reader advertises `embed` but answers 503: auto degrades to TF-IDF, loudly labelled.
+        assert main([*jobs, "--reader-url", url, "plan-splits", str(root), "--scope", "widgets"]) == 0
+        auto_out = json.loads(capsys.readouterr().out)
+        assert len(embed_calls) == 1
+        assert auto_out["embedder"].startswith("tfidf (fell back from reader:")
+        assert auto_out["plans"][0]["method"] == "tfidf_ward"
+        assert len(auto_out["plans"][0]["children"]) == 3
+
+        _, (mcp_auto,) = drive(
+            store.directory,
+            [("plan_splits", {"corpus": str(root), "scope": "widgets"})],
+            "--reader-url",
+            url,
+        )
+        assert mcp_auto == auto_out
+
+        # The explicit `reader` mode keeps failing loudly instead of degrading.
+        assert (
+            main([
+                *jobs, "--reader-url", url, "plan-splits", str(root),
+                "--scope", "widgets", "--embedder", "reader",
+            ])
+            == 1
+        )
+        assert capsys.readouterr().err
+
+
+def test_plan_splits_auto_local_ml_load_failure_falls_back_to_tfidf(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("HIVE_READER_URL", raising=False)
+    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
+
+    def offline(self: Any) -> None:
+        raise local_ml.LocalMlUnavailable("model download failed: offline")
+
+    monkeypatch.setattr(local_ml.BgeSmallOnnxEmbedder, "_ensure_loaded", offline)
+    store = JobStore(tmp_path / "jobs")
+    root = tmp_path / "corpus"
+    _build_over_cap_corpus(root)
+    jobs = ["--jobs-dir", str(store.directory)]
+
+    assert main([*jobs, "plan-splits", str(root), "--scope", "widgets"]) == 0
+    auto_out = json.loads(capsys.readouterr().out)
+    assert auto_out["embedder"].startswith("tfidf (fell back from ")
+    assert "offline" in auto_out["embedder"]
+    assert auto_out["plans"][0]["method"] == "tfidf_ward"
+
+    assert main([*jobs, "plan-splits", str(root), "--scope", "widgets", "--embedder", "local-ml"]) == 1
+    assert "offline" in capsys.readouterr().err

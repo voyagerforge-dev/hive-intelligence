@@ -237,18 +237,23 @@ def test_a_model_that_cannot_run_answers_503(error: Exception, retry_after: str 
 
 
 def test_text_embed_contract_auth_and_validation():
-    with client(docling_serve([]), api_key="s3cret") as api:
+    embed = FakeEmbed()
+    with client(docling_serve([]), api_key="s3cret", embed=embed) as api:
         assert api.post("/v1/text/embed", json={"texts": ["alpha"]}).status_code == 401
+        assert embed.seen == []
         headers = {"X-Api-Key": "s3cret"}
         resp = api.post("/v1/text/embed", json={"texts": ["alpha", "beta text"]}, headers=headers)
         assert resp.status_code == 200
-        body = resp.json()
-        assert body["model"] == EMBED.version
-        assert body["dim"] == 3
-        assert len(body["embeddings"]) == 2
-        for vec in body["embeddings"]:
-            norm_sq = sum(x * x for x in vec)
-            assert abs(norm_sq - 1.0) < 1e-6
+        # The route hands the texts to the service unchanged and returns its payload as is.
+        assert embed.seen == [["alpha", "beta text"]]
+        assert resp.json() == {
+            "model": EMBED.version,
+            "dim": 3,
+            "embeddings": [
+                pytest.approx([6.0 / 37.25**0.5, 1.0 / 37.25**0.5, 0.5 / 37.25**0.5]),
+                pytest.approx([10.0 / 101.25**0.5, 1.0 / 101.25**0.5, 0.5 / 101.25**0.5]),
+            ],
+        }
 
         assert api.post("/v1/text/embed", json={"texts": []}, headers=headers).status_code == 422
         too_many = ["x"] * (MAX_BATCH_TEXTS + 1)
@@ -260,21 +265,23 @@ def test_text_embed_contract_auth_and_validation():
 
 
 def test_text_verify_contract_auth_and_validation():
-    with client(docling_serve([]), api_key="s3cret") as api:
+    verify = FakeVerify()
+    with client(docling_serve([]), api_key="s3cret", verify=verify) as api:
         pair = {
             "premise": "Default timeout is 30 seconds.",
             "hypothesis": "Timeout defaults to 30s.",
         }
         assert api.post("/v1/text/verify", json={"pairs": [pair]}).status_code == 401
+        assert verify.seen == []
         headers = {"X-Api-Key": "s3cret"}
         resp = api.post("/v1/text/verify", json={"pairs": [pair]}, headers=headers)
         assert resp.status_code == 200
-        body = resp.json()
-        assert body["model"] == VERIFY.version
-        assert len(body["scores"]) == 1
-        score = body["scores"][0]
-        assert set(score) == {"entailment", "neutral", "contradiction"}
-        assert abs(sum(score.values()) - 1.0) < 1e-6
+        # The route hands the pairs to the service unchanged and returns its payload as is.
+        assert verify.seen == [[(pair["premise"], pair["hypothesis"])]]
+        assert resp.json() == {
+            "model": VERIFY.version,
+            "scores": [{"entailment": 0.9, "neutral": 0.07, "contradiction": 0.03}],
+        }
 
         assert api.post("/v1/text/verify", json={"pairs": []}, headers=headers).status_code == 422
         too_many = [pair] * (MAX_BATCH_PAIRS + 1)

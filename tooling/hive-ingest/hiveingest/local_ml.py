@@ -72,6 +72,7 @@ class ResolvedEmbedder:
 
     embedder: Embedder | None
     label: str
+    fallback_errors: tuple[type[Exception], ...] = ()
 
 
 def local_ml_available() -> bool:
@@ -554,8 +555,10 @@ def resolve_embedder(
 ) -> ResolvedEmbedder:
     """Resolve an embedder backend (`auto`, `reader`, `local-ml`, or `tfidf`).
 
-    Explicit modes (`reader`, `local-ml`) fail clearly when unavailable; `auto` resolves
-    `reader` -> `local-ml` -> deterministic `tfidf` without silent errors on explicit overrides.
+    Explicit modes (`reader`, `local-ml`) fail clearly when unavailable, at resolution and at
+    embed time. `auto` resolves `reader` -> `local-ml` -> deterministic `tfidf`, and its result
+    names `LocalMlError` in `fallback_errors` so a backend that fails at embed time degrades to
+    TF-IDF instead of aborting the plan.
     """
     selected = mode.strip().lower()
     if selected not in EMBEDDER_MODES:
@@ -620,7 +623,9 @@ def resolve_embedder(
             auto_caps = None
         if auto_caps is not None and auto_caps.unified and auto_caps.embed:
             adapter = ReaderEmbedder(client, model_id=auto_caps.versions.get("embed"))
-            return ResolvedEmbedder(embedder=adapter, label=adapter.backend_label)
+            return ResolvedEmbedder(
+                embedder=adapter, label=adapter.backend_label, fallback_errors=(LocalMlError,)
+            )
 
     if local_ml_available():
         local_emb = BgeSmallOnnxEmbedder(
@@ -628,7 +633,9 @@ def resolve_embedder(
             cache_dir=cache_dir,
             local_files_only=local_files_only,
         )
-        return ResolvedEmbedder(embedder=local_emb, label=local_emb.backend_label)
+        return ResolvedEmbedder(
+            embedder=local_emb, label=local_emb.backend_label, fallback_errors=(LocalMlError,)
+        )
 
     return ResolvedEmbedder(embedder=None, label="tfidf")
 

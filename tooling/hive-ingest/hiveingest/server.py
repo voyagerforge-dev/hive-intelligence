@@ -318,6 +318,7 @@ def build_server(store: JobStore, reader: DoclingReader,
                 max_docs=max_docs,
                 embedder=resolved.embedder,
                 embedder_label=resolved.label,
+                embedder_fallback_errors=resolved.fallback_errors,
             )
 
         return await anyio.to_thread.run_sync(_plan)
