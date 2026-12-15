@@ -114,7 +114,7 @@ over the scoped candidate set with zero model calls:
 ## Records
 
 Exact extracted source records live under `RECORDS_DIR/<product>/` (shared) and
-`CLIENTS_DIR/<client>/records/` (client-scoped). Record IDs have the form
+`CLIENTS_DIR/<client>/` (client-scoped, with `documents/`, `mappings/`, `tables/` and `diagrams/` directly under it). Record IDs have the form
 `<namespace>/<doc|mapping|table|diagram>/<name>@<version>[#<element>]`.
 
 - `find_records` searches record text and metadata within the active scope.

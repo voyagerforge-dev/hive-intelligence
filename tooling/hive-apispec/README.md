@@ -19,7 +19,7 @@ and masking secrets. A run fails when it cannot read an operation or a schema, o
 differs from its source.
 
 **Full documentation: [docs/reference/hive-ingest.md#api-specifications](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md#api-specifications)**, which covers the commands,
-the records, the gate and the plug-in seam.
+the output layout, the gate and the plug-in seam.
 
 ## Install
 

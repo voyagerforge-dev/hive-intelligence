@@ -57,7 +57,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | Page extracted shapes and pictures of a job |
 | `pictures <job> [--limit N]` | List waiting pictures with their local `view` paths for transcription |
 | `transcribe <job> <file.json>` | Submit picture transcriptions from a JSON list |
-| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder, for example `concepts/<product>` |
+| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`) |
 
 ### 4. Corpus gaps, placement, typed links, and splits
 
@@ -137,10 +137,15 @@ calls and no `config.py`. Run `hiveapispec <command> --help` for full details.
 
 ```bash
 hiveapispec build --src <specs-dir> --out <concepts>/<product> --product <product> \
-  [--id-prefix <product>/api] [--plugin <rules.py>]
+  --id-prefix <product> [--plugin <rules.py>]
 hiveapispec check --src <specs-dir> --out <concepts>/<product> [--plugin <rules.py>]
 ```
 
+- **Layout:** `--out` is the parent of `db/`, and `--id-prefix` is its id below `concepts/`. Use
+  `--out concepts/<product> --id-prefix <product>` so `find_db_objects` finds the manifest and
+  `get_card` loads the ids. The default prefix `<product>/api` gives ids that resolve to no file.
+  `hiveapispec` replaces `db/` whole and refuses one it did not write, so use this layout for an
+  API-only product, not one that also holds `hivedbparse` output.
 - **Strict round-trip gate:** `build` and `check` verify every parsed operation, schema, and key
   round-trips cleanly; any unparsed item or residual key fails the run.
 - **Credential scrubbing:** Removes credentials from auth blocks/headers and masks secrets in text.

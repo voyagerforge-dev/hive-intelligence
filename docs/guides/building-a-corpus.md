@@ -47,7 +47,7 @@ hiveingest settle <job-id> <decision-id> <choice> --reason "..."
 hiveingest --reader-url http://127.0.0.1:5002 extract <job-id> --namespace <product>
 hiveingest extract-sheets <job-id> --namespace <product>
 hiveingest --reader-url http://127.0.0.1:5002 diagrams <job-id> --namespace <product>
-hiveingest apispec <job-id> --out /path/to/corpus/concepts/<product> --product <product>
+hiveingest apispec <job-id> --out /path/to/corpus/concepts/<product> --product <product> --id-prefix <product>
 ```
 
 `extract` converts Word, PowerPoint, PDF, HTML, Markdown, and text files into exact records,
@@ -141,9 +141,15 @@ Parse OpenAPI 3, JSON Schema, XSD, WSDL, and Postman collections standalone (or 
 `hiveingest apispec`):
 
 ```bash
-hiveapispec build --src /path/to/specs --out /path/to/corpus/concepts/<product> --product <product>
+hiveapispec build --src /path/to/specs --out /path/to/corpus/concepts/<product> --product <product> --id-prefix <product>
 hiveapispec check --src /path/to/specs --out /path/to/corpus/concepts/<product>
 ```
+
+`--out` is the product folder (the parent of `db/`), and `--id-prefix` must be that folder's id
+below `concepts/`. Without `--id-prefix` the default is `<product>/api`, record ids then name a
+path that does not exist, and `get_card` cannot load what `find_db_objects` lists. Use this layout
+only for a product that holds API specifications and no DDL: `hiveapispec` replaces `db/` whole and
+refuses a `db/` that `hivedbparse` wrote.
 
 `hiveapispec` strips and masks credentials, runs a strict round-trip verification gate, and refuses
 to publish if any key or operation is left unparsed.
