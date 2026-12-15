@@ -363,15 +363,18 @@ class BgeSmallOnnxEmbedder:
                 encodings = self._tokenizer.encode_batch(batch)
                 feeds = _build_feeds(self._session, encodings)
                 outputs = self._session.run(None, feeds)
-                raw = _to_nested_list(outputs[0])
-                if not isinstance(raw, list) or len(raw) != len(batch):
+                hidden = outputs[0]
+                if getattr(hidden, "ndim", None) != 3:
+                    raise LocalMlError(
+                        "ONNX embedder output must be 3D [batch, seq, dim] token embeddings"
+                    )
+                rows = _to_nested_list(hidden[:, 0, :])
+                if not isinstance(rows, list) or len(rows) != len(batch):
                     raise LocalMlError("ONNX embedder returned unexpected output batch size")
-                for row in raw:
-                    if not (isinstance(row, list) and row and isinstance(row[0], list) and row[0]):
-                        raise LocalMlError(
-                            "ONNX embedder output must be 3D [batch, seq, dim] token embeddings"
-                        )
-                    embeddings.append(_l2_normalize(row[0]))
+                for row in rows:
+                    if not (isinstance(row, list) and row):
+                        raise LocalMlError("ONNX embedder returned an empty embedding row")
+                    embeddings.append(_l2_normalize(row))
         return embeddings
 
 

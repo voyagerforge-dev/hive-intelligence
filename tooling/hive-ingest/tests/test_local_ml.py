@@ -35,6 +35,32 @@ def _numpy_stub(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+class _FakeClsRows:
+    ndim = 2
+
+    def __init__(self, rows: list[list[float]]) -> None:
+        self._rows = rows
+
+    def tolist(self) -> list[list[float]]:
+        return self._rows
+
+
+class _FakeHiddenState:
+    """A `[batch, seq, dim]` ONNX output that refuses to be converted whole."""
+
+    ndim = 3
+
+    def __init__(self, data: list[list[list[float]]]) -> None:
+        self._data = data
+
+    def __getitem__(self, index: Any) -> _FakeClsRows:
+        assert index == (slice(None), 0, slice(None))
+        return _FakeClsRows([row[0] for row in self._data])
+
+    def tolist(self) -> list[Any]:
+        raise AssertionError("the full hidden state must not be converted to Python lists")
+
+
 class _FakeEncoding:
     def __init__(self, ids: list[int], mask: list[int] | None = None, types: list[int] | None = None):
         self.ids = ids
@@ -184,8 +210,8 @@ def test_bge_small_onnx_embedder_cls_pooling_l2_norm_and_batching():
     session = _FakeOnnxSession(
         ["input_ids", "attention_mask", "token_type_ids"],
         outputs_by_call=[
-            [[[3.0, 4.0], [99.0, 99.0]], [[0.0, 0.0], [10.0, 10.0]]],
-            [[[0.0, 5.0], [7.0, 7.0]]],
+            _FakeHiddenState([[[3.0, 4.0], [99.0, 99.0]], [[0.0, 0.0], [10.0, 10.0]]]),
+            _FakeHiddenState([[[0.0, 5.0], [7.0, 7.0]]]),
         ],
     )
     emb = local_ml.BgeSmallOnnxEmbedder(batch_size=2, session=session, tokenizer=tok)
