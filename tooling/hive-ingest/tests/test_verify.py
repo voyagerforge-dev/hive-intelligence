@@ -327,7 +327,7 @@ def test_exact_id_gate_blocks_invented_wrong_case_and_prefix_trap_identifiers(
 # -- 2. 3-Class NLI Contradiction, Grounded & Unverified Claims ----------------------------------
 
 
-def test_three_class_nli_blocks_high_contradiction_warns_unverified_and_accepts_grounded(
+def test_three_class_nli_blocks_high_contradiction_and_accepts_grounded(
     tmp_path: Path,
 ):
     root = tmp_path / "corpus"
