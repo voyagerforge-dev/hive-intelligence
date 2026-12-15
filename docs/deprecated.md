@@ -10,7 +10,7 @@ release.
 |---|---|---|
 | [`hive-prep`](#hive-prep) | `vf-hive-prep` | [`hive-ingest`](reference/hive-ingest.md) (+ [`hive-reader`](../tooling/hive-reader/README.md)) |
 | [`hive-author`](#hive-author) | `vf-hive-author` | [Hive App connector](reference/hive-app.md#file-notes-through-an-assistant) |
-| [`hive-zendesk`](#hive-zendesk) | `vf-hive-zendesk` | File client notes and incidents through [Hive App](reference/hive-app.md#file-notes-through-an-assistant) |
+| [`hive-zendesk`](#hive-zendesk) and its issue journal | `vf-hive-zendesk` | File ongoing client notes as `memory` cards through [Hive App](reference/hive-app.md#file-notes-through-an-assistant); commit `issue` cards under `clients/<client>/issues/` directly in Git |
 | [`hive-gen` model stages](#hive-gen-model-stages) | `vf-hive-gen` | [`hive-ingest`](reference/hive-ingest.md) + [Hive App](reference/hive-app.md#file-notes-through-an-assistant) |
 
 ## hive-prep
@@ -51,10 +51,12 @@ submissions using a repository-scoped token.
 
 Support-ticket importer (`hivezendesk`) that fetched closed client tickets from a connector,
 distilled `issue` cards under `clients/<client>/issues/`, and relinked them to shared concepts.
+This workflow was also called the **issue journal** (formerly `docs/guides/issue-journal.md`).
 
-- **Why deprecated:** Support notes and client learnings are now filed directly through the
+- **Why deprecated:** Ongoing client notes are now filed as `memory` cards through the
   [Hive App connector](reference/hive-app.md#file-notes-through-an-assistant) and reviewed in
-  Notes. Existing `issue` cards remain readable by `hive-serve`.
+  Notes. Commit `issue` cards under `clients/<client>/issues/` directly in Git. Existing `issue`
+  cards remain readable by `hive-serve`.
 - **Key legacy settings:** `CONNECTOR_BASE` (required), `CONNECTOR_API_KEY`, `CORPUS_PROFILE`
   (exported, for `linking` section), `BIFROST_BASE`, `BIFROST_API_KEY`, `BIFROST_TEMPERATURE`,
   `DISTILL_MODEL` (required unless `--model` passed), `RERANK_MODEL` (`minimax/minimax-m3`),

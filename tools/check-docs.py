@@ -45,7 +45,7 @@ What it checks, and why each exists:
   removed legacy package docs, and deprecated tool headings belong only in
   `docs/deprecated.md` (and the `README.md` table).
 - **Page-size budgets warn against sprawl.** Files under `docs/` warn above 350 lines and
-  `README.md` warns above 160 lines (pass `--strict-budgets` to fail on warnings).
+  `README.md` warns above 160 lines. A warning never changes the exit status.
 
 Exit status is non-zero with a one-line-per-problem report. Run from the repository root:
 
@@ -53,7 +53,6 @@ Exit status is non-zero with a one-line-per-problem report. Run from the reposit
 """
 from __future__ import annotations
 
-import argparse
 import re
 from pathlib import Path
 
@@ -77,7 +76,6 @@ _RELEASED_RE = re.compile(r"^RELEASED_PACKAGES=\((.*)\)$", re.MULTILINE)
 # Soft page-size budgets to catch PR-by-PR doc sprawl early.
 DOCS_LINE_BUDGET = 350
 README_LINE_BUDGET = 160
-BUDGET_OVERRIDES: dict[str, int] = {}
 # Active-vs-deprecated isolation patterns.
 _REMOVED_DEPRECATED_DOCS = ("hive-prep.md", "hive-author.md", "hive-zendesk.md", "issue-journal.md")
 _DEPRECATED_TOOL_HEADING_RE = re.compile(r"\b(?:hive-?(?:prep|author|zendesk))\b", re.IGNORECASE)
@@ -499,14 +497,13 @@ def check_doc_budgets() -> list[str]:
     targets: list[tuple[Path, int]] = []
     readme = ROOT / "README.md"
     if readme.is_file():
-        targets.append((readme, BUDGET_OVERRIDES.get("README.md", README_LINE_BUDGET)))
+        targets.append((readme, README_LINE_BUDGET))
     docs_dir = ROOT / "docs"
     if docs_dir.is_dir():
         for md in sorted(docs_dir.rglob("*.md")):
             if ".venv" in md.parts:
                 continue
-            rel = md.relative_to(ROOT).as_posix()
-            targets.append((md, BUDGET_OVERRIDES.get(rel, DOCS_LINE_BUDGET)))
+            targets.append((md, DOCS_LINE_BUDGET))
     for md, limit in targets:
         count = len(md.read_text().splitlines())
         if count > limit:
@@ -516,14 +513,7 @@ def check_doc_budgets() -> list[str]:
     return warnings
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Repository-surface checks for Hive docs.")
-    parser.add_argument(
-        "--strict-budgets",
-        action="store_true",
-        help="fail if any doc exceeds its line-count budget",
-    )
-    args = parser.parse_args(argv)
+def main() -> int:
     packages = _released_packages()
     version = _engine_version(packages)
     checks = {
@@ -535,9 +525,6 @@ def main(argv: list[str] | None = None) -> int:
         "env examples": check_env_examples(),
         "deprecated isolation": check_deprecated_isolation(),
     }
-    budget_warnings = check_doc_budgets()
-    if args.strict_budgets:
-        checks["doc budgets"] = budget_warnings
     failures = 0
     for name, problems in checks.items():
         if problems:
@@ -545,8 +532,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name}:")
             for p in problems:
                 print(f"  - {p}")
-    if not args.strict_budgets and budget_warnings:
-        print("doc budget warnings (non-fatal; pass --strict-budgets to enforce):")
+    budget_warnings = check_doc_budgets()
+    if budget_warnings:
+        print("doc budget warnings (non-fatal):")
         for w in budget_warnings:
             print(f"  - {w}")
     if failures:

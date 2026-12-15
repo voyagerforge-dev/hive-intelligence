@@ -606,15 +606,3 @@ def test_doc_budgets_flags_oversized_readme_and_docs(checker, tmp_path):
     assert any("README.md: 161 lines exceeds budget of 160" in w for w in warnings)
     assert any("docs/guides/big.md: 351 lines exceeds budget of 350" in w for w in warnings)
     assert not any("small.md" in w for w in warnings)
-
-
-def test_doc_budgets_respects_overrides(checker, tmp_path):
-    _write(
-        tmp_path,
-        {
-            "README.md": "line\n" * 160,
-            "docs/reference/long.md": "line\n" * 380,
-        },
-    )
-    checker.BUDGET_OVERRIDES = {"docs/reference/long.md": 400}
-    assert checker.check_doc_budgets() == []
