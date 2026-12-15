@@ -67,6 +67,10 @@ flowchart TB
 Publication is **PyPI, wheels only, Trusted Publishing, zero API tokens**, triggered exclusively
 by a `push` event on a `refs/tags/v*` tag in `.github/workflows/release.yml`.
 
+- **Why not GitHub release attachments:** On a private repository, reading a release through the
+  GitHub API needs the fine-grained token permission *Contents (read)*. That is the same permission
+  that allows cloning the source, and no download-only permission exists. The option moves the
+  credential and does not remove it. For pure Python, the wheel is the source.
 - **Minimal artefacts:** Each wheel ships only `[tool.hatch.build.targets.wheel] packages` plus
   `LICENSE` and `NOTICE`. Tests, `.env.example`, and deployment files stay out of wheels (no sdists).
 - **One GitHub environment per distribution:** PyPI binds a Trusted Publisher to the 4-tuple

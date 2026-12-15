@@ -57,7 +57,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | Page extracted shapes and pictures of a job |
 | `pictures <job> [--limit N]` | List waiting pictures with their local `view` paths for transcription |
 | `transcribe <job> <file.json>` | Submit picture transcriptions from a JSON list |
-| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`) |
+| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`). For that layout pass `--id-prefix PROD`; the default gives ids that resolve to no file |
 
 ### 4. Corpus gaps, placement, typed links, and splits
 
