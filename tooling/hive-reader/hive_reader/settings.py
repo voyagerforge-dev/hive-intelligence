@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .models import CLIP, EMBED, LAYOUT, PADDLEOCR_VL, VERIFY
+
 
 def _float(name: str, default: float) -> float:
     return float(os.environ.get(name, default))
@@ -27,13 +29,16 @@ class Settings:
     layout_need_mib: int
     vlm_need_mib: int
     vlm_start_need_mib: int
+    embed_need_mib: int
+    verify_need_mib: int
     gpu_wait_s: float
     max_upload_bytes: int
 
     @classmethod
     def from_env(cls) -> Settings:
+        cache_raw = os.environ.get("HIVE_READER_HUB_CACHE", "").strip() or "/models/hub"
         return cls(
-            hub_cache=Path(os.environ.get("HIVE_READER_HUB_CACHE", "/models/hub")),
+            hub_cache=Path(cache_raw),
             docling_url=os.environ.get("HIVE_READER_DOCLING_URL", "http://docling:5001"),
             api_key_file=Path(
                 os.environ.get("HIVE_READER_API_KEY_FILE", "/run/hive-reader-secrets/api-key")
@@ -42,10 +47,12 @@ class Settings:
             vlm_port=int(os.environ.get("HIVE_READER_VLM_PORT", 8118)),
             vlm_gpu_memory_utilization=_float("HIVE_READER_VLM_GPU_MEMORY_UTILIZATION", 0.35),
             vlm_start_timeout_s=_float("HIVE_READER_VLM_START_TIMEOUT_SECONDS", 300),
-            clip_need_mib=int(os.environ.get("HIVE_READER_CLIP_NEED_MIB", 900)),
-            layout_need_mib=int(os.environ.get("HIVE_READER_LAYOUT_NEED_MIB", 1100)),
-            vlm_need_mib=int(os.environ.get("HIVE_READER_VLM_NEED_MIB", 3200)),
+            clip_need_mib=int(os.environ.get("HIVE_READER_CLIP_NEED_MIB", CLIP.vram_mib)),
+            layout_need_mib=int(os.environ.get("HIVE_READER_LAYOUT_NEED_MIB", LAYOUT.vram_mib)),
+            vlm_need_mib=int(os.environ.get("HIVE_READER_VLM_NEED_MIB", PADDLEOCR_VL.vram_mib)),
             vlm_start_need_mib=int(os.environ.get("HIVE_READER_VLM_START_NEED_MIB", 4600)),
+            embed_need_mib=int(os.environ.get("HIVE_READER_EMBED_NEED_MIB", EMBED.vram_mib)),
+            verify_need_mib=int(os.environ.get("HIVE_READER_VERIFY_NEED_MIB", VERIFY.vram_mib)),
             gpu_wait_s=_float("HIVE_READER_GPU_WAIT_SECONDS", 120),
             max_upload_bytes=int(os.environ.get("HIVE_READER_MAX_PICTURE_BYTES", 40 * 2**20)),
         )

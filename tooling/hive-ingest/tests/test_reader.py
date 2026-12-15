@@ -19,7 +19,7 @@ from hiveingest.docling import (
     LocalDocling,
 )
 from hiveingest.jobs import JobStore
-from hiveingest.reader import Capabilities, ReaderClient
+from hiveingest.reader import Capabilities, FeatureUnavailableError, ReaderClient
 from hiveingest.server import build_server
 from tests.doclingjson import Doc
 from tests.fake_docling import FakeServe, fake_local, serving
@@ -55,22 +55,34 @@ def _caps_body(
     docling: bool = True,
     clip: bool = True,
     paddleocr_vl: bool = True,
+    embed: bool | None = None,
+    verify: bool | None = None,
     docling_version: str = "2.156.0",
     api_version: str = "1",
 ) -> dict:
+    features: dict[str, bool] = {
+        "docling": docling,
+        "clip": clip,
+        "paddleocr_vl": paddleocr_vl,
+    }
+    versions: dict[str, str] = {
+        "docling": docling_version,
+        "clip": "openclip-vit-b-32-v1",
+        "paddleocr_vl": "paddleocr-vl-0.9b",
+        "layout": "pp-doclayout-l-v1",
+    }
+    if embed is not None:
+        features["embed"] = embed
+        if embed:
+            versions["embed"] = "BAAI/bge-small-en-v1.5@test"
+    if verify is not None:
+        features["verify"] = verify
+        if verify:
+            versions["verify"] = "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli@test"
     return {
         "api_version": api_version,
-        "features": {
-            "docling": docling,
-            "clip": clip,
-            "paddleocr_vl": paddleocr_vl,
-        },
-        "versions": {
-            "docling": docling_version,
-            "clip": "openclip-vit-b-32-v1",
-            "paddleocr_vl": "paddleocr-vl-0.9b",
-            "layout": "pp-doclayout-l-v1",
-        },
+        "features": features,
+        "versions": versions,
         "device": "cuda:0",
     }
 
@@ -366,3 +378,161 @@ def test_mcp_tools_never_expose_reader_url_or_api_key_parameters(tmp_path):
         assert "docling_url" not in props
         assert "reader_api_key_file" not in props
         assert "docling_api_key_file" not in props
+
+
+# -- v1.1 text ML endpoints (embed + verify) ------------------------------------------------------
+
+
+def test_reader_embed_texts_and_verify_pairs_batch_and_authenticate():
+    embed_batches: list[int] = []
+    verify_batches: list[int] = []
+    seen_keys: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_keys.append(request.headers.get("X-Api-Key"))
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(embed=True, verify=True))
+        if request.url.path == "/v1/text/embed":
+            payload = json.loads(request.content)
+            texts = payload["texts"]
+            embed_batches.append(len(texts))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "BAAI/bge-small-en-v1.5@test",
+                    "dim": 2,
+                    "embeddings": [[0.6, 0.8] for _ in texts],
+                },
+            )
+        if request.url.path == "/v1/text/verify":
+            payload = json.loads(request.content)
+            pairs = payload["pairs"]
+            verify_batches.append(len(pairs))
+            return httpx.Response(
+                200,
+                json={
+                    "model": "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli@test",
+                    "scores": [
+                        {"entailment": 0.91, "neutral": 0.06, "contradiction": 0.03}
+                        for _ in pairs
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    client = ReaderClient(
+        "http://reader.invalid",
+        api_key="ml-secret",
+        transport=httpx.MockTransport(handler),
+    )
+    caps = client.capabilities()
+    assert caps.embed is True and caps.verify is True
+    assert client.embed_texts([]) == []
+    assert client.verify_pairs([]) == []
+
+    # Exceed single-request batch limits to verify automatic chunking.
+    vectors = client.embed_texts([f"doc {i}" for i in range(260)])
+    assert len(vectors) == 260
+    assert embed_batches == [256, 4]
+    assert vectors[0] == [0.6, 0.8]
+
+    scores = client.verify_pairs([(f"p{i}", f"h{i}") for i in range(130)])
+    assert len(scores) == 130
+    assert verify_batches == [128, 2]
+    assert scores[0].entailment == 0.91
+    assert scores[0].neutral == 0.06
+    assert scores[0].contradiction == 0.03
+    assert scores[0].not_entailment == pytest.approx(0.09)
+    assert set(seen_keys) == {"ml-secret"}
+
+
+def test_reader_text_batches_stay_within_the_server_total_character_limit():
+    server_total_limit = 512_000  # hive-reader rejects a request above this with HTTP 422.
+    embed_sent: list[list[str]] = []
+    verify_sent: list[list[list[str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(embed=True, verify=True))
+        if request.url.path == "/v1/text/embed":
+            texts = json.loads(request.content)["texts"]
+            embed_sent.append(texts)
+            if sum(len(t) for t in texts) > server_total_limit:
+                return httpx.Response(422, json={"detail": "total text length too large"})
+            return httpx.Response(
+                200, json={"model": "m", "dim": 2, "embeddings": [[0.6, 0.8] for _ in texts]}
+            )
+        pairs = json.loads(request.content)["pairs"]
+        verify_sent.append([[p["premise"], p["hypothesis"]] for p in pairs])
+        if sum(len(p["premise"]) + len(p["hypothesis"]) for p in pairs) > server_total_limit:
+            return httpx.Response(422, json={"detail": "total pair length too large"})
+        return httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "scores": [
+                    {"entailment": 0.9, "neutral": 0.07, "contradiction": 0.03} for _ in pairs
+                ],
+            },
+        )
+
+    client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(handler))
+
+    texts = [f"{i:04d}" + "x" * 2_396 for i in range(240)]
+    assert len(client.embed_texts(texts)) == 240
+    assert [t for batch in embed_sent for t in batch] == texts
+    assert len(embed_sent) > 1
+    assert all(sum(len(t) for t in batch) <= server_total_limit for batch in embed_sent)
+
+    pairs = [("p" * 2_000 + f"{i:04d}", "h" * 3_000) for i in range(120)]
+    assert len(client.verify_pairs(pairs)) == 120
+    assert [tuple(pair) for batch in verify_sent for pair in batch] == pairs
+    assert len(verify_sent) > 1
+    assert all(
+        sum(len(a) + len(b) for a, b in batch) <= server_total_limit for batch in verify_sent
+    )
+
+
+def test_reader_text_endpoints_handle_v1_0_missing_feature_and_404_gracefully():
+    def v1_0_caps(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body())
+        return httpx.Response(404)
+
+    v1_0 = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(v1_0_caps))
+    assert v1_0.capabilities().embed is False
+    assert v1_0.capabilities().verify is False
+    with pytest.raises(FeatureUnavailableError, match="feature 'embed' is not available"):
+        v1_0.embed_texts(["alpha"])
+    with pytest.raises(FeatureUnavailableError, match="feature 'verify' is not available"):
+        v1_0.verify_pairs([("p", "h")])
+
+    # Even if capabilities advertised embed/verify, an HTTP 404 surfaces FeatureUnavailableError.
+    def missing_routes(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(embed=True, verify=True))
+        return httpx.Response(404, text="Not Found")
+
+    partial = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(missing_routes))
+    with pytest.raises(FeatureUnavailableError, match="HTTP 404"):
+        partial.embed_texts(["alpha"])
+    with pytest.raises(FeatureUnavailableError, match="HTTP 404"):
+        partial.verify_pairs([("p", "h")])
+
+
+def test_reader_text_endpoints_reject_malformed_payloads():
+    def bad_embed(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(embed=True, verify=True))
+        if request.url.path == "/v1/text/embed":
+            return httpx.Response(200, json={"model": "m", "dim": 2, "embeddings": [[1.0, 2.0, 3.0]]})
+        return httpx.Response(
+            200,
+            json={"model": "m", "scores": [{"entailment": 1.5, "neutral": 0.0, "contradiction": 0.0}]},
+        )
+
+    client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(bad_embed))
+    with pytest.raises(ConversionError, match="disagrees with vector length"):
+        client.embed_texts(["alpha"])
+    with pytest.raises(ConversionError, match="invalid 'entailment'"):
+        client.verify_pairs([("p", "h")])

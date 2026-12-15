@@ -1,4 +1,4 @@
-"""The three model snapshots this service runs, each pinned to one Hugging Face commit.
+"""The pinned model snapshots this service runs, each pinned to one Hugging Face commit.
 
 The service never downloads at run time: `fetch-models` puts each pinned snapshot into the
 model volume once, and `serve` runs with Hugging Face offline mode and refuses to start while
@@ -19,6 +19,8 @@ class PinnedModel:
     # Only these files are fetched; the repositories also carry weights for other
     # frameworks that the service never reads.
     files: tuple[str, ...]
+    # Free GPU memory (MiB) required before loading or waking this model.
+    vram_mib: int
 
     @property
     def version(self) -> str:
@@ -42,6 +44,7 @@ CLIP = PinnedModel(
         "vocab.json",
         "merges.txt",
     ),
+    vram_mib=900,
 )
 
 LAYOUT = PinnedModel(
@@ -49,6 +52,7 @@ LAYOUT = PinnedModel(
     repo="PaddlePaddle/PP-DocLayoutV3_safetensors",
     commit="e4f489dc536556fc1be02b973ba06756e0d4a2ac",
     files=("config.json", "model.safetensors", "preprocessor_config.json"),
+    vram_mib=1100,
 )
 
 PADDLEOCR_VL = PinnedModel(
@@ -72,13 +76,45 @@ PADDLEOCR_VL = PinnedModel(
         "tokenizer.model",
         "tokenizer_config.json",
     ),
+    vram_mib=3200,
 )
 
-ALL = (CLIP, LAYOUT, PADDLEOCR_VL)
+EMBED = PinnedModel(
+    key="embed",
+    repo="BAAI/bge-small-en-v1.5",
+    commit="5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+    files=(
+        "config.json",
+        "model.safetensors",
+        "special_tokens_map.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "vocab.txt",
+    ),
+    vram_mib=500,
+)
+
+VERIFY = PinnedModel(
+    key="verify",
+    repo="MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli",
+    commit="6f5cf0a2b59cabb106aca4c287eed12e357e90eb",
+    files=(
+        "added_tokens.json",
+        "config.json",
+        "model.safetensors",
+        "special_tokens_map.json",
+        "spm.model",
+        "tokenizer.json",
+        "tokenizer_config.json",
+    ),
+    vram_mib=850,
+)
+
+ALL = (CLIP, LAYOUT, PADDLEOCR_VL, EMBED, VERIFY)
 
 
 def missing(hub_cache: Path) -> list[str]:
-    """Each pinned file that is not in the volume, as `repo@commit/file`."""
+    """Each required pinned file not in the volume, as `repo@commit/file`."""
     return [
         f"{model.version}/{name}"
         for model in ALL

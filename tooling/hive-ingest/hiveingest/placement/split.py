@@ -880,10 +880,14 @@ def plan_corpus_splits(
     card: str | None = None,
     max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
     embedder: Embedder | None = None,
+    embedder_label: str | None = None,
+    embedder_fallback_errors: tuple[type[Exception], ...] = (),
 ) -> dict[str, object]:
     """Plan deterministic Hub + Child splits for every over-cap card in a corpus (and optional job).
 
-    Strictly read-only: writes nothing to disk and persists zero embeddings.
+    Writes nothing into the corpus and persists zero embeddings. When `embedder`
+    raises one of `embedder_fallback_errors`, the run switches to TF-IDF for that card and every
+    later card, and the reported `embedder` label says so.
     """
     if max_docs < 1:
         raise PlacementError(f"max_docs must be at least 1, got {max_docs}")
@@ -960,19 +964,27 @@ def plan_corpus_splits(
             libraries_by_client[client] = libs
         return libraries_by_client[client]
 
+    backend_label = embedder_label or (
+        "tfidf" if embedder is None else str(getattr(embedder, "backend_label", "custom"))
+    )
     plans: list[SplitPlan] = []
     checked = 0
     for item in cards:
         checked += 1
         extra = job_doc_ids_by_target.get(item.id, ())
         docs = _unique_docs_for_card(item, libs_for(item.client), extra)
-        plan = plan_split(
-            item.id,
-            docs,
-            max_docs=max_docs,
-            embedder=embedder,
-            parent_title=item.title,
-        )
+        try:
+            plan = plan_split(
+                item.id,
+                docs,
+                max_docs=max_docs,
+                embedder=embedder,
+                parent_title=item.title,
+            )
+        except embedder_fallback_errors as error:
+            backend_label = f"tfidf (fell back from {backend_label}: {error})"
+            embedder = None
+            plan = plan_split(item.id, docs, max_docs=max_docs, parent_title=item.title)
         if plan.fan_in_exceeded:
             plans.append(plan)
 
@@ -981,6 +993,7 @@ def plan_corpus_splits(
         "scope": scope,
         "job": job_id,
         "max_docs": max_docs,
+        "embedder": backend_label,
         "cards_checked": checked,
         "fan_in_exceeded_count": len(plans),
         "fan_in_exceeded": bool(plans),

@@ -69,7 +69,7 @@ hiveingest plan-splits /path/to/corpus --scope <product> --job <job-id>
 
 - `place` records an `unplaced_documents` summary so no extracted document is silently skipped.
 - `plan-splits` checks for concept cards citing more than **6** substantive source documents
-  (`>= 400` body bytes) and outputs deterministic hub-and-child split plans (`part_of` links).
+  (`>= 400` body bytes) and outputs hub-and-child split plans (`part_of` links).
 
 ### Step 4: Draft cards and submit through Hive App
 

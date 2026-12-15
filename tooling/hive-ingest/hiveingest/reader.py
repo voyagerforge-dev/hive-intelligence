@@ -1,8 +1,10 @@
 """Unified remote reader HTTP client (v1 contract), with clean fallback to legacy docling-serve.
 
 Speaks the unified reader HTTP API (`GET /capabilities`, `POST /v1/read/file`,
-`POST /v1/picture/classify`, `POST /v1/picture/table`, `POST /v1/picture/positions`). When `GET /capabilities` returns 404 (a legacy `docling-serve`
-endpoint), it falls back cleanly to `GET /version` and exposes Docling-only capabilities.
+`POST /v1/picture/classify`, `POST /v1/picture/table`, `POST /v1/picture/positions`,
+`POST /v1/text/embed`, `POST /v1/text/verify`). When `GET /capabilities` returns 404 (a legacy
+`docling-serve` endpoint), it falls back cleanly to `GET /version` and exposes Docling-only
+capabilities.
 
 Security boundaries match `DoclingServe`: no environment proxy (`trust_env=False`), no HTTP
 redirects (`follow_redirects=False`), `SSL_CERT_FILE` support via `ssl.create_default_context()`,
@@ -11,8 +13,9 @@ for every picture upload.
 """
 from __future__ import annotations
 
+import math
 import ssl
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -37,6 +40,52 @@ READER_URL_SETTING = "--reader-url"
 API_VERSION = "1"
 FINISH_REASONS = frozenset({"stop", "length", "repetition"})
 CLASSIFY_LABELS = frozenset({"content", "decoration"})
+EMBED_BATCH_LIMIT = 256
+VERIFY_BATCH_LIMIT = 128
+BATCH_TOTAL_CHARS_LIMIT = 512_000
+
+
+def _batches[T](
+    items: Sequence[T], *, max_items: int, size: Callable[[T], int]
+) -> Iterator[list[T]]:
+    batch: list[T] = []
+    chars = 0
+    for item in items:
+        item_chars = size(item)
+        if batch and (len(batch) >= max_items or chars + item_chars > BATCH_TOTAL_CHARS_LIMIT):
+            yield batch
+            batch, chars = [], 0
+        batch.append(item)
+        chars += item_chars
+    if batch:
+        yield batch
+
+
+class FeatureUnavailableError(ConversionError):
+    """The remote reader does not advertise or expose the requested optional feature."""
+
+
+@dataclass(frozen=True)
+class NliScore:
+    """NLI probabilities for one `(premise, hypothesis)` pair.
+
+    A 3-class model fills every field and `not_entailment == neutral + contradiction`. A
+    2-class `entailment` / `not_entailment` model leaves `neutral` and `contradiction` as `None`:
+    it cannot tell an unrelated pair from a contradicting one.
+    """
+
+    entailment: float
+    not_entailment: float
+    neutral: float | None = None
+    contradiction: float | None = None
+
+    def to_dict(self) -> dict[str, float | None]:
+        return {
+            "entailment": self.entailment,
+            "not_entailment": self.not_entailment,
+            "neutral": self.neutral,
+            "contradiction": self.contradiction,
+        }
 
 
 @dataclass(frozen=True)
@@ -50,6 +99,8 @@ class Capabilities:
     paddleocr_vl: bool
     versions: dict[str, str] = field(default_factory=dict)
     device: str = ""
+    embed: bool = False
+    verify: bool = False
 
 
 @dataclass(frozen=True)
@@ -201,6 +252,8 @@ class ReaderClient(DoclingServe):
         try:
             with self._client(timeout_s=timeout_s) as client:
                 return work(client)
+        except FeatureUnavailableError as error:
+            raise FeatureUnavailableError(f"{label} at {self.shown}: {error}") from error
         except ConversionError as error:
             raise ConversionError(f"{label} at {self.shown}: {error}") from error
         except (httpx.HTTPError, ValueError, OSError) as error:
@@ -238,6 +291,8 @@ class ReaderClient(DoclingServe):
         docling_on = _bool_feature(features, "docling")
         clip_on = _bool_feature(features, "clip")
         paddle_on = _bool_feature(features, "paddleocr_vl")
+        embed_on = _bool_feature(features, "embed")
+        verify_on = _bool_feature(features, "verify")
         if docling_on:
             found = versions.get("docling", "")
             if not _new_enough(found):
@@ -253,6 +308,8 @@ class ReaderClient(DoclingServe):
             paddleocr_vl=paddle_on,
             versions=versions,
             device=device,
+            embed=embed_on,
+            verify=verify_on,
         )
 
     def capabilities(self, *, refresh: bool = False) -> Capabilities:
@@ -323,7 +380,7 @@ class ReaderClient(DoclingServe):
     def _require_feature(self, feature: str) -> Capabilities:
         caps = self.capabilities()
         if not caps.unified or not getattr(caps, feature, False):
-            raise ConversionError(
+            raise FeatureUnavailableError(
                 f"reader at {self.shown}: feature {feature!r} is not available"
             )
         return caps
@@ -412,5 +469,133 @@ class ReaderClient(DoclingServe):
                 model=model,
                 converter=self._converter_meta(caps, "/v1/picture/positions", model),
             )
+
+        return self._guarded(work)
+
+    def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        """Embed `texts` via `POST /v1/text/embed` in bounded batches."""
+        items = list(texts)
+        if not items:
+            return []
+        self._require_feature("embed")
+
+        def work(client: httpx.Client) -> list[list[float]]:
+            vectors: list[list[float]] = []
+            expected_dim: int | None = None
+            for batch in _batches(items, max_items=EMBED_BATCH_LIMIT, size=len):
+                response = client.post("/v1/text/embed", json={"texts": batch})
+                if response.status_code == 404:
+                    raise FeatureUnavailableError(
+                        "/v1/text/embed returned HTTP 404 (server may be hive-reader v1.0)"
+                    )
+                body = self._json(response)
+                raw_embeddings = body.get("embeddings")
+                if not isinstance(raw_embeddings, list) or len(raw_embeddings) != len(batch):
+                    found_len = (
+                        len(raw_embeddings) if isinstance(raw_embeddings, list) else "invalid"
+                    )
+                    raise ConversionError(
+                        f"/v1/text/embed returned {found_len} embeddings for {len(batch)} input(s)"
+                    )
+                reported_dim = body.get("dim")
+                if reported_dim is not None and (
+                    not isinstance(reported_dim, int)
+                    or isinstance(reported_dim, bool)
+                    or reported_dim < 1
+                ):
+                    raise ConversionError(f"/v1/text/embed returned invalid dim {reported_dim!r}")
+                for idx, row in enumerate(raw_embeddings):
+                    if not isinstance(row, list) or not row:
+                        raise ConversionError(
+                            f"/v1/text/embed embedding at index {idx} must be a non-empty list"
+                        )
+                    vec: list[float] = []
+                    for coord in row:
+                        if not isinstance(coord, int | float) or isinstance(coord, bool):
+                            raise ConversionError(
+                                f"/v1/text/embed embedding at index {idx} has non-numeric value"
+                            )
+                        val = float(coord)
+                        if not math.isfinite(val):
+                            raise ConversionError(
+                                f"/v1/text/embed embedding at index {idx} has non-finite value"
+                            )
+                        vec.append(val)
+                    if expected_dim is None:
+                        expected_dim = len(vec)
+                    elif len(vec) != expected_dim:
+                        raise ConversionError(
+                            f"/v1/text/embed returned inconsistent dimensions "
+                            f"({len(vec)} vs {expected_dim})"
+                        )
+                    if reported_dim is not None and len(vec) != reported_dim:
+                        raise ConversionError(
+                            f"/v1/text/embed dim {reported_dim} disagrees with "
+                            f"vector length {len(vec)}"
+                        )
+                    vectors.append(vec)
+            return vectors
+
+        return self._guarded(work)
+
+    def verify_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[NliScore]:
+        """Score `(premise, hypothesis)` pairs via `POST /v1/text/verify` in bounded batches."""
+        items = list(pairs)
+        if not items:
+            return []
+        self._require_feature("verify")
+
+        def work(client: httpx.Client) -> list[NliScore]:
+            scores: list[NliScore] = []
+            for batch in _batches(
+                items,
+                max_items=VERIFY_BATCH_LIMIT,
+                size=lambda pair: len(pair[0]) + len(pair[1]),
+            ):
+                payload = {
+                    "pairs": [
+                        {"premise": premise, "hypothesis": hypothesis}
+                        for premise, hypothesis in batch
+                    ]
+                }
+                response = client.post("/v1/text/verify", json=payload)
+                if response.status_code == 404:
+                    raise FeatureUnavailableError(
+                        "/v1/text/verify returned HTTP 404 (server may be hive-reader v1.0)"
+                    )
+                body = self._json(response)
+                raw_scores = body.get("scores")
+                if not isinstance(raw_scores, list) or len(raw_scores) != len(batch):
+                    found_len = len(raw_scores) if isinstance(raw_scores, list) else "invalid"
+                    raise ConversionError(
+                        f"/v1/text/verify returned {found_len} scores for {len(batch)} pair(s)"
+                    )
+                for idx, entry in enumerate(raw_scores):
+                    if not isinstance(entry, dict):
+                        raise ConversionError(
+                            f"/v1/text/verify score at index {idx} must be an object"
+                        )
+                    parsed: dict[str, float] = {}
+                    for key in ("entailment", "neutral", "contradiction"):
+                        raw_val = entry.get(key)
+                        if (
+                            not isinstance(raw_val, int | float)
+                            or isinstance(raw_val, bool)
+                            or not math.isfinite(float(raw_val))
+                            or not 0.0 <= float(raw_val) <= 1.0
+                        ):
+                            raise ConversionError(
+                                f"/v1/text/verify score[{idx}] invalid {key!r}: {raw_val!r}"
+                            )
+                        parsed[key] = float(raw_val)
+                    scores.append(
+                        NliScore(
+                            entailment=parsed["entailment"],
+                            not_entailment=parsed["neutral"] + parsed["contradiction"],
+                            neutral=parsed["neutral"],
+                            contradiction=parsed["contradiction"],
+                        )
+                    )
+            return scores
 
         return self._guarded(work)

@@ -67,7 +67,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `place <job> <elements...> --corpus DIR --scope S [--model ID] [--reference PATH]` | Place record elements onto candidate cards; tracks `unplaced_documents` so no document is skipped |
 | `changes <job> [--limit N]` | List placements waiting for a card target or proposed change |
 | `write <job> <file.json>` | Submit proposed changes and deferred targets from a JSON list |
-| `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6]` | Plan deterministic hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes) |
+| `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6] [--embedder auto\|reader\|local-ml\|tfidf]` | Plan hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes). `auto` tries `hive-reader` (`/v1/text/embed`), then optional `vf-hive-ingest[local-ml]` CPU ONNX (`BAAI/bge-small-en-v1.5`, only if its weights are already cached), then deterministic TF-IDF Ward. Writes nothing into the corpus and persists zero embeddings |
 | `build-links <corpus> [--apply]` | Propose (or apply with `--apply`) deterministic cross-tier typed `links:` across a corpus |
 
 ## Use it from an assistant
@@ -122,6 +122,31 @@ questions go to the person queue, and unsure geometric diagram edges are marked 
 Passing `--reference` reuses published `decisions.jsonl` answers by content fingerprint across
 Grow runs. Reuse obeys authority order (`person` > `claude` > `jev`), skips cancelled or
 conflicting fingerprints, and never reuses credential exclusions blindly.
+
+### Optional local ML extra (`[local-ml]`)
+
+The base `vf-hive-ingest` install includes zero ML runtimes or model weights. Install
+`vf-hive-ingest[local-ml]` (`onnxruntime`, `tokenizers`, `huggingface-hub`, `numpy`) for CPU-only
+ONNX text embeddings (`BAAI/bge-small-en-v1.5`, MIT) and NLI verification
+(`MoritzLaurer/DeBERTa-v3-xsmall-mnli-fever-anli-ling-binary`, MIT, int8 ONNX), or point at
+`hive-reader` with `--reader-url`. Embeddings exist only in RAM during `plan-splits` and are
+never written to disk.
+
+An `NliScore` carries `entailment` and `not_entailment`. A 3-class model (the `hive-reader`
+backend) also fills `neutral` and `contradiction`, and `not_entailment` is their sum. The binary
+xsmall model fills only `entailment` and `not_entailment`, and leaves `neutral` and
+`contradiction` as `None`, because it cannot tell an unrelated pair from a contradicting one.
+`hive-reader` refuses a verify model that is not 3-class.
+
+`plan-splits` writes nothing into the corpus and persists zero embeddings. `--embedder auto`
+stays offline for local-ml: it uses the pinned ONNX weights only if they are already in the
+Hugging Face cache, and otherwise falls back to TF-IDF. An explicit `--embedder local-ml` fetches
+the pinned ONNX weights (about 130 MB) from Hugging Face into that cache on first run.
+
+With `--embedder auto`, the `embedder` label of the plan names the backend that ran. If a
+configured reader is skipped, the label says why, for example
+`tfidf (reader at <url> does not advertise embed)`. If the chosen backend fails while planning,
+the run falls back to TF-IDF and the label reads `tfidf (fell back from <backend>: <error>)`.
 
 ### The Jev key
 

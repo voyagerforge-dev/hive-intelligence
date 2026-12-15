@@ -14,6 +14,8 @@ This service runs from its container image rather than as a PyPI package so heav
 | Picture or decoration | `openai/clip-vit-large-patch14-336` (float16) | `ce19dc9` | in the app process |
 | Layout | `PaddlePaddle/PP-DocLayoutV3_safetensors` | `e4f489d` | in the app process |
 | Tables and text positions | `PaddlePaddle/PaddleOCR-VL-1.6` (0.9B, Apache 2.0) | `7eb299a` | vLLM 0.35.0 child process in the same container |
+| Text embeddings | `BAAI/bge-small-en-v1.5` (MIT, 384-dim) | `5c38ec7` | in the app process |
+| NLI verification | `MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli` (MIT) | `6f5cf0a` | in the app process |
 
 `hive_reader/models.py` holds the full Hugging Face commit hashes. `Dockerfile` pins the vLLM
 base image by digest. The service does not download files at run time: `fetch-models` writes the
@@ -29,12 +31,14 @@ are composited onto a white background before reading.
 | Route | Response |
 |---|---|
 | `GET /health` | `{status, gpu_resident}`. No API key required. |
-| `GET /capabilities` | `{api_version: "1", features: {docling, clip, paddleocr_vl}, versions: {docling, clip, paddleocr_vl, layout}, device}`. `features.docling` is `false` and `versions.docling` is `null` when `docling-serve` does not answer. |
+| `GET /capabilities` | `{api_version: "1", features: {docling, clip, paddleocr_vl, embed, verify}, versions: {docling, clip, paddleocr_vl, layout, embed, verify}, device}`. `features.docling` is `false` and `versions.docling` is `null` when `docling-serve` does not answer. |
 | `POST /v1/read/file` | Proxies `docling-serve`'s `POST /v1/convert/file` with all form fields. Accepts the document as `file` or `files`. Defaults `to_formats` to `json`, so `document.json_content` contains the `DoclingDocument`. |
 | `POST /v1/picture/classify` | `{label: content\|decoration, probabilities: {content, decoration}, kind_hint, model}`. Zero-shot CLIP over 9 content and 8 decoration prompts, scored by log-mean-exp per class. `kind_hint` is the kind of the closest prompt: `screenshot`, `table`, `diagram`, `chart`, `form`, `logo`, `icon`, or `photo`. |
 | `POST /v1/picture/table` | `{tables: [{num_rows, num_cols, cells}], layout_regions, finish_reason, model}`. PP-DocLayoutV3 locates each `table` region; its unmasked crop goes to PaddleOCR-VL-1.6 with `Table Recognition:` and `max_tokens` 4096. The OTSL output becomes a compact table grid whose first non-banner row is flagged `column_header`. |
 | `POST /v1/picture/positions` | `{layout_regions, spans: [{text, polygon}], finish_reason, model}`. Runs PaddleOCR-VL-1.6 `Spotting:` on the full picture. Each polygon has four `[x, y]` corners on a 0-1000 scale of the picture width and height. |
 | `POST /v1/picture/read` | `{tables, spans, layout_regions, finish_reason, model}` from one layout pass. |
+| `POST /v1/text/embed` | Request `{texts: [str, ...]}` (1 to 256 items). Response `{model, dim, embeddings: [[float, ...], ...]}` with CLS pooling and L2 normalization. |
+| `POST /v1/text/verify` | Request `{pairs: [{premise, hypothesis}, ...]}` (1 to 128 pairs). Response `{model, scores: [{entailment, neutral, contradiction}, ...]}` mapped from `model.config.id2label`. Only a 3-class entailment, neutral, contradiction model is accepted. |
 
 Table `cells` follow the compact Docling cell shape: sorted by `(row, col)`, each with `row`,
 `col`, and `text`, plus `row_span`, `col_span`, and `column_header` only when they differ from
@@ -61,11 +65,11 @@ Error status codes:
 workloads (`hive_reader/gpu.py`):
 
 1. One request uses the GPU at a time.
-2. The awake VLM runs alone in `hive-reader`: CLIP and the layout model unload before vLLM wakes.
-   CLIP and the layout model can stay resident together.
-3. Every model unloads after `HIVE_READER_IDLE_UNLOAD_SECONDS` (default 15 s) of idle time. CLIP
-   and the layout model unload from the card; vLLM sleeps at level 1 and moves its weights to host
-   memory.
+2. The awake VLM runs alone in `hive-reader`: CLIP, layout, embed, and verify unload before vLLM
+   wakes. The non-VLM residents can stay loaded together.
+3. Every model unloads after `HIVE_READER_IDLE_UNLOAD_SECONDS` (default 15 s) of idle time. CLIP,
+   layout, embed, and verify unload from the card; vLLM sleeps at level 1 and moves its weights to
+   host memory.
 4. Before loading or waking a model, the arbiter checks free GPU memory through NVML and waits
    until enough memory is free. If memory stays below the threshold past the wait timeout, the
    service returns `503` rather than pushing another process out of memory. An unreadable GPU
@@ -78,6 +82,8 @@ Reference memory footprint on a 12 GiB GPU, per process:
 | `hive-reader` CUDA context | ~374 MiB |
 | CLIP ViT-L/14-336 (fp16), loaded and after a picture | ~840 MiB above context |
 | PP-DocLayoutV3, after a picture | ~1,040 MiB above context |
+| BGE-small-en-v1.5 (fp16), text embeddings (`HIVE_READER_EMBED_NEED_MIB=500`) | ~350 MiB above context |
+| DeBERTa-v3-base NLI (fp16), verification (`HIVE_READER_VERIFY_NEED_MIB=850`) | ~650 MiB above context |
 | vLLM asleep (level 1) | ~356 MiB |
 | vLLM awake at `--gpu-memory-utilization 0.35`, after Spotting and a table | ~3,490 MiB |
 | vLLM peak during initial startup profiling (once per container start) | ~4,530 MiB |
