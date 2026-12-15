@@ -4,7 +4,7 @@
 
 | Harness | Command | What it measures |
 |---|---|---|
-| Single-turn eval | `python -m hiveserve.run_eval <mode> <qa-set>` | Card recall (`progressive` vs `ceiling`) and groundedness against labelled card IDs |
+| Single-turn eval | `python -m hiveserve.run_eval <mode> <qa-set>` | Card recall (`progressive` vs `ceiling`), and `correct` and `grounded` verdicts against the judge's reference (see [section 1](#1-single-turn-evaluation-run_eval)) |
 | Deep multi-turn eval | `hiveserve eval-deep <scenarios.jsonl>` | Multi-turn assistant conversations over live retrieval tools graded against verbatim raw sources |
 
 Keep evaluation question sets inside your corpus repository, not in this engine repository.
@@ -28,6 +28,14 @@ uv run python -m hiveserve.run_eval progressive my_qa_set
   corpus upper bound.
 - **Models:** Uses `SELECT_MODEL`, `ANSWER_MODEL`, and `JUDGE_MODEL` over `BIFROST_BASE`. Set
   `BIFROST_TEMPERATURE=omit` for models that reject a `temperature` parameter.
+- **Judge reference:** The judge's REFERENCE is the union of the row's `expected_card_ids` and the
+  exact card texts the answerer saw. Expected cards come first, with no duplicates and no
+  truncation. Expected-only cards that are missing are omitted. `grounded` is therefore a model
+  verdict against that union, not proof of support from the delivered bundle alone.
+- **Scoring contract change:** On 2026-09-06 the reference changed from expected cards only to this
+  union. `correct` and `grounded` scores from before that change are not comparable with later
+  scores. Never put them in one comparison table. Identify the contract by the evaluated engine
+  revision, not by the report date.
 - **Client check:** If any row requires client cards, an invalid or empty `CLIENTS_DIR` refuses
   before calling any model.
 - **Empty-model refusal:** If any role returns empty output on any row, `run_eval` writes

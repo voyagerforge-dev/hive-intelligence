@@ -61,7 +61,7 @@ def score_memory(expected_memory, bundle_ids, expected_client, selected_clients)
 
 
 def judge_reference(expected_ids, bundle_cards: dict[str, str], get_card_fn) -> str:
-    """Build the reference under docs/reference/hive-serve.md's dated scoring contract.
+    """Build the reference under docs/guides/evaluating-a-corpus.md's dated scoring contract.
 
     Reuse saved bundle texts: reloading after a model call could grade evidence different
     from what the answerer saw if a corpus file changed or disappeared during the call.
