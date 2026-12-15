@@ -147,7 +147,8 @@ Published paths follow card type:
 - Shared concept: `concepts/<product>/<slug>-<note-id>.md` (`client` omitted; valid lowercase
   `product` required or card waits as Blocked).
 - Shared correction: `concepts/<product>/corrections/<slug>-<note-id>.md`.
-- Client-tier card: `clients/<project>/...` (`client` preserved).
+- Client memory: `clients/<project>/memory/note-<note-id>.md` (`client` preserved).
+- Client issue: `clients/<project>/issues/note-<note-id>.md` (`client` preserved).
 
 ## Backup and restore
 
