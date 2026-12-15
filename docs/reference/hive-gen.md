@@ -31,7 +31,7 @@ writing anything.
 Run `<command> --help` for exact positional arguments and flags.
 
 Eight of these scripts arrived at 0.7.0, `hivegen-facet-pass` joined at 0.8.0, and
-`hivegen-citation-lint` joined after 0.9.0. Before 0.7.0 the wheel carried
+`hivegen-citation-lint` joined in 0.10.0. Before 0.7.0 the wheel carried
 `packages = ["hivegen"]` and nothing else, so the scripts were installable at no version and a
 consumer read them from a hand-seeded checkout. From 0.7.0 these commands are the only supported
 entry point: the old `tooling/hive-gen/scripts/` paths for them are gone, and a caller still

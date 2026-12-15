@@ -23,8 +23,6 @@ the output layout, the gate and the plug-in seam.
 
 ## Install
 
-`vf-hive-apispec` reaches PyPI with its first release.
-
 ```bash
 pip install vf-hive-apispec
 hiveapispec --help

@@ -1,6 +1,6 @@
 [project]
 name = "vf-hive-apispec"
-version = "0.9.0"
+version = "0.10.0"
 description = "Deterministic catalogue of API specifications: OpenAPI, JSON Schema, XSD, WSDL and Postman to OKF records"
 requires-python = ">=3.12"
 license = "Apache-2.0"

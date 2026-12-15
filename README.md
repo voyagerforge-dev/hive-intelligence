@@ -92,15 +92,15 @@ connect an MCP client, and watch a correction overlay attach to a card.
 ## Engine packages
 
 All Python distributions ship as **one engine at one version** from PyPI. Pinning
-`vf-hive-serve==0.9.0` pins the matching `vf-hive-gen` automatically.
+`vf-hive-serve==0.10.0` pins the matching `vf-hive-gen` automatically.
 
 ### Active packages
 
 | Package | Install | Role |
 |---|---|---|
-| [`hive-ingest`](docs/reference/hive-ingest.md) | `pip install vf-hive-ingest` (after its first release) | Local ingest CLI and MCP server: file ledger, secret masking, record extraction, gap map, placement, splits |
+| [`hive-ingest`](docs/reference/hive-ingest.md) | `pip install vf-hive-ingest` | Local ingest CLI and MCP server: file ledger, secret masking, record extraction, gap map, placement, splits |
 | [`hive-reader`](tooling/hive-reader/README.md) | Self-hosted container (`tooling/hive-reader`) | GPU reading service beside `docling-serve`: CLIP triage, layout detection, table and screenshot OCR |
-| [`hive-apispec`](docs/reference/hive-ingest.md#api-specifications) | `pip install vf-hive-apispec` (after its first release) | Deterministic API specs (OpenAPI 3, JSON Schema, XSD, WSDL, Postman) to `dbobject` records |
+| [`hive-apispec`](docs/reference/hive-ingest.md#api-specifications) | `pip install vf-hive-apispec` | Deterministic API specs (OpenAPI 3, JSON Schema, XSD, WSDL, Postman) to `dbobject` records |
 | [`hive-dbparse`](docs/reference/hive-ingest.md#database-schemas) | `pip install vf-hive-dbparse` | Deterministic Oracle/DB2 DDL and MySQL `information_schema` workbooks to `dbobject` cards |
 | [`hive-gen`](docs/reference/hive-gen.md) | `pip install vf-hive-gen` | OKF card model, typed-link schema, facet/conformance/index passes, and `hivegen-citation-lint` |
 | [`hive-app`](docs/reference/hive-app.md) | `pip install vf-hive-app` | Web UI and OAuth MCP connector for filing drafts, human review, email digests, and Git publication |

@@ -1,6 +1,6 @@
 [project]
 name = "vf-hive-app"
-version = "0.9.0"
+version = "0.10.0"
 description = "Hive, the web interface for Hive Intelligence"
 requires-python = ">=3.12"
 license = "Apache-2.0"

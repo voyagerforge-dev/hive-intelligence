@@ -1,7 +1,7 @@
 # hive-ingest
 
-Local ingest CLI and stdio MCP server. Package `hiveingest`, distribution `vf-hive-ingest` (on
-PyPI after its first release). This reference also covers the two deterministic schema/API parsers:
+Local ingest CLI and stdio MCP server. Package `hiveingest`, distribution `vf-hive-ingest`. This
+reference also covers the two deterministic schema/API parsers:
 [`hive-apispec`](#api-specifications) and [`hive-dbparse`](#database-schemas).
 
 Run `hiveingest <command> --help` for exhaustive flags. For the step-by-step workflow, see
@@ -131,7 +131,7 @@ to the `pass` entry named by `HIVE_INGEST_PASS_ENTRY` (default `hive/typesafe-je
 
 ## API specifications
 
-`hive-apispec` (`vf-hive-apispec`, on PyPI after its first release) deterministically converts
+`hive-apispec` (`vf-hive-apispec`) deterministically converts
 OpenAPI 3, JSON Schema, XSD, WSDL, and Postman collections into `dbobject` records with zero model
 calls and no `config.py`. Run `hiveapispec <command> --help` for full details.
 
