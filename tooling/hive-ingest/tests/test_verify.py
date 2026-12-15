@@ -42,8 +42,13 @@ def _write_doc_record(
     *,
     rows: list[dict[str, Any]] | None = None,
     tables: list[dict[str, Any]] | None = None,
+    extra_sections: list[tuple[str, str]] | None = None,
 ) -> str:
-    """Write a synthetic document record under `root/documents/<name>/<version>/`."""
+    """Write a synthetic document record under `root/documents/<name>/<version>/`.
+
+    `extra_sections` adds `(anchor, title)` top-level sections after `overview`; the caller writes
+    their headings in `body`.
+    """
     cite = f"{record}@{version}"
     name = record.rsplit("/", 1)[-1]
     folder = root / "documents" / name / version
@@ -63,7 +68,18 @@ def _write_doc_record(
                 "title": title,
                 "level": 1,
                 "parent": None,
-            }
+            },
+            *(
+                {
+                    "id": anchor,
+                    "cite": f"{cite}#{anchor}",
+                    "number": str(number),
+                    "title": section_title,
+                    "level": 1,
+                    "parent": None,
+                }
+                for number, (anchor, section_title) in enumerate(extra_sections or [], start=2)
+            ),
         ],
         "tables": tables or [],
         "figures": [],
@@ -492,6 +508,67 @@ def test_dropped_caveat_detection_warns_without_blocking(
     assert caveat_finding["source_record"] == cite
     assert "cannot be shared across tenants" in caveat_finding["caveat"]
     assert caveat_finding["backend_type"] == ("binary" if is_binary else "3-class")
+
+
+def test_caveat_audit_and_premises_follow_the_cited_anchor(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/cache",
+        "v1",
+        "Cache Behavior",
+        (
+            "# Cache Behavior {#overview}\n\n"
+            "Warning: overview entries cannot be evicted while a reader holds the lock.\n\n"
+            "# Cache Limits {#limits}\n\n"
+            "Warning: limits entries cannot exceed four megabytes unless compression is enabled.\n"
+        ),
+        extra_sections=[("limits", "Cache Limits")],
+    )
+
+    def audit(ref: str) -> tuple[dict[str, Any], _FakeVerifier]:
+        card_id = f"widgets/cache-{ref.rpartition('#')[2] or 'whole'}"
+        c.card(
+            root,
+            card_id,
+            "The cache stores responses in memory for fast reads.\n",
+            title="Cache",
+            product="widgets",
+            sources=[ref],
+        )
+        fake = _FakeVerifier(
+            lambda _p, _h: NliScore(
+                entailment=0.1,
+                not_entailment=0.9,
+                neutral=0.85,
+                contradiction=0.05,
+            ),
+            label="reader:3class",
+        )
+        report = verify_corpus_cards(
+            root,
+            cards=[card_id],
+            resolved_verifier=ResolvedVerifier(verifier=fake, label=fake.label),
+            verifier_mode="reader",
+        )
+        return report, fake
+
+    def dropped(report: dict[str, Any]) -> list[str]:
+        return [f["caveat"] for f in report["findings"] if f["kind"] == "dropped_caveat"]
+
+    report, fake = audit(f"{cite}#limits")
+    assert report["cards_checked"] == 1
+    assert len(dropped(report)) == 1
+    assert "limits entries cannot exceed" in dropped(report)[0]
+    sent = [text for batch in fake.calls for pair in batch for text in pair]
+    assert not any("overview entries" in text for text in sent)
+
+    report, _ = audit(f"{cite}#overview")
+    assert len(dropped(report)) == 1
+    assert "overview entries cannot be evicted" in dropped(report)[0]
+
+    report, _ = audit(cite)
+    assert len(dropped(report)) == 2
 
 
 # -- 5. Targeted enum_default_check Guardrail ----------------------------------------------------

@@ -46,6 +46,7 @@ from hivegen.records import (
     DOC,
     KINDS,
     RECORD,
+    Element,
     Library,
     RecordError,
     RecordId,
@@ -642,9 +643,32 @@ def _format_row_fields(fields: Mapping[str, Any]) -> str:
 
 def _extract_version_content(
     version: Version,
+    elements: Sequence[Element] | None = None,
 ) -> tuple[list[str], list[_SourcePremise], list[tuple[str, str]]]:
-    """Return `(raw_text_chunks, micro_premises, caveats)` from one cited record version."""
+    """Return `(raw_text_chunks, micro_premises, caveats)` from one cited record version.
+
+    Raw text chunks (the Exact-ID corpus) always cover the whole record. Premises and caveats cover
+    only the cited `elements`, or the whole record when `elements` is None (an unanchored citation).
+    """
     cite = version.cite
+    scope_ids: frozenset[str] | None = None
+    mined_body = version.body_text
+    if elements is not None:
+        ids = {str(e.anchor) for e in elements}
+        for e in elements:
+            ids.update(str(s["id"]) for s in version.subsections(str(e.anchor)))
+        scope_ids = frozenset(ids)
+        mined_body = "\n\n".join(
+            version.section_text(str(e.anchor)) for e in elements if e.type == "section"
+        )
+
+    def in_scope(*keys: object) -> bool:
+        return scope_ids is None or any(str(k) in scope_ids for k in keys if k)
+
+    def row_in_scope(row: Mapping[str, Any]) -> bool:
+        anchor = version.anchor_of(dict(row))
+        return in_scope(anchor, anchor.rpartition(".r")[0], row.get("table"), row.get("section"))
+
     chunks: list[str] = []
     premises: list[_SourcePremise] = []
     caveats: list[tuple[str, str]] = []
@@ -683,7 +707,8 @@ def _extract_version_content(
             caption = _clean_source_line(str(figure.get("caption") or "")).strip()
             if caption:
                 chunks.append(caption)
-                add_premise(caption)
+                if in_scope(figure.get("id"), figure.get("section")):
+                    add_premise(caption)
             for item in figure.get("text") or ():
                 fig_text = _clean_source_line(str(item)).strip()
                 if fig_text:
@@ -695,6 +720,8 @@ def _extract_version_content(
         body = _clean_source_line(version.body_text)
         if body:
             chunks.append(body)
+        mined = _clean_source_line(mined_body)
+        if mined:
             paragraph_lines: list[str] = []
             table_headers: list[str] = []
             table_rows_buf: list[str] = []
@@ -720,7 +747,7 @@ def _extract_version_content(
                     add_premise(micro, parent=para)
                 mine_caveats(para)
 
-            for raw_line in body.splitlines():
+            for raw_line in mined.splitlines():
                 stripped = raw_line.strip()
                 if not stripped or stripped.startswith(_FIGURE_OCR_PREFIXES):
                     flush_doc_para()
@@ -771,8 +798,9 @@ def _extract_version_content(
                 row_text = _format_row_fields(fields)
                 if row_text:
                     chunks.append(row_text)
-                    add_premise(row_text)
-                    mine_caveats(row_text)
+                    if row_in_scope(row):
+                        add_premise(row_text)
+                        mine_caveats(row_text)
 
     elif version.kind == DIAGRAM:
         for node in version.listed("nodes"):
@@ -783,8 +811,9 @@ def _extract_version_content(
             combined = "; ".join([label, *details]) if label else "; ".join(details)
             if combined:
                 chunks.append(combined)
-                add_premise(combined)
-                mine_caveats(combined)
+                if in_scope(node.get("id")):
+                    add_premise(combined)
+                    mine_caveats(combined)
         for raw_edge in version.listed("edges"):
             edge = version.edge(raw_edge)
             edge_label = _clean_source_line(str(edge.get("label") or "")).strip()
@@ -793,14 +822,16 @@ def _extract_version_content(
             text = f"{from_lbl} -> {to_lbl}" + (f": {edge_label}" if edge_label else "")
             if text.strip(" ->:"):
                 chunks.append(text)
-                add_premise(text)
-                mine_caveats(text)
+                if in_scope(raw_edge.get("id")):
+                    add_premise(text)
+                    mine_caveats(text)
         for lbl in version.listed("labels"):
             lbl_text = _clean_source_line(str(lbl.get("text") or "")).strip()
             if lbl_text:
                 chunks.append(lbl_text)
-                add_premise(lbl_text)
-                mine_caveats(lbl_text)
+                if in_scope(lbl.get("id")):
+                    add_premise(lbl_text)
+                    mine_caveats(lbl_text)
         for drow in version.listed("rows"):
             cells = [
                 _clean_source_line(str(cell)).strip()
@@ -810,8 +841,9 @@ def _extract_version_content(
             if cells:
                 joined = "; ".join(cells)
                 chunks.append(joined)
-                add_premise(joined)
-                mine_caveats(joined)
+                if in_scope(drow.get("id")):
+                    add_premise(joined)
+                    mine_caveats(joined)
 
     else:
         # Mapping or table sheet record.
@@ -825,15 +857,17 @@ def _extract_version_content(
                 row_text = _format_row_fields(fields)
                 if row_text:
                     chunks.append(row_text)
-                    add_premise(row_text)
-                    mine_caveats(row_text)
+                    if row_in_scope(row):
+                        add_premise(row_text)
+                        mine_caveats(row_text)
             for comment in row.get("comments") or ():
                 if isinstance(comment, Mapping):
                     ctext = _clean_source_line(str(comment.get("text") or "")).strip()
                     if ctext:
                         chunks.append(ctext)
-                        add_premise(ctext)
-                        mine_caveats(ctext)
+                        if row_in_scope(row):
+                            add_premise(ctext)
+                            mine_caveats(ctext)
             links = row.get("links")
             if isinstance(links, Mapping):
                 for val in links.values():
@@ -844,13 +878,17 @@ def _extract_version_content(
             ntext = _clean_source_line(str(note.get("text") or "")).strip()
             if ntext:
                 chunks.append(ntext)
-                add_premise(ntext)
-                mine_caveats(ntext)
+                if in_scope(version.anchor_of(note), note.get("sheet")):
+                    add_premise(ntext)
+                    mine_caveats(ntext)
 
     return chunks, premises, caveats
 
 
-def _build_source_corpus(versions: Sequence[Version]) -> _SourceCorpus:
+def _build_source_corpus(
+    versions: Sequence[Version],
+    scopes: Mapping[str, Sequence[Element] | None],
+) -> _SourceCorpus:
     all_chunks: list[str] = []
     all_premises: list[_SourcePremise] = []
     all_caveats: list[tuple[str, str]] = []
@@ -858,7 +896,7 @@ def _build_source_corpus(versions: Sequence[Version]) -> _SourceCorpus:
     exact_tokens_cased: set[str] = set()
 
     for version in versions:
-        chunks, premises, caveats = _extract_version_content(version)
+        chunks, premises, caveats = _extract_version_content(version, scopes.get(version.cite))
         all_chunks.extend(chunks)
         all_premises.extend(premises)
         for record_cite, caveat in caveats:
@@ -911,14 +949,16 @@ def _tokenize_for_bm25(text: str) -> tuple[list[str], frozenset[str]]:
     return words, frozenset(exact)
 
 
-def _rank_texts(query: str, passages: Sequence[str], *, top_k: int) -> list[tuple[int, float]]:
-    """Return `(index, score)` for up to `top_k` best matching passages."""
-    if not passages:
-        return []
-    q_words, q_exact = _tokenize_for_bm25(query)
-    if not q_words and not q_exact:
-        return [(0, 0.0)]
+@dataclass(frozen=True)
+class _Bm25Index:
+    """Passage tokens and document frequencies, computed once and queried per claim."""
 
+    doc_tokens: tuple[tuple[Counter[str], int, frozenset[str]], ...]
+    df: Counter[str]
+    avgdl: float
+
+
+def _build_bm25_index(passages: Sequence[str]) -> _Bm25Index:
     doc_tokens: list[tuple[Counter[str], int, frozenset[str]]] = []
     df: Counter[str] = Counter()
     total_len = 0
@@ -929,9 +969,22 @@ def _rank_texts(query: str, passages: Sequence[str], *, top_k: int) -> list[tupl
         total_len += len(words)
         for term in counts:
             df[term] += 1
+    avgdl = max(1.0, total_len / len(passages)) if passages else 1.0
+    return _Bm25Index(tuple(doc_tokens), df, avgdl)
 
-    n_docs = len(passages)
-    avgdl = max(1.0, total_len / n_docs)
+
+def _rank_texts(query: str, index: _Bm25Index, *, top_k: int) -> list[tuple[int, float]]:
+    """Return `(index, score)` for up to `top_k` best matching passages."""
+    doc_tokens = index.doc_tokens
+    if not doc_tokens:
+        return []
+    q_words, q_exact = _tokenize_for_bm25(query)
+    if not q_words and not q_exact:
+        return [(0, 0.0)]
+
+    df = index.df
+    n_docs = len(doc_tokens)
+    avgdl = index.avgdl
     k1, b = 1.2, 0.75
     q_unique = list(dict.fromkeys(q_words))
 
@@ -1038,11 +1091,16 @@ def _extract_card_passages(body: str) -> list[str]:
     return [collapsed[:MAX_PREMISE_CHARS]] if collapsed else []
 
 
-def _match_card_passage_for_caveat(caveat: str, card_passages: Sequence[str], body: str) -> str:
+def _match_card_passage_for_caveat(
+    caveat: str,
+    card_passages: Sequence[str],
+    passage_index: _Bm25Index,
+    body: str,
+) -> str:
     if not card_passages:
         cleaned = _strip_markdown_formatting(_strip_record_ids_and_links(_accept_tracked(body)))
         return " ".join(cleaned.split())[:MAX_PREMISE_CHARS]
-    ranked = _rank_texts(caveat, card_passages, top_k=2)
+    ranked = _rank_texts(caveat, passage_index, top_k=2)
     chosen = [card_passages[idx] for idx, _ in ranked]
     joined = " ".join(chosen)
     return joined[:MAX_PREMISE_CHARS]
@@ -1123,10 +1181,10 @@ def verify_corpus_cards(
         library = libraries[card.client]
 
         resolved_versions: list[Version] = []
-        seen_cites: set[str] = set()
+        scopes: dict[str, list[Element] | None] = {}
         for raw_ref, record_id in refs:
             try:
-                version = library.find(record_id)
+                version, element = library.resolve(record_id)
             except (Unresolved, RecordError) as error:
                 findings.append({
                     "severity": "warn",
@@ -1138,16 +1196,20 @@ def verify_corpus_cards(
                     "message": f"Card {card.id!r} cites {raw_ref!r} which could not be resolved: {error}",
                 })
                 continue
-            if version.cite not in seen_cites:
-                seen_cites.add(version.cite)
+            if version.cite not in scopes:
                 resolved_versions.append(version)
+                scopes[version.cite] = None if record_id.anchor is None else [element]
+            elif record_id.anchor is None:
+                scopes[version.cite] = None
+            elif (scoped := scopes[version.cite]) is not None:
+                scoped.append(element)
 
         if not resolved_versions:
             cards_skipped_unresolved += 1
             continue
 
         cards_checked += 1
-        source = _build_source_corpus(resolved_versions)
+        source = _build_source_corpus(resolved_versions, scopes)
         cited_cites_list = list(source.cited_cites)
 
         # Check 1: Deterministic Exact-ID Existence Gate (always runs, 0 ML required).
@@ -1179,10 +1241,10 @@ def verify_corpus_cards(
 
         # Queue Check 2 NLI pairs when a verifier is active.
         if active_verifier is not None and source.premises:
-            premise_texts = [p.text for p in source.premises]
+            premise_index = _build_bm25_index([p.text for p in source.premises])
             claims = _extract_card_claims(card.body)
             for claim_idx, claim in enumerate(claims):
-                ranked = _rank_texts(claim, premise_texts, top_k=TOP_PREMISES_PER_CLAIM)
+                ranked = _rank_texts(claim, premise_index, top_k=TOP_PREMISES_PER_CLAIM)
                 top_premise = source.premises[ranked[0][0]]
                 claim_sources[(card.id, claim_idx)] = top_premise
                 for prem_idx, _ in ranked:
@@ -1198,9 +1260,10 @@ def verify_corpus_cards(
 
             if source.caveats:
                 card_passages = _extract_card_passages(card.body)
+                passage_index = _build_bm25_index(card_passages)
                 for record_cite, caveat in source.caveats:
                     matched_passage = _match_card_passage_for_caveat(
-                        caveat, card_passages, card.body
+                        caveat, card_passages, passage_index, card.body
                     )
                     if matched_passage:
                         pending_caveats.append(
