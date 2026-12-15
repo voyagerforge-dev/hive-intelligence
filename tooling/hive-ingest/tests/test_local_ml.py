@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,13 @@ from hiveingest.reader import ReaderClient
 from tests import corpusbuild as c
 from tests.test_server import drive
 from tests.test_split import _has_float_list, _synthetic_topics, _write_doc_record
+
+
+@pytest.fixture(autouse=True)
+def _numpy_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(
+        sys.modules, "numpy", SimpleNamespace(asarray=lambda rows, dtype=None: rows, int64=int)
+    )
 
 
 class _FakeEncoding:
@@ -172,12 +180,12 @@ def test_reader_embedder_and_verifier_adapters():
 
 def test_bge_small_onnx_embedder_cls_pooling_l2_norm_and_batching():
     tok = _FakeTokenizer()
-    # Batch 1: 3D [batch=2, seq=2, dim=2]; Batch 2: 2D pre-pooled [batch=1, dim=2].
+    # Token embeddings [batch, seq=2, dim=2]; only the CLS (index 0) row is pooled.
     session = _FakeOnnxSession(
         ["input_ids", "attention_mask", "token_type_ids"],
         outputs_by_call=[
             [[[3.0, 4.0], [99.0, 99.0]], [[0.0, 0.0], [10.0, 10.0]]],
-            [[0.0, 5.0]],
+            [[[0.0, 5.0], [7.0, 7.0]]],
         ],
     )
     emb = local_ml.BgeSmallOnnxEmbedder(batch_size=2, session=session, tokenizer=tok)
@@ -191,6 +199,23 @@ def test_bge_small_onnx_embedder_cls_pooling_l2_norm_and_batching():
     assert vectors[1] == [0.0, 0.0]
     assert vectors[2] == [0.0, 1.0]
     assert emb([]) == []
+
+
+def test_bge_small_onnx_embedder_refuses_non_token_embedding_output():
+    session = _FakeOnnxSession(["input_ids", "attention_mask"], outputs_by_call=[[[0.0, 5.0]]])
+    emb = local_ml.BgeSmallOnnxEmbedder(session=session, tokenizer=_FakeTokenizer())
+    with pytest.raises(local_ml.LocalMlError, match="3D"):
+        emb(["alpha"])
+
+
+def test_nli_label_matching_accepts_only_the_canonical_labels():
+    for labels in (
+        {0: "entail", 1: "neutral", 2: "contradiction"},
+        {0: "entailment", 1: "neutral", 2: "contradicted"},
+        {0: "entailment", 1: "non_entailment"},
+    ):
+        with pytest.raises(local_ml.LocalMlError, match="unsupported NLI id2label"):
+            local_ml.map_nli_logits([1.0] * len(labels), labels)
 
 
 def test_deberta_xsmall_onnx_verifier_supports_binary_and_3class_id2label():
@@ -358,6 +383,43 @@ def test_auto_embedder_label_says_why_the_configured_reader_was_not_used(
 
     monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
     assert local_ml.resolve_embedder("auto").label == "tfidf"
+
+
+def test_auto_never_downloads_local_ml_weights_but_explicit_local_ml_does(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    calls: list[dict[str, Any]] = []
+
+    def uncached_download(**kwargs: Any) -> str:
+        calls.append(kwargs)
+        raise OSError("not in the local cache")
+
+    monkeypatch.setitem(
+        sys.modules, "huggingface_hub", SimpleNamespace(hf_hub_download=uncached_download)
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=SimpleNamespace()))
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
+    store = JobStore(tmp_path / "jobs")
+    root = tmp_path / "corpus"
+    _build_over_cap_corpus(root)
+    jobs = ["--jobs-dir", str(store.directory)]
+
+    assert main([*jobs, "plan-splits", str(root), "--scope", "widgets"]) == 0
+    auto_out = json.loads(capsys.readouterr().out)
+    assert auto_out["embedder"].startswith("tfidf (fell back from local-ml:")
+    assert "not in the local cache" in auto_out["embedder"]
+    assert auto_out["plans"][0]["method"] == "tfidf_ward"
+    assert calls
+    assert all(call["local_files_only"] is True for call in calls)
+
+    calls.clear()
+    assert main([*jobs, "plan-splits", str(root), "--scope", "widgets", "--embedder", "local-ml"]) == 1
+    assert "not in the local cache" in capsys.readouterr().err
+    assert calls
+    assert all(call["local_files_only"] is False for call in calls)
 
 
 # -- End-to-end `plan-splits --embedder` (CLI + MCP) & zero-embeddings-on-disk invariant ----------

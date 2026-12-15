@@ -302,7 +302,9 @@ def build_server(store: JobStore, reader: DoclingReader,
         card: optional concept card id to check specifically.
         max_docs: maximum substantive source documents per card (default 6).
         embedder: backend mode ('auto', 'reader', 'local-ml', or 'tfidf'; default 'auto').
-        Writes nothing to disk and persists zero embeddings.
+        Writes nothing into the corpus and persists zero embeddings. 'auto' stays offline for
+        local-ml (cached weights only, else TF-IDF); an explicit 'local-ml' fetches the pinned
+        ONNX weights into the Hugging Face cache on first use.
         """
         absolute("corpus folder", corpus, PlacementError)
         reader_client = reader.serve if isinstance(reader.serve, ReaderClient) else None

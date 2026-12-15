@@ -31,7 +31,7 @@ are composited onto a white background before reading.
 | Route | Response |
 |---|---|
 | `GET /health` | `{status, gpu_resident}`. No API key required. |
-| `GET /capabilities` | `{api_version: "1", features: {docling, clip, paddleocr_vl, embed, verify}, versions: {docling, clip, paddleocr_vl, layout, embed, verify}, endpoints, device}`. `features.docling` is `false` and `versions.docling` is `null` when `docling-serve` does not answer. |
+| `GET /capabilities` | `{api_version: "1", features: {docling, clip, paddleocr_vl, embed, verify}, versions: {docling, clip, paddleocr_vl, layout, embed, verify}, device}`. `features.docling` is `false` and `versions.docling` is `null` when `docling-serve` does not answer. |
 | `POST /v1/read/file` | Proxies `docling-serve`'s `POST /v1/convert/file` with all form fields. Accepts the document as `file` or `files`. Defaults `to_formats` to `json`, so `document.json_content` contains the `DoclingDocument`. |
 | `POST /v1/picture/classify` | `{label: content\|decoration, probabilities: {content, decoration}, kind_hint, model}`. Zero-shot CLIP over 9 content and 8 decoration prompts, scored by log-mean-exp per class. `kind_hint` is the kind of the closest prompt: `screenshot`, `table`, `diagram`, `chart`, `form`, `logo`, `icon`, or `photo`. |
 | `POST /v1/picture/table` | `{tables: [{num_rows, num_cols, cells}], layout_regions, finish_reason, model}`. PP-DocLayoutV3 locates each `table` region; its unmasked crop goes to PaddleOCR-VL-1.6 with `Table Recognition:` and `max_tokens` 4096. The OTSL output becomes a compact table grid whose first non-banner row is flagged `column_header`. |

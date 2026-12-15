@@ -233,6 +233,8 @@ def test_map_nli_logits_reads_id2label_dynamically(
         ({0: "entailment", 1: "not_entailment"}, [3.0, -3.0]),
         ({"0": "NOT_ENTAILMENT", "1": "ENTAILMENT"}, [3.0, -3.0]),
         ({0: "entailment", 1: "neutral", 2: "neutral"}, [1.0, 2.0, 3.0]),
+        ({0: "entail", 1: "neutral", 2: "contradiction"}, [1.0, 2.0, 3.0]),
+        ({0: "entailment", 1: "neutral", 2: "contradicted"}, [1.0, 2.0, 3.0]),
     ],
 )
 def test_map_nli_logits_refuses_models_that_are_not_three_class_nli(

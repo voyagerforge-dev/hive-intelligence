@@ -18,9 +18,9 @@ MAX_BATCH_PAIRS = 128
 MAX_TEXT_CHARS = 32_000
 MAX_TOTAL_CHARS = 512_000
 
-_ENTAILMENT_LABELS = frozenset({"entailment", "entail", "entailed"})
+_ENTAILMENT_LABELS = frozenset({"entailment"})
 _NEUTRAL_LABELS = frozenset({"neutral"})
-_CONTRADICTION_LABELS = frozenset({"contradiction", "contradict", "contradicted"})
+_CONTRADICTION_LABELS = frozenset({"contradiction"})
 
 
 def softmax(logits: Sequence[float]) -> list[float]:

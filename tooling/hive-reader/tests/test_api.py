@@ -157,8 +157,9 @@ def test_capabilities_names_every_feature_and_pinned_version():
         "PaddlePaddle/PP-DocLayoutV3_safetensors@e4f489dc536556fc1be02b973ba06756e0d4a2ac")
     assert body["versions"]["embed"] == EMBED.version
     assert body["versions"]["verify"] == VERIFY.version
-    assert body["endpoints"]["embed"] == "/v1/text/embed"
-    assert body["endpoints"]["verify"] == "/v1/text/verify"
+    assert body["features"]["embed"] is True
+    assert body["features"]["verify"] is True
+    assert "endpoints" not in body
     assert body["device"] == "cuda:0 Test GPU"
 
 
@@ -299,8 +300,6 @@ def test_text_endpoints_answer_503_when_unconfigured_or_gpu_busy():
         assert caps["features"]["verify"] is False
         assert caps["versions"]["embed"] is None
         assert caps["versions"]["verify"] is None
-        assert "embed" not in caps["endpoints"]
-        assert "verify" not in caps["endpoints"]
         assert api.post("/v1/text/embed", json={"texts": ["hello"]}).status_code == 503
         assert api.post(
             "/v1/text/verify",

@@ -166,17 +166,6 @@ def create_app(services: Services) -> FastAPI:
         docling = await services.docling.version()
         embed_on = services.embed is not None
         verify_on = services.verify is not None
-        endpoints: dict[str, str] = {
-            "read_file": "/v1/read/file",
-            "picture_classify": "/v1/picture/classify",
-            "picture_table": "/v1/picture/table",
-            "picture_positions": "/v1/picture/positions",
-            "picture_read": "/v1/picture/read",
-        }
-        if embed_on:
-            endpoints["embed"] = "/v1/text/embed"
-        if verify_on:
-            endpoints["verify"] = "/v1/text/verify"
         return {
             "api_version": API_VERSION,
             "features": {
@@ -196,7 +185,6 @@ def create_app(services: Services) -> FastAPI:
                     getattr(services.verify, "model_id", VERIFY.version) if verify_on else None
                 ),
             },
-            "endpoints": endpoints,
             "device": services.device,
         }
 

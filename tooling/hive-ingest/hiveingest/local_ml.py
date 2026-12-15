@@ -43,10 +43,10 @@ DEFAULT_MAX_LENGTH = 512
 DEFAULT_EMBED_BATCH_SIZE = 32
 DEFAULT_VERIFY_BATCH_SIZE = 16
 
-_ENTAILMENT_LABELS = frozenset({"entailment", "entail", "entailed"})
+_ENTAILMENT_LABELS = frozenset({"entailment"})
 _NEUTRAL_LABELS = frozenset({"neutral"})
-_CONTRADICTION_LABELS = frozenset({"contradiction", "contradict", "contradicted"})
-_NOT_ENTAILMENT_LABELS = frozenset({"not_entailment", "non_entailment", "not_entailed"})
+_CONTRADICTION_LABELS = frozenset({"contradiction"})
+_NOT_ENTAILMENT_LABELS = frozenset({"not_entailment"})
 
 
 class LocalMlError(RuntimeError):
@@ -59,7 +59,11 @@ class LocalMlUnavailable(LocalMlError):
 
 @runtime_checkable
 class NliVerifier(Protocol):
-    """Protocol for pairwise NLI verification returning calibrated probability triples."""
+    """Protocol for pairwise NLI verification.
+
+    Each score carries `entailment` and `not_entailment` probabilities. A 3-class backend also
+    fills `neutral` and `contradiction`; a binary backend leaves them as `None`.
+    """
 
     def verify(self, pairs: Sequence[tuple[str, str]]) -> list[NliScore]: ...
 
@@ -153,11 +157,9 @@ def map_nli_logits(
 
 
 def _as_int64_matrix(rows: list[list[int]]) -> Any:
-    if importlib.util.find_spec("numpy") is not None:
-        import numpy as np
+    import numpy as np
 
-        return np.asarray(rows, dtype=np.int64)
-    return rows
+    return np.asarray(rows, dtype=np.int64)
 
 
 def _to_nested_list(value: Any) -> Any:
@@ -198,11 +200,18 @@ def _local_ml_failures(what: str) -> Iterator[None]:
         raise LocalMlError(f"{what} failed: {type(error).__name__}: {error}") from error
 
 
-def _resolve_model_file(*, repo_id: str, revision: str, filename: str) -> Path:
+def _resolve_model_file(
+    *, repo_id: str, revision: str, filename: str, local_files_only: bool = False
+) -> Path:
     from huggingface_hub import hf_hub_download
 
     try:
-        downloaded = hf_hub_download(repo_id=repo_id, filename=filename, revision=revision)
+        downloaded = hf_hub_download(
+            repo_id=repo_id,
+            filename=filename,
+            revision=revision,
+            local_files_only=local_files_only,
+        )
     except Exception as error:
         raise LocalMlUnavailable(
             f"could not load {repo_id} ({filename}): {type(error).__name__}: {error}"
@@ -292,6 +301,7 @@ class BgeSmallOnnxEmbedder:
         revision: str = DEFAULT_EMBED_REVISION,
         onnx_file: str = DEFAULT_EMBED_ONNX,
         tokenizer_file: str = DEFAULT_EMBED_TOKENIZER,
+        local_files_only: bool = False,
         max_length: int = DEFAULT_MAX_LENGTH,
         batch_size: int = DEFAULT_EMBED_BATCH_SIZE,
         session: Any = None,
@@ -301,6 +311,7 @@ class BgeSmallOnnxEmbedder:
         self.revision = revision
         self.onnx_file = onnx_file
         self.tokenizer_file = tokenizer_file
+        self.local_files_only = local_files_only
         self.max_length = max_length
         self.batch_size = max(1, batch_size)
         self._session = session
@@ -324,11 +335,13 @@ class BgeSmallOnnxEmbedder:
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.onnx_file,
+            local_files_only=self.local_files_only,
         )
         tok_path = _resolve_model_file(
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.tokenizer_file,
+            local_files_only=self.local_files_only,
         )
         tokenizer = Tokenizer.from_file(str(tok_path))
         tokenizer.enable_truncation(max_length=self.max_length)
@@ -353,16 +366,12 @@ class BgeSmallOnnxEmbedder:
                 raw = _to_nested_list(outputs[0])
                 if not isinstance(raw, list) or len(raw) != len(batch):
                     raise LocalMlError("ONNX embedder returned unexpected output batch size")
-                # Support both 3D token embeddings [batch, seq, dim] (CLS pooling at index 0)
-                # and pre-pooled 2D embeddings [batch, dim].
                 for row in raw:
-                    if isinstance(row, list) and row and isinstance(row[0], list):
-                        cls_vec = row[0]
-                    elif isinstance(row, list) and row:
-                        cls_vec = row
-                    else:
-                        raise LocalMlError("ONNX embedder returned an empty embedding row")
-                    embeddings.append(_l2_normalize(cls_vec))
+                    if not (isinstance(row, list) and row and isinstance(row[0], list) and row[0]):
+                        raise LocalMlError(
+                            "ONNX embedder output must be 3D [batch, seq, dim] token embeddings"
+                        )
+                    embeddings.append(_l2_normalize(row[0]))
         return embeddings
 
 
@@ -472,6 +481,8 @@ def resolve_embedder(mode: str = "auto", *, reader: ReaderClient | None = None) 
     embed time. `auto` resolves `reader` -> `local-ml` -> deterministic `tfidf`, and its result
     names `LocalMlError` in `fallback_errors` so a backend that fails at embed time degrades to
     TF-IDF instead of aborting the plan. When a configured reader is skipped, the label says why.
+    `auto` never reaches the network for local-ml weights: it uses the pinned ONNX files only if
+    they are already in the Hugging Face cache. Only an explicit `local-ml` mode downloads them.
     """
     selected = mode.strip().lower()
     if selected not in EMBEDDER_MODES:
@@ -524,7 +535,7 @@ def resolve_embedder(mode: str = "auto", *, reader: ReaderClient | None = None) 
             reader_note = f" (reader at {reader.shown} does not advertise embed)"
 
     if local_ml_available():
-        local_emb = BgeSmallOnnxEmbedder()
+        local_emb = BgeSmallOnnxEmbedder(local_files_only=True)
         return ResolvedEmbedder(
             embedder=local_emb,
             label=f"{local_emb.backend_label}{reader_note}",

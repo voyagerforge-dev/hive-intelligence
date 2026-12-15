@@ -885,7 +885,7 @@ def plan_corpus_splits(
 ) -> dict[str, object]:
     """Plan deterministic Hub + Child splits for every over-cap card in a corpus (and optional job).
 
-    Strictly read-only: writes nothing to disk and persists zero embeddings. When `embedder`
+    Writes nothing into the corpus and persists zero embeddings. When `embedder`
     raises one of `embedder_fallback_errors`, the run switches to TF-IDF for that card and every
     later card, and the reported `embedder` label says so.
     """

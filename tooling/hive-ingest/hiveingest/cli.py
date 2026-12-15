@@ -213,8 +213,9 @@ def _parser() -> argparse.ArgumentParser:
              f"(default {DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD})")
     splits.add_argument(
         "--embedder", choices=EMBEDDER_MODES, default="auto",
-        help="embedding backend for sub-topic clustering: auto (reader -> local-ml -> tfidf), "
-             "reader, local-ml, or tfidf (default auto)")
+        help="embedding backend for sub-topic clustering: auto (reader -> cached local-ml "
+             "weights -> tfidf), reader, local-ml (downloads the pinned ONNX weights into the "
+             "Hugging Face cache on first use), or tfidf (default auto)")
     ref_build = commands.add_parser(
         "build-reference",
         help="compile published decisions.jsonl files into a compact per-kind reference index")
