@@ -10,7 +10,7 @@ release.
 |---|---|---|
 | [`hive-prep`](#hive-prep) | `vf-hive-prep` | [`hive-ingest`](reference/hive-ingest.md) (+ [`hive-reader`](../tooling/hive-reader/README.md)) |
 | [`hive-author`](#hive-author) | `vf-hive-author` | [Hive App connector](reference/hive-app.md#file-notes-through-an-assistant) |
-| [`hive-zendesk`](#hive-zendesk) and its issue journal | `vf-hive-zendesk` | File ongoing client notes as `memory` cards through [Hive App](reference/hive-app.md#file-notes-through-an-assistant); commit `issue` cards under `clients/<client>/issues/` directly in Git |
+| [`hive-zendesk`](#hive-zendesk) and its issue journal | `vf-hive-zendesk` | File client `memory` and `issue` cards through [Hive App](reference/hive-app.md#file-notes-through-an-assistant) |
 | [`hive-gen` model stages](#hive-gen-model-stages) | `vf-hive-gen` | [`hive-ingest`](reference/hive-ingest.md) + [Hive App](reference/hive-app.md#file-notes-through-an-assistant) |
 
 ## hive-prep
@@ -53,9 +53,9 @@ Support-ticket importer (`hivezendesk`) that fetched closed client tickets from 
 distilled `issue` cards under `clients/<client>/issues/`, and relinked them to shared concepts.
 This workflow was also called the **issue journal** (formerly `docs/guides/issue-journal.md`).
 
-- **Why deprecated:** Ongoing client notes are now filed as `memory` cards through the
-  [Hive App connector](reference/hive-app.md#file-notes-through-an-assistant) and reviewed in
-  Notes. Commit `issue` cards under `clients/<client>/issues/` directly in Git. Existing `issue`
+- **Why deprecated:** Client `memory` and `issue` notes are now filed through the
+  [Hive App connector](reference/hive-app.md#file-notes-through-an-assistant), reviewed in Notes,
+  and published under `clients/<client>/memory/` and `clients/<client>/issues/`. Existing `issue`
   cards remain readable by `hive-serve`.
 - **Key legacy settings:** `CONNECTOR_BASE` (required), `CONNECTOR_API_KEY`, `CORPUS_PROFILE`
   (exported, for `linking` section), `BIFROST_BASE`, `BIFROST_API_KEY`, `BIFROST_TEMPERATURE`,

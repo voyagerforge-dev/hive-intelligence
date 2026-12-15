@@ -25,6 +25,7 @@ from .review_checks import SHARED, check_card, render_card, shared_product, stat
 LOG = logging.getLogger(__name__)
 LOCK = 626154229
 Result = Literal["published", "pending", "failed"]
+CLIENT_FOLDERS = {"memory": "memory", "issue": "issues"}
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,10 @@ def corpus_id(row: DictRow) -> str:
         return row["published_id"]
     note = f"note-{row['id']}"
     if row["proposed_type"] not in SHARED:
-        return f"clients/{row['project_slug']}/{row['proposed_type']}/{note}"
+        folder = CLIENT_FOLDERS.get(row["proposed_type"])
+        if folder is None:
+            raise ValueError(f"Unsupported client card type: {row['proposed_type']!r}.")
+        return f"clients/{row['project_slug']}/{folder}/{note}"
     product = shared_product(_header(row["body"])[0])
     if product is None:
         raise ValueError("A shared card needs a product.")

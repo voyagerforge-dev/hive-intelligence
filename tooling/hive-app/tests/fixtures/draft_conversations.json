@@ -10,8 +10,8 @@
     "conversation": ["Ribbon bonding stopped working at Cobalt Kites on 10 October 2026. Tying loops works until the next kit arrives.", "The issue card describes tying loops as a workaround and replaces the existing bonding issue. Is that right?", "Yes, file it."],
     "words": "Ribbon bonding stopped working at Cobalt Kites on 10 October 2026. Tying loops works until the next kit arrives.",
     "confirmation": true,
-    "card": "---\ntype: issue\ntitle: Use loops when ribbon bonding fails\ndescription: Tie the ribbons in loops until a replacement kit arrives.\nclient: cobalt-kites\ntags: [equipment, bonding]\nrelated: []\nsupersedes: [clients/cobalt-kites/issue/bonding]\nsince: '2026-10-10'\nstatus: draft\n---\n\nRibbon bonding failed. Tie loops until the new kit arrives.\n",
-    "expected": {"proposed_type": "issue", "title": "Use loops when ribbon bonding fails", "summary": "Tie the ribbons in loops until a replacement kit arrives.", "topics": ["equipment", "bonding"], "since": "2026-10-10", "related": [], "replaces": "clients/cobalt-kites/issue/bonding"}
+    "card": "---\ntype: issue\ntitle: Use loops when ribbon bonding fails\ndescription: Tie the ribbons in loops until a replacement kit arrives.\nclient: cobalt-kites\ntags: [equipment, bonding]\nrelated: []\nsupersedes: [clients/cobalt-kites/issues/bonding]\nsince: '2026-10-10'\nstatus: draft\n---\n\nRibbon bonding failed. Tie loops until the new kit arrives.\n",
+    "expected": {"proposed_type": "issue", "title": "Use loops when ribbon bonding fails", "summary": "Tie the ribbons in loops until a replacement kit arrives.", "topics": ["equipment", "bonding"], "since": "2026-10-10", "related": [], "replaces": "clients/cobalt-kites/issues/bonding"}
   },
   {
     "conversation": ["The ribbon guide is wrong for every project. The new kit uses reusable ribbons from 10 October 2026.", "I found the shared ribbon guide. Shall I file a correction in Cobalt Kites?", "No, wait for the updated kit guide."],

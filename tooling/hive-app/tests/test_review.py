@@ -8,7 +8,7 @@ from test_notes import mcp_request, tool
 
 from hiveapp import publication
 from hiveapp.db import Identity, Store
-from hiveapp.publication import Outbox, ReviewWorker
+from hiveapp.publication import Outbox, ReviewWorker, corpus_id, corpus_path
 
 pytest_plugins = ["test_notes"]
 REVIEWER = {"groups": ("sample-kites", "sample-admins", "sample-leads"), "subject": "ribbon-reviewer",
@@ -491,3 +491,61 @@ Write to demo-person@example.invalid about the practice ribbon.
     elapsed(database)
     ReviewWorker(store, Outbox(tmp_path)).tick()
     assert open_card(client, identifier)["rule_checks"] == []
+
+
+def test_corpus_id_and_path_for_client_cards():
+    note_id = "a" * 32
+    issue_row = {"id": note_id, "project_slug": "cobalt-kites", "proposed_type": "issue", "published_id": None}
+    memory_row = {"id": note_id, "project_slug": "cobalt-kites", "proposed_type": "memory", "published_id": None}
+
+    issue_cid = corpus_id(issue_row)
+    assert issue_cid == f"clients/cobalt-kites/issues/note-{note_id}"
+    assert corpus_path(issue_cid) == f"clients/cobalt-kites/issues/note-{note_id}.md"
+
+    memory_cid = corpus_id(memory_row)
+    assert memory_cid == f"clients/cobalt-kites/memory/note-{note_id}"
+    assert corpus_path(memory_cid) == f"clients/cobalt-kites/memory/note-{note_id}.md"
+
+    legacy_row = {**issue_row, "published_id": f"clients/cobalt-kites/issue/note-{note_id}"}
+    assert corpus_id(legacy_row) == f"clients/cobalt-kites/issue/note-{note_id}"
+    assert corpus_path(corpus_id(legacy_row)) == f"clients/cobalt-kites/issue/note-{note_id}.md"
+
+    with pytest.raises(ValueError, match="Unsupported client card type"):
+        corpus_id({**issue_row, "proposed_type": "dbobject"})
+
+
+def test_issue_card_publishes_under_issues_folder_and_preserves_legacy_target(connector, database, settings, tmp_path):
+    client, _ = connector
+    store = Store(database[1], settings.admin_group)
+    first = file(client, "Tie the ribbon in loops until the replacement bonding kit arrives.",
+                 title="Ribbon bonding workaround", kind="issue")
+    assert "decision_id" in decide(client, first, open_card(client, first))
+    publish_all(database, store, tmp_path)
+
+    [published] = tmp_path.glob(f"*/clients/cobalt-kites/issues/note-{first}.md")
+    assert list(tmp_path.glob("*/clients/cobalt-kites/issue/*.md")) == []
+    header = yaml.safe_load(published.read_text().split("---", 2)[1])
+    assert (header["type"], header["client"], header["status"]) == ("issue", "cobalt-kites", "approved")
+    with psycopg.connect(database[0]) as db:
+        assert db.execute("SELECT published_id FROM hive_app.cards WHERE id=%s", (first,)).fetchone() == (
+            f"clients/cobalt-kites/issues/note-{first}",
+        )
+        # Simulate an already-published card recorded under the legacy singular path before this fix.
+        legacy_id = f"clients/cobalt-kites/issue/note-{first}"
+        db.execute("UPDATE hive_app.cards SET published_id=%s WHERE id=%s", (legacy_id, first))
+
+    replacement = file(client, "Install the updated bonding kit and resume standard ribbon clips.",
+                       title="Ribbon bonding kit installed", kind="issue",
+                       extra=f"supersedes: [{legacy_id}]\n")
+    assert "decision_id" in decide(client, replacement, open_card(client, replacement),
+                                   action="approve_and_replace", replaces=legacy_id)
+    publish_all(database, store, tmp_path)
+
+    [job] = [d for d in tmp_path.iterdir() if d.name.endswith(replacement)]
+    new_card = job / f"clients/cobalt-kites/issues/note-{replacement}.md"
+    old_card = job / f"{legacy_id}.md"
+    assert new_card.is_file() and old_card.is_file()
+    new_header = yaml.safe_load(new_card.read_text().split("---", 2)[1])
+    old_header = yaml.safe_load(old_card.read_text().split("---", 2)[1])
+    assert (new_header["type"], new_header["status"], new_header["supersedes"]) == ("issue", "approved", [legacy_id])
+    assert (old_header["type"], old_header["status"]) == ("issue", "superseded")
