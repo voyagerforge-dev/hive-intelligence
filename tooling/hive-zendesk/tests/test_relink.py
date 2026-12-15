@@ -324,7 +324,7 @@ def test_dry_run_counts_a_model_free_retraction_without_performing_it(tmp_path):
     An entry the lexical pass offers nothing for is retracted without asking anything, so a
     dry run can count that one. The retraction that follows a DECLINE it cannot count, the
     decline being the model's answer - which makes `cleared` a floor under the real run's,
-    exactly as docs/deprecated.md#hive-zendesk describes it. Both cards here carry a stale
+    as the relink contract defines it. Both cards here carry a stale
     link; only the second is reachable without spending.
     """
     d = _corpus(tmp_path)
