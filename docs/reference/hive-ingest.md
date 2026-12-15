@@ -157,7 +157,10 @@ external LLMs:
 
 - **Exact-ID Existence Gate (always on, zero ML):** Checks concrete technical identifiers on each
   card against its cited source records (case-exact, with strict token boundaries). Missing
-  identifiers emit a blocking `exact_id_missing` finding (exit `1`). Fenced code blocks are not
+  identifiers emit a blocking `exact_id_missing` finding (exit `1`). When a card mixes record
+  citations with non-record `sources:` entries, missing identifiers downgrade to `warn` with
+  `partial_sources: true` (also set on `nli_not_entailed` warnings) instead of blocking against a
+  partial source set. Fenced code blocks are not
   gated, because code and configuration examples carry illustrative placeholder names; only prose,
   lists, and tables are checked. Cards with no cited source records are skipped and counted in
   `cards_without_citations`. Cards whose citations all fail to resolve are counted in

@@ -1329,3 +1329,367 @@ def test_auto_verifier_falls_back_to_none_when_local_onnx_runtime_fails_to_load(
     assert main(["verify-cards", str(root), "--verifier", "local-ml", "--json"]) == 1
     assert "libonnxruntime.so" in capsys.readouterr().err
 
+
+# -- 7. False-positive hardening regressions -----------------------------------------------------
+
+
+def test_hybrid_cards_downgrade_exact_id_missing_and_tag_partial_sources(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/spec",
+        "v1",
+        "Spec",
+        "# Spec {#overview}\n\nQueue `SYNC_IN_Q` processes incoming orders.\n",
+    )
+    c.card(
+        root,
+        "widgets/hybrid-card",
+        (
+            "Queue `SYNC_IN_Q` processes incoming orders.\n"
+            "External flag `EXTERNAL_ONLY_FLAG` comes from the uningested design file.\n"
+        ),
+        title="Hybrid Card",
+        product="widgets",
+        sources=[
+            {"kind": "record", "ref": cite},
+            {"kind": "file", "ref": "guides/external-notes.pdf"},
+        ],
+    )
+    c.card(
+        root,
+        "widgets/record-only-card",
+        (
+            "Queue `SYNC_IN_Q` processes incoming orders.\n"
+            "Invented flag `EXTERNAL_ONLY_FLAG` is absent from the record.\n"
+        ),
+        title="Record Only Card",
+        product="widgets",
+        sources=[{"kind": "record", "ref": cite}],
+    )
+    c.card(
+        root,
+        "widgets/external-only-card",
+        "Uses `EXTERNAL_ONLY_FLAG` from an external file only.\n",
+        title="External Only Card",
+        product="widgets",
+        sources=[{"kind": "file", "ref": "guides/external-notes.pdf"}],
+    )
+
+    binary_fake = _FakeVerifier(
+        lambda _p, h: (
+            NliScore(entailment=0.10, not_entailment=0.90)
+            if "EXTERNAL_ONLY_FLAG" in h
+            else NliScore(entailment=0.92, not_entailment=0.08)
+        ),
+        label="local-ml:binary",
+    )
+    report = verify_corpus_cards(
+        root,
+        resolved_verifier=ResolvedVerifier(verifier=binary_fake, label=binary_fake.label),
+        verifier_mode="local-ml",
+    )
+    assert report["cards_checked"] == 2
+    assert report["cards_without_citations"] == 1
+    assert report["blocking_count"] == 1
+
+    hybrid_exact = next(
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/hybrid-card" and f["kind"] == "exact_id_missing"
+    )
+    assert hybrid_exact["severity"] == "warn"
+    assert hybrid_exact["partial_sources"] is True
+
+    hybrid_nli = next(
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/hybrid-card" and f["kind"] == "nli_not_entailed"
+    )
+    assert hybrid_nli["severity"] == "warn"
+    assert hybrid_nli["partial_sources"] is True
+
+    pure_exact = next(
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/record-only-card" and f["kind"] == "exact_id_missing"
+    )
+    assert pure_exact["severity"] == "block"
+    assert "partial_sources" not in pure_exact
+
+    pure_nli = next(
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/record-only-card" and f["kind"] == "nli_not_entailed"
+    )
+    assert "partial_sources" not in pure_nli
+
+    # Hybrid card alone exits 0 on CLI because exact_id_missing is downgraded to warn.
+    rc = main(["verify-cards", str(root), "--card", "widgets/hybrid-card", "--verifier", "none"])
+    assert rc == 0
+    assert "WARN [exact_id_missing]" in capsys.readouterr().out
+
+
+def test_pdf_table_wrapped_identifiers_match_within_cell_without_bridging_or_prefix_traps(
+    tmp_path: Path,
+):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/pdf-table",
+        "v1",
+        "PDF Table",
+        (
+            "# PDF Table {#overview}\n\n"
+            "| Service | Hook | SplitA | SplitB |\n"
+            "| --- | --- | --- | --- |\n"
+            "| ast::asset Manager Master | UserExit:R eceivingL pnPreProc essor "
+            "| alpha::split | TokenName |\n"
+            "| pkg.loopPublish | foo_bar_baz | AST::CASE MISMATCH | ok |\n\n"
+            "beta::lineSplit\n"
+            "TokenName\n"
+        ),
+    )
+    c.card(
+        root,
+        "widgets/wrapped-good",
+        "Calls `ast::assetManagerMaster` and `UserExit:ReceivingLpnPreProcessor`.\n",
+        title="Wrapped Good",
+        product="widgets",
+        sources=[cite],
+    )
+    c.card(
+        root,
+        "widgets/wrapped-bad",
+        (
+            "Invalid bridges `alpha::splitTokenName` and `beta::lineSplitTokenName`.\n"
+            "Invalid prefix traps `pkg.loop` and `foo_bar`.\n"
+            "Wrong casing `ast::caseMismatch`.\n"
+        ),
+        title="Wrapped Bad",
+        product="widgets",
+        sources=[cite],
+    )
+
+    good = verify_corpus_cards(root, cards=["widgets/wrapped-good"], verifier_mode="none")
+    assert good["blocking_count"] == 0
+    assert good["findings"] == []
+
+    bad = verify_corpus_cards(root, cards=["widgets/wrapped-bad"], verifier_mode="none")
+    assert {f["identifier"] for f in bad["findings"]} == {
+        "alpha::splitTokenName",
+        "beta::lineSplitTokenName",
+        "pkg.loop",
+        "foo_bar",
+        "ast::caseMismatch",
+    }
+    assert bad["blocking_count"] == 5
+
+
+def test_lowercase_spaced_underscores_in_source_match_card_identifiers(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/spaced-lower",
+        "v1",
+        "Spaced Lower",
+        (
+            "# Spaced Lower {#overview}\n\n"
+            "Inspect `crash _ report.json` for `app _ restrictions` where `must _ not` applies.\n"
+            "Keep _italic_ prose untouched.\n"
+        ),
+    )
+    c.card(
+        root,
+        "widgets/spaced-lower",
+        "Check `app_restrictions` and `must_not` in `crash_report.json`.\n",
+        title="Spaced Lower",
+        product="widgets",
+        sources=[cite],
+    )
+
+    report = verify_corpus_cards(root, verifier_mode="none")
+    assert report["blocking_count"] == 0
+    assert report["findings"] == []
+
+
+def test_text_in_picture_ocr_excluded_from_premises_and_caveats_but_kept_for_exact_id(
+    tmp_path: Path,
+):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/diagram-ocr",
+        "v1",
+        "Diagram OCR",
+        (
+            "# Diagram OCR {#overview}\n\n"
+            "Requests route through `GATEWAY_MAIN`.\n\n"
+            "[[figure fig01]]\n"
+            "Text in the picture: OCR_ONLY_TOKEN must not exceed 10 seconds unless enabled.\n"
+        ),
+    )
+    c.card(
+        root,
+        "widgets/diagram-ocr",
+        "Requests route through `GATEWAY_MAIN` and reference `OCR_ONLY_TOKEN`.\n",
+        title="Diagram OCR",
+        product="widgets",
+        sources=[cite],
+    )
+
+    fake = _FakeVerifier(
+        lambda _p, _h: NliScore(entailment=0.10, not_entailment=0.90, neutral=0.85, contradiction=0.05),
+        label="reader:3class",
+    )
+    report = verify_corpus_cards(
+        root,
+        resolved_verifier=ResolvedVerifier(verifier=fake, label=fake.label),
+        verifier_mode="reader",
+    )
+    assert report["blocking_count"] == 0
+    assert report["counts_by_kind"]["exact_id_missing"] == 0
+    assert report["counts_by_kind"]["dropped_caveat"] == 0
+    sent_texts = [text for batch in fake.calls for pair in batch for text in pair]
+    assert not any("Text in the picture:" in text or "OCR_ONLY_TOKEN must not" in text for text in sent_texts)
+
+
+def test_template_placeholders_unbalanced_rest_and_dotted_or_component_rest_matching(
+    tmp_path: Path,
+):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/routes",
+        "v1",
+        "Routes",
+        (
+            "# Routes {#overview}\n\n"
+            "Configure `order.extended.size` and `pkg.loopPublish`.\n"
+            "Call `/org/api/core/entities` and `/api/orders/save`.\n"
+            "Limits use `max_retries` and `batch_limit`.\n"
+        ),
+    )
+    c.card(
+        root,
+        "widgets/routes-good",
+        (
+            "Point `https://{{app_host}}/api/orders/save` with `<ExactCaseName>`, `<FACILITY>`, "
+            "and `%LOCALAPPDATA%`.\n"
+            "Open `/config/screen/{component name}` to inspect `order.extended`.\n"
+            "Endpoint `/api/core/entities` enforces `max_retries < 10` and `50%` of `batch_limit > 0`.\n"
+        ),
+        title="Routes Good",
+        product="widgets",
+        sources=[cite],
+    )
+    c.card(
+        root,
+        "widgets/routes-bad",
+        (
+            "Prefix trap `pkg.loop` and extra path `/api/core/entities/extra`.\n"
+            "Missing vars in comparisons: `missing_var < 10` and `50%` of `missing_pct > 0`.\n"
+        ),
+        title="Routes Bad",
+        product="widgets",
+        sources=[cite],
+    )
+
+    good = verify_corpus_cards(root, cards=["widgets/routes-good"], verifier_mode="none")
+    assert good["blocking_count"] == 0
+    assert good["findings"] == []
+
+    bad = verify_corpus_cards(root, cards=["widgets/routes-bad"], verifier_mode="none")
+    assert {f["identifier"] for f in bad["findings"]} == {
+        "pkg.loop",
+        "/api/core/entities/extra",
+        "missing_var",
+        "missing_pct",
+    }
+    assert bad["blocking_count"] == 4
+
+
+def test_verify_cards_skips_plain_english_long_all_caps_but_blocks_digit_codes(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/caps",
+        "v1",
+        "Caps",
+        "# Caps {#overview}\n\nRetry limit is 3 for standard jobs.\n",
+    )
+    c.card(
+        root,
+        "widgets/caps-english",
+        "Verify SHIPPING, COMPLETE, DESTINATION, DUPLICATE, and SEPARATOR states.\n",
+        title="Caps English",
+        product="widgets",
+        sources=[cite],
+    )
+    c.card(
+        root,
+        "widgets/caps-codes",
+        "Code `ERRCODE4040` and flag `MISSING_ENUM_KEY` are not in the source.\n",
+        title="Caps Codes",
+        product="widgets",
+        sources=[cite],
+    )
+
+    english = verify_corpus_cards(root, cards=["widgets/caps-english"], verifier_mode="none")
+    assert english["blocking_count"] == 0
+    assert english["findings"] == []
+
+    codes = verify_corpus_cards(root, cards=["widgets/caps-codes"], verifier_mode="none")
+    assert {f["identifier"] for f in codes["findings"]} == {"ERRCODE4040", "MISSING_ENUM_KEY"}
+    assert codes["blocking_count"] == 2
+
+
+def test_mine_caveats_skips_raw_row_dumps_and_verbless_title_headings(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/caveat-filter",
+        "v1",
+        "Caveat Filter",
+        (
+            "# Caveat Filter {#overview}\n\n"
+            "Record Limit Distribution Method\n\n"
+            "Default Timeout Configuration for Batch Jobs\n\n"
+            "Warning: cached entries must not exceed 4 MB unless compression is enabled.\n\n"
+            "| row | Field | Rule |\n"
+            "| --- | --- | --- |\n"
+            "| t1.r2 | batch_limit | maximum value is 100 |\n"
+        ),
+        rows=[
+            {
+                "id": "widgets/doc/caveat-filter@v1#t1.r2",
+                "table": "t1",
+                "fields": {"row": "t1.r2", "Rule": "maximum value must not exceed 100"},
+            }
+        ],
+    )
+    c.card(
+        root,
+        "widgets/caveat-filter",
+        "The service handles batch jobs with caching.\n",
+        title="Caveat Filter",
+        product="widgets",
+        sources=[cite],
+    )
+
+    fake = _FakeVerifier(
+        lambda _p, _h: NliScore(entailment=0.10, not_entailment=0.90, neutral=0.85, contradiction=0.05),
+        label="reader:3class",
+    )
+    report = verify_corpus_cards(
+        root,
+        resolved_verifier=ResolvedVerifier(verifier=fake, label=fake.label),
+        verifier_mode="reader",
+    )
+    dropped = [f["caveat"] for f in report["findings"] if f["kind"] == "dropped_caveat"]
+    assert len(dropped) == 1
+    assert "cached entries must not exceed 4 MB" in dropped[0]
+

@@ -63,9 +63,13 @@ _INSERTED = re.compile(r"\{\+\+(.*?)\+\+\}", re.DOTALL)
 _MARKDOWN_ANCHOR = re.compile(r"\{#[^{}\s]+\}")
 _MD_ROW_ID = re.compile(r"^\|\s*(?:row|t\d+\.r\d+)\s*(?=\|)")
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
-_SPACED_UNDERSCORE_L = re.compile(r"(?<=[A-Z0-9])\s+_\s*(?=[A-Za-z0-9])")
-_SPACED_UNDERSCORE_R = re.compile(r"(?<=[A-Za-z0-9])\s*_\s+(?=[A-Z0-9])")
-_SPACED_DOUBLE_COLON = re.compile(r"(?<=[A-Za-z0-9])\s*::\s*(?=[A-Za-z0-9])")
+_SPACED_UNDERSCORE_L = re.compile(r"(?<=[A-Za-z0-9])[ \t]+_[ \t]*(?=[A-Za-z0-9])")
+_SPACED_UNDERSCORE_R = re.compile(r"(?<=[A-Za-z0-9])[ \t]*_[ \t]+(?=[A-Za-z0-9])")
+_SPACED_DOUBLE_COLON = re.compile(r"(?<=[A-Za-z0-9])[ \t]*::[ \t]*(?=[A-Za-z0-9])")
+_INLINE_CODE_SPAN = re.compile(r"`[^`\n]+`")
+_MD_EMPHASIS_SPAN = re.compile(
+    r"(?<![A-Za-z0-9_])_(?:[^ \t\n_`]|[^ \t\n_`][^\n_`]*?[^ \t\n_`])_(?![A-Za-z0-9_])"
+)
 _ROW_TOKEN = re.compile(r"^t\d+\.r\d+$", re.IGNORECASE)
 _FIGURE_OCR_PREFIXES = ("[[figure ", "Text in the picture:", "Diagram:")
 _NON_CONFIG_SUFFIXES = (
@@ -142,14 +146,50 @@ def doc_body_bytes(version: Version) -> int:
     return len(version.body_text.encode("utf-8"))
 
 
-def _normalize_spaced_identifiers(text: str) -> str:
-    """Repair PDF-export spaces inserted around `_` and `::` in technical identifiers."""
+def _repair_spaced_underscores(text: str) -> str:
     prev = ""
     while text != prev:
         prev = text
         text = _SPACED_UNDERSCORE_L.sub("_", text)
         text = _SPACED_UNDERSCORE_R.sub("_", text)
-    return _SPACED_DOUBLE_COLON.sub("::", text)
+    return text
+
+
+def _normalize_plain_underscores(text: str) -> str:
+    if "_" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    for emph in _MD_EMPHASIS_SPAN.finditer(text):
+        before = text[pos : emph.start()]
+        if before:
+            out.append(_repair_spaced_underscores(before))
+        out.append(emph.group())
+        pos = emph.end()
+    tail = text[pos:]
+    if tail:
+        out.append(_repair_spaced_underscores(tail))
+    return "".join(out)
+
+
+def _normalize_spaced_identifiers(text: str) -> str:
+    """Repair PDF-export spaces inserted around `_` and `::` in technical identifiers."""
+    if "_" in text:
+        parts: list[str] = []
+        pos = 0
+        for code_match in _INLINE_CODE_SPAN.finditer(text):
+            before = text[pos : code_match.start()]
+            if before:
+                parts.append(_normalize_plain_underscores(before))
+            parts.append(_repair_spaced_underscores(code_match.group()))
+            pos = code_match.end()
+        tail = text[pos:]
+        if tail:
+            parts.append(_normalize_plain_underscores(tail))
+        text = "".join(parts)
+    if "::" in text:
+        text = _SPACED_DOUBLE_COLON.sub("::", text)
+    return text
 
 
 def _accept_tracked(text: str) -> str:

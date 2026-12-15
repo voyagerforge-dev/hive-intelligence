@@ -177,3 +177,20 @@ def test_exact_identifier_index_counts_and_idf():
 ])
 def test_normalize_identifier(raw, expected):
     assert normalize_identifier(raw) == expected
+
+
+def test_rest_path_rejects_unbalanced_braces_and_keeps_balanced_templates():
+    text = (
+        "Broken fragments /config/screen/{component name}, /config/screen/item}, "
+        "and /config/screen/}bad{ are ignored.\n"
+        "Valid routes /api/v1/orders/{orderId} and /api/v1/orders/save stay indexed.\n"
+    )
+    found = extract_exact_identifiers(text)
+    assert "/api/v1/orders/{orderid}" in found
+    assert "/api/v1/orders/save" in found
+    for broken in (
+        "/config/screen/{component",
+        "/config/screen/item}",
+        "/config/screen/}bad{",
+    ):
+        assert broken not in found

@@ -94,7 +94,30 @@ _UNVERSIONED_RECORD_RE = re.compile(
 _SNAKE_2_RE = re.compile(r"(?<![A-Za-z0-9_])[a-z][a-z0-9]*_[a-z0-9]+(?![A-Za-z0-9_])")
 _UPPER_SNAKE_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Za-z0-9_])")
 _WORD_RE = re.compile(r"[a-z0-9]{2,}")
-_FIGURE_OCR_PREFIXES = ("[[figure ", "Diagram:")
+_FIGURE_OCR_PREFIXES = ("[[figure ", "Diagram:", "Text in the picture:")
+_TEMPLATE_PLACEHOLDER_RE = re.compile(
+    r"\{\{[^{}\n]+\}\}"
+    r"|<[A-Za-z][A-Za-z0-9_.:/-]*(?:[ \t][A-Za-z0-9_.:/-]+){0,3}>"
+    r"|%[A-Za-z][A-Za-z0-9_.-]*%"
+)
+_HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
+_RAW_ROW_DUMP_RE = re.compile(r"^row\s*:", re.IGNORECASE)
+_ALPHA_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'-]*")
+_TITLE_MINOR_WORDS = frozenset({
+    "a", "an", "and", "as", "at", "by", "for", "from", "in", "into",
+    "of", "on", "or", "per", "the", "to", "via", "vs", "with",
+})
+_CLAUSE_VERB_RE = re.compile(
+    r"\b(?:"
+    r"is|are|was|were|be|been|being|has|have|had|do|does|did|"
+    r"can|cannot|could|will|would|shall|should|may|might|must|"
+    r"never|unless|if|when|while|until|"
+    r"requires|allows|enables|disables|prevents|blocks|causes|triggers|"
+    r"returns|fails|expires|applies|occurs|exceeds|supports|rejects|accepts|"
+    r"includes|excludes|overrides|replaces|ignores|skips|drops|uses|sets|needs"
+    r")\b",
+    re.IGNORECASE,
+)
 
 _SKIP_SECTION_TITLES = frozenset({
     "related",
@@ -179,6 +202,8 @@ class _SourceCorpus:
     cited_cites: tuple[str, ...]
     exact_tokens_cased: frozenset[str]
     normalized_text: str
+    cell_text: str
+    collapsed_text: str
     premises: tuple[_SourcePremise, ...]
     caveats: tuple[tuple[str, str], ...]  # (record_cite, caveat_sentence)
 
@@ -190,6 +215,7 @@ class _PendingClaimPair:
     claim_index: int
     claim_text: str
     premise: _SourcePremise
+    partial_sources: bool = False
 
 
 @dataclass(frozen=True)
@@ -310,21 +336,40 @@ def _filter_cards(
     return selected
 
 
-def _card_source_refs(front: Mapping[str, Any]) -> list[tuple[str, RecordId]]:
+def _card_source_refs(front: Mapping[str, Any]) -> tuple[list[tuple[str, RecordId]], int]:
+    """Return `(record_refs, unverified_source_count)` parsed from YAML `sources:`."""
     sources = front.get("sources")
     if sources is None:
-        return []
+        return [], 0
     items = sources if isinstance(sources, list) else [sources]
     parsed: list[tuple[str, RecordId]] = []
+    unverified_count = 0
     for item in items:
-        raw_ref = item.get("ref") if isinstance(item, Mapping) else item
-        if not isinstance(raw_ref, str):
+        if item is None:
             continue
-        cleaned = raw_ref.strip()
-        record_id = parse_id(cleaned)
-        if record_id is not None:
-            parsed.append((cleaned, record_id))
-    return parsed
+        if isinstance(item, Mapping):
+            if not item:
+                continue
+            raw_ref = item.get("ref")
+            if isinstance(raw_ref, str):
+                cleaned = raw_ref.strip()
+                record_id = parse_id(cleaned) if cleaned else None
+                if record_id is not None:
+                    parsed.append((cleaned, record_id))
+                    continue
+            unverified_count += 1
+        elif isinstance(item, str):
+            cleaned = item.strip()
+            if not cleaned:
+                continue
+            record_id = parse_id(cleaned)
+            if record_id is not None:
+                parsed.append((cleaned, record_id))
+            else:
+                unverified_count += 1
+        else:
+            unverified_count += 1
+    return parsed, unverified_count
 
 
 # -- Text & identifier extraction helpers --------------------------------------------------------
@@ -404,6 +449,8 @@ def _scan_cased_identifiers(line: str, *, include_hook_tails: bool = False) -> l
             emitted = _validate_match(kind, raw_token)
             if not emitted:
                 continue
+            if kind == "long_all_caps" and not any(ch.isdigit() for ch in raw_token):
+                continue
             claimed.append((start, end))
             tokens.append(raw_token)
             # For colon-delimited hooks (`A:B:C:Tail`), also emit original-cased tail on source side.
@@ -453,7 +500,8 @@ def _extract_card_identifiers(
         if not line.strip():
             continue
         excerpt = _truncate(_strip_markdown_formatting(line))
-        for token in _scan_cased_identifiers(line):
+        scan_line = _TEMPLATE_PLACEHOLDER_RE.sub(" ", line)
+        for token in _scan_cased_identifiers(scan_line):
             if token in seen or token in excluded_tokens:
                 continue
             # Also skip colon-hook tails if the full hook was just emitted on the same line:
@@ -696,6 +744,8 @@ def _extract_version_content(
             cleaned = " ".join(sentence.split())
             if len(cleaned) < 20 or len(_WORD_RE.findall(cleaned.casefold())) < 4:
                 continue
+            if _RAW_ROW_DUMP_RE.match(cleaned) or _is_verbless_title_heading(cleaned):
+                continue
             if _CAVEAT_CUE_RE.search(cleaned):
                 caveats.append((cite, cleaned))
 
@@ -912,6 +962,8 @@ def _build_source_corpus(
                 all_caveats.append((record_cite, caveat))
 
     normalized_lines: list[str] = []
+    cell_segments: list[str] = []
+    collapsed_segments: list[str] = []
     for chunk in all_chunks:
         for line in chunk.splitlines():
             if not line.strip():
@@ -919,29 +971,70 @@ def _build_source_corpus(
             for token in _scan_cased_identifiers(line, include_hook_tails=True):
                 exact_tokens_cased.add(token)
             # Strip URL origins and backticks so case-exact boundary matching sees clean tokens.
-            normalized_lines.append(_URL_ORIGIN.sub(" ", line).replace("`", " "))
+            norm_line = _URL_ORIGIN.sub(" ", line).replace("`", " ")
+            normalized_lines.append(norm_line)
+            raw_parts = norm_line.split("|") if "|" in norm_line else (norm_line,)
+            for part in raw_parts:
+                seg = part.strip()
+                if not seg:
+                    continue
+                cell_segments.append(seg)
+                collapsed_segments.append(_HORIZONTAL_WS_RE.sub("", seg))
 
     return _SourceCorpus(
         cited_cites=tuple(v.cite for v in versions),
         exact_tokens_cased=frozenset(exact_tokens_cased),
         normalized_text="\n".join(normalized_lines),
+        cell_text="\n".join(cell_segments),
+        collapsed_text="\n".join(collapsed_segments),
         premises=tuple(all_premises),
         caveats=tuple(all_caveats),
     )
+
+
+def _is_verbless_title_heading(text: str) -> bool:
+    """True when `text` is a short title-case heading or label with no clause or verb."""
+    stripped = text.strip()
+    if not stripped or len(stripped) > 120 or ";" in stripped or stripped[-1] in ".!?":
+        return False
+    if _CLAUSE_VERB_RE.search(stripped):
+        return False
+    words = _ALPHA_WORD_RE.findall(stripped)
+    if len(words) < 2 or len(words) > 12:
+        return False
+    content_words = [w for w in words if w.casefold() not in _TITLE_MINOR_WORDS]
+    if not content_words:
+        return False
+    return all(w[0].isupper() for w in content_words)
+
+
+def _identifier_boundary_pattern(token: str, *, allow_spaces: bool = False) -> str:
+    body = r"[ \t]*".join(re.escape(ch) for ch in token) if allow_spaces else re.escape(token)
+    if "/" in token:
+        prefix = r"(?:/[A-Za-z0-9_.-]+)?" if token.startswith("/api/") else ""
+        return rf"(?<![A-Za-z0-9_.:/-]){prefix}{body}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_-])"
+    if "." in token:
+        return rf"(?<![A-Za-z0-9_.:/-]){body}(?![A-Za-z0-9_/-])"
+    if ":" in token:
+        return r"(?<![A-Za-z0-9_:])" + body + r"(?![A-Za-z0-9_:])"
+    return rf"(?<![A-Za-z0-9_]){body}(?![A-Za-z0-9_])"
 
 
 def _identifier_exists_in_source(token: str, source: _SourceCorpus) -> bool:
     """Case-exact check that `token` exists in `source` with strict identifier boundaries."""
     if token in source.exact_tokens_cased:
         return True
-    escaped = re.escape(token)
-    if "/" in token or "." in token:
-        pattern = rf"(?<![A-Za-z0-9_.:/-]){escaped}(?![A-Za-z0-9_/-]|\.[A-Za-z0-9_-])"
-    elif ":" in token:
-        pattern = r"(?<![A-Za-z0-9_:])" + escaped + r"(?![A-Za-z0-9_:])"
-    else:
-        pattern = rf"(?<![A-Za-z0-9_]){escaped}(?![A-Za-z0-9_])"
-    return re.search(pattern, source.normalized_text) is not None
+    if re.search(_identifier_boundary_pattern(token), source.normalized_text) is not None:
+        return True
+    is_structured_or_long = len(token) >= 8 or any(ch in token for ch in (":", ".", "_", "/"))
+    if (
+        is_structured_or_long
+        and not any(ch.isspace() for ch in token)
+        and token in source.collapsed_text
+    ):
+        spaced_pattern = _identifier_boundary_pattern(token, allow_spaces=True)
+        return re.search(spaced_pattern, source.cell_text) is not None
+    return False
 
 
 # -- Lightweight BM25 + exact-ID passage matcher -------------------------------------------------
@@ -1191,10 +1284,11 @@ def verify_corpus_cards(
     claim_sources: dict[tuple[str, int], _SourcePremise] = {}
 
     for card in selected_cards:
-        refs = _card_source_refs(card.front)
+        refs, unverified_source_count = _card_source_refs(card.front)
         if not refs:
             cards_without_citations += 1
             continue
+        has_partial_sources = unverified_source_count > 0
 
         if card.client not in libraries:
             libraries[card.client] = Library(record_roots(shared_arg, clients_arg, card.client))
@@ -1254,8 +1348,8 @@ def verify_corpus_cards(
 
         for token, excerpt in _extract_card_identifiers(card.body, excluded_tokens=frozenset(excluded)):
             if not _identifier_exists_in_source(token, source):
-                findings.append({
-                    "severity": "block",
+                exact_finding: dict[str, Any] = {
+                    "severity": "warn" if has_partial_sources else "block",
                     "kind": "exact_id_missing",
                     "card_id": card.id,
                     "identifier": token,
@@ -1264,8 +1358,16 @@ def verify_corpus_cards(
                     "message": (
                         f"Identifier {token!r} on card {card.id!r} is absent from cited source "
                         f"records ({', '.join(cited_cites_list)})"
+                        + (
+                            f" ({unverified_source_count} non-record source(s) not verified)"
+                            if has_partial_sources
+                            else ""
+                        )
                     ),
-                })
+                }
+                if has_partial_sources:
+                    exact_finding["partial_sources"] = True
+                findings.append(exact_finding)
 
         # Queue Check 2 NLI pairs when a verifier is active.
         if active_verifier is not None and source.premises:
@@ -1283,6 +1385,7 @@ def verify_corpus_cards(
                             claim_index=claim_idx,
                             claim_text=claim,
                             premise=source.premises[prem_idx],
+                            partial_sources=has_partial_sources,
                         )
                     )
 
@@ -1373,7 +1476,7 @@ def verify_corpus_cards(
                 else:
                     # 2-class binary backend: NEVER emit a blocking nli_contradiction.
                     if best_ent_score.entailment < ENTAILMENT_BINARY_THRESHOLD:
-                        findings.append({
+                        not_entailed_finding: dict[str, Any] = {
                             "severity": "warn",
                             "kind": "nli_not_entailed",
                             "card_id": card_id,
@@ -1389,7 +1492,10 @@ def verify_corpus_cards(
                                 f"(entailment={best_ent_score.entailment:.2f}; binary backend "
                                 "cannot distinguish contradiction from neutral)"
                             ),
-                        })
+                        }
+                        if sample.partial_sources:
+                            not_entailed_finding["partial_sources"] = True
+                        findings.append(not_entailed_finding)
 
                 # Targeted enum-default guardrail (catches swapped enum defaults that NLI misses).
                 if not blocked_by_contradiction:

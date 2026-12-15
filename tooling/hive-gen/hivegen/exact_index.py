@@ -116,6 +116,18 @@ def _accept_tracked(text: str) -> str:
     return _INSERTED.sub(r"\1", _DELETED.sub("", text))
 
 
+def _has_balanced_braces(text: str) -> bool:
+    depth = 0
+    for ch in text:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 def _validate_match(kind: str, raw: str) -> list[str]:
     """Validate one regex match and return normalized exact token(s) to emit."""
     token = raw.rstrip(".,;:!?)")
@@ -138,6 +150,8 @@ def _validate_match(kind: str, raw: str) -> list[str]:
         if len(segments) < 2 or not any(any(ch.isalpha() for ch in seg) for seg in segments):
             return []
         if any(seg.startswith(".") for seg in segments):
+            return []
+        if any(not _has_balanced_braces(seg) for seg in segments):
             return []
         return [low]
 

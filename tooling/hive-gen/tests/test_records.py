@@ -7,6 +7,7 @@ from hivegen.records import (
     Library,
     RecordError,
     Unresolved,
+    _normalize_spaced_identifiers,
     extract_record_anchors,
     ids_in,
     parse_id,
@@ -467,3 +468,30 @@ def test_version_body_text_excludes_yaml_frontmatter(corpus):
     version, _ = resolve(corpus, f"{DESIGN}@v1.2")
     assert version.body_text.startswith("## 1 Purpose {#purpose}")
     assert "sha256" not in version.body_text
+
+
+def test_normalize_spaced_identifiers_repairs_lowercase_underscores_preserving_markdown():
+    assert _normalize_spaced_identifiers("crash _ report.json") == "crash_report.json"
+    assert _normalize_spaced_identifiers("app _ restrictions") == "app_restrictions"
+    assert _normalize_spaced_identifiers("must _ not") == "must_not"
+    assert _normalize_spaced_identifiers("app _restrictions") == "app_restrictions"
+    assert _normalize_spaced_identifiers("app_ restrictions") == "app_restrictions"
+    assert _normalize_spaced_identifiers("foo _ bar _ baz") == "foo_bar_baz"
+    assert _normalize_spaced_identifiers("item1 _ item2") == "item1_item2"
+    assert (
+        _normalize_spaced_identifiers("Set `crash _report` and `app_ restrictions`.")
+        == "Set `crash_report` and `app_restrictions`."
+    )
+    # Markdown emphasis, bold, bullets, and line boundaries stay untouched.
+    assert (
+        _normalize_spaced_identifiers("This is _italic_ prose and _two words_ stay untouched.")
+        == "This is _italic_ prose and _two words_ stay untouched."
+    )
+    assert (
+        _normalize_spaced_identifiers("Use __bold__ text beside app _ restrictions.")
+        == "Use __bold__ text beside app_restrictions."
+    )
+    assert (
+        _normalize_spaced_identifiers("- foo _ bar\n- _bullet_ item\nline1\n_line2")
+        == "- foo_bar\n- _bullet_ item\nline1\n_line2"
+    )
