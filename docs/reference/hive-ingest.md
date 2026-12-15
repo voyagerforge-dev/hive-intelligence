@@ -156,13 +156,27 @@ cited raw source records without modifying any file, persisting embeddings, or s
 external LLMs:
 
 - **Exact-ID Existence Gate (always on, zero ML):** Checks concrete technical identifiers on each
-  card against its cited source records (case-exact, with strict token boundaries). Missing
+  card against its cited source records (case-exact, with token boundaries, relaxed only as listed
+  below). Missing
   identifiers emit a blocking `exact_id_missing` finding (exit `1`). When a card mixes record
   citations with non-record `sources:` entries, missing identifiers downgrade to `warn` with
   `partial_sources: true` (also set on `nli_not_entailed` warnings) instead of blocking against a
   partial source set. Fenced code blocks are not
   gated, because code and configuration examples carry illustrative placeholder names; only prose,
-  lists, and tables are checked. Cards with no cited source records are skipped and counted in
+  lists, and tables are checked. The gate relaxes exact matching in these cases:
+  - A token may match across whitespace inside one table cell or one line, because PDF export
+    wraps long identifiers mid-word.
+  - A dotted token matches as a prefix of a longer source token: `order.extended` matches
+    `order.extended.size`.
+  - A REST path that starts with `/api/` also matches after one leading path component.
+  - Spaces that PDF export inserts around `_` and `::` in the source are repaired before matching.
+  - The card side drops template placeholders (`{{..}}`, `<..>`, `%..%`) and unbalanced `{` REST
+    fragments before scanning.
+  - Long all-caps words with no digit are plain English, so the gate skips them.
+  - "Text in the picture:" OCR lines are excluded from NLI premises and caveats.
+  - Caveat mining skips raw `row:` table dumps and title-case headings that have no verb.
+
+  Cards with no cited source records are skipped and counted in
   `cards_without_citations`. Cards whose citations all fail to resolve are counted in
   `cards_skipped_unresolved`, which the summary line shows.
 - **Refusals (exit `1`):** a corpus with no cards, or a `--card` or `--prefix` that matches no card.
