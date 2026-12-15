@@ -30,24 +30,44 @@ def serve(settings: Settings) -> int:
     from .app import Services, create_app
     from .clip import ClipClassifier
     from .docling import DoclingProxy
+    from .embed import TextEmbedder
     from .gpu import CONFLICTS, Arbiter, nvml_free_mib
     from .layout import LayoutDetector
     from .pipeline import Reader
+    from .verify import TextVerifier
     from .vlm import VlmServer
 
-    gone = models.missing(settings.hub_cache)
+    gone = models.missing(
+        settings.hub_cache,
+        embed_model=settings.embed_model,
+        verify_model=settings.verify_model,
+    )
     if gone:
         print("Refusing to start: these pinned model files are not in the volume. Run "
               "`docker compose run --rm hive-reader fetch-models` first:", file=sys.stderr)
         print("\n".join(f"  {name}" for name in gone), file=sys.stderr)
         return 2
+    device_info = _device()
+    torch_device = "cuda" if device_info.startswith("cuda") else "cpu"
     clip = ClipClassifier(settings.hub_cache, settings.clip_need_mib)
     layout = LayoutDetector(settings.hub_cache, settings.layout_need_mib)
     vlm = VlmServer(settings.hub_cache, settings.vlm_need_mib, settings.vlm_start_need_mib,
                     settings.vlm_port,
                     settings.vlm_gpu_memory_utilization, settings.vlm_start_timeout_s)
+    embed = TextEmbedder(
+        settings.hub_cache,
+        settings.embed_need_mib,
+        model_id=settings.embed_model,
+        device=torch_device,
+    )
+    verify = TextVerifier(
+        settings.hub_cache,
+        settings.verify_need_mib,
+        model_id=settings.verify_model,
+        device=torch_device,
+    )
     arbiter = Arbiter(
-        [clip, layout, vlm],
+        [clip, layout, vlm, embed, verify],
         conflicts=CONFLICTS,
         idle_s=settings.idle_unload_s,
         wait_s=settings.gpu_wait_s,
@@ -58,9 +78,11 @@ def serve(settings: Settings) -> int:
         clip=clip,
         reader=Reader(arbiter, layout, vlm),
         docling=DoclingProxy(settings.docling_url),
-        device=_device(),
+        device=device_info,
         api_key=settings.api_key(),
         max_upload_bytes=settings.max_upload_bytes,
+        embed=embed,
+        verify=verify,
         on_start=[lambda: arbiter.warm("paddleocr_vl")],
         on_stop=[vlm.stop],
     )
@@ -82,7 +104,11 @@ def main(argv: list[str] | None = None) -> int:
         models.fetch(settings.hub_cache)
         args.command = "check-models"
     if args.command == "check-models":
-        gone = models.missing(settings.hub_cache)
+        gone = models.missing(
+            settings.hub_cache,
+            embed_model=settings.embed_model,
+            verify_model=settings.verify_model,
+        )
         for model in models.ALL:
             print(f"{model.version}: {model.snapshot(settings.hub_cache)}")
         if gone:

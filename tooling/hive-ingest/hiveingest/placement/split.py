@@ -880,6 +880,7 @@ def plan_corpus_splits(
     card: str | None = None,
     max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
     embedder: Embedder | None = None,
+    embedder_label: str | None = None,
 ) -> dict[str, object]:
     """Plan deterministic Hub + Child splits for every over-cap card in a corpus (and optional job).
 
@@ -976,11 +977,15 @@ def plan_corpus_splits(
         if plan.fan_in_exceeded:
             plans.append(plan)
 
+    backend_label = embedder_label or (
+        "tfidf" if embedder is None else str(getattr(embedder, "backend_label", "custom"))
+    )
     return {
         "corpus": shown(held.root),
         "scope": scope,
         "job": job_id,
         "max_docs": max_docs,
+        "embedder": backend_label,
         "cards_checked": checked,
         "fan_in_exceeded_count": len(plans),
         "fan_in_exceeded": bool(plans),

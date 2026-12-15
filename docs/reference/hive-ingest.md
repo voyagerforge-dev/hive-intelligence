@@ -67,7 +67,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `place <job> <elements...> --corpus DIR --scope S [--model ID] [--reference PATH]` | Place record elements onto candidate cards; tracks `unplaced_documents` so no document is skipped |
 | `changes <job> [--limit N]` | List placements waiting for a card target or proposed change |
 | `write <job> <file.json>` | Submit proposed changes and deferred targets from a JSON list |
-| `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6]` | Plan deterministic hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes) |
+| `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6] [--embedder auto\|reader\|local-ml\|tfidf]` | Plan hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes). `auto` tries `hive-reader` (`/v1/text/embed`), then optional `vf-hive-ingest[local-ml]` CPU ONNX (`BAAI/bge-small-en-v1.5`), then deterministic TF-IDF Ward. Persists zero embeddings to disk |
 | `build-links <corpus> [--apply]` | Propose (or apply with `--apply`) deterministic cross-tier typed `links:` across a corpus |
 
 ## Use it from an assistant
@@ -122,6 +122,15 @@ questions go to the person queue, and unsure geometric diagram edges are marked 
 Passing `--reference` reuses published `decisions.jsonl` answers by content fingerprint across
 Grow runs. Reuse obeys authority order (`person` > `claude` > `jev`), skips cancelled or
 conflicting fingerprints, and never reuses credential exclusions blindly.
+
+### Optional local ML extra (`[local-ml]`)
+
+The base `vf-hive-ingest` install includes zero ML runtimes or model weights. Install
+`vf-hive-ingest[local-ml]` (`onnxruntime`, `tokenizers`, `huggingface-hub`, `numpy`) for CPU-only
+ONNX text embeddings (`BAAI/bge-small-en-v1.5`, MIT) and NLI verification
+(`MoritzLaurer/DeBERTa-v3-xsmall-mnli-fever-anli-ling-binary`, MIT, int8 ONNX), or point at
+`hive-reader` with `--reader-url` / `HIVE_READER_URL`. Embeddings exist only in RAM during
+`plan-splits` and are never written to disk.
 
 ### The Jev key
 

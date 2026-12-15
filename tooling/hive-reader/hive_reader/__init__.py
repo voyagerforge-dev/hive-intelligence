@@ -1,3 +1,3 @@
-"""hive-reader: one HTTP API in front of Docling, CLIP, PP-DocLayoutV3 and PaddleOCR-VL-1.6."""
+"""hive-reader: one HTTP API in front of Docling, vision models, and text ML residents."""
 
 API_VERSION = "1"

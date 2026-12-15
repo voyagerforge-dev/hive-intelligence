@@ -1,4 +1,4 @@
-"""One GPU shared by three models and other local services: who may hold memory, and when.
+"""One GPU shared by resident models and other local services: who may hold memory, and when.
 
 A shared 12 GiB GPU also carries docling-serve (capped at about 7.6 GiB) and may carry other
 workloads. hive-reader therefore keeps the awake VLM alone on the card, runs one request's GPU
@@ -20,15 +20,18 @@ log = logging.getLogger("hive_reader.gpu")
 
 
 # Reference measurements on a 12 GiB GPU: this process's CUDA context 374 MiB, CLIP 840 MiB
-# above it, the layout model about 1,040 MiB after a pass, the sleeping vLLM 356 MiB and the
-# awake one 3,490 MiB (4,530 MiB for the half minute it takes to start).
+# above it, the layout model about 1,040 MiB after a pass, the text embedder about 350 MiB,
+# the NLI verifier about 650 MiB, the sleeping vLLM 356 MiB and the awake one 3,490 MiB
+# (4,530 MiB for the half minute it takes to start).
 # With the VLM alone, hive-reader peaks at about 3.9 GiB, which leaves docling-serve's
-# 7.6 GiB cap and its own context room on a 12 GiB card; CLIP and layout together took
-# this process to 2,214 MiB, about 2.5 GiB with the sleeping vLLM.
+# 7.6 GiB cap and its own context room on a 12 GiB card; the non-VLM residents (clip, layout,
+# embed, verify) can coexist without approaching the VLM peak.
 CONFLICTS: dict[str, set[str]] = {
-    "paddleocr_vl": {"clip", "layout"},
+    "paddleocr_vl": {"clip", "layout", "embed", "verify"},
     "clip": {"paddleocr_vl"},
     "layout": {"paddleocr_vl"},
+    "embed": {"paddleocr_vl"},
+    "verify": {"paddleocr_vl"},
 }
 
 
@@ -95,7 +98,7 @@ class Arbiter:
         async with self._lock:
             for name in names:
                 for other in sorted(self.conflicts.get(name, ())):
-                    if self.models[other].loaded:
+                    if other in self.models and self.models[other].loaded:
                         log.info("releasing %s before %s", other, name)
                         await self.models[other].unload()
             for name in names:

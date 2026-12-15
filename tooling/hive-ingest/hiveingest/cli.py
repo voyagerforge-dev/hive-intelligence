@@ -31,6 +31,7 @@ from hiveingest.jobs import JobError, JobStore
 from hiveingest.ladder import MODEL, LadderBug, LadderError, LadderStopped
 from hiveingest.ledger import LedgerGateError
 from hiveingest.links import LinkBuildError, build_links
+from hiveingest.local_ml import EMBEDDER_MODES, LocalMlError, resolve_embedder
 from hiveingest.pins import RoutingError
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
 from hiveingest.placement.changes import pending_changes, write_changes
@@ -54,7 +55,7 @@ from hiveingest.summary import coverage
 REFUSALS = (JobError, LedgerGateError, RoutingError, ClaimConflictError, ScanError,
             LadderError, LadderStopped, LadderBug, ReferenceError, ConverterUnavailable,
             ExtractError, DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError,
-            PlacementError, LinkBuildError)
+            PlacementError, LinkBuildError, LocalMlError)
 
 
 def default_jobs_dir() -> Path:
@@ -201,8 +202,7 @@ def _parser() -> argparse.ArgumentParser:
              "ingest-runs/ for cross-run decision reuse")
     splits = commands.add_parser(
         "plan-splits",
-        help="plan deterministic hub-and-child sub-concept splits for cards over the source "
-             "fan-in cap, with no model")
+        help="plan hub-and-child sub-concept splits for cards over the source fan-in cap")
     splits.add_argument("corpus", help="root folder of the corpus")
     splits.add_argument("--scope", help="a client or a product; without it, the whole corpus")
     splits.add_argument("--job", help="optional ingest job id to include placed documents from")
@@ -211,6 +211,10 @@ def _parser() -> argparse.ArgumentParser:
         "--max-docs", type=int, default=DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
         help="maximum substantive source documents per card "
              f"(default {DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD})")
+    splits.add_argument(
+        "--embedder", choices=EMBEDDER_MODES, default="auto",
+        help="embedding backend for sub-topic clustering: auto (reader -> local-ml -> tfidf), "
+             "reader, local-ml, or tfidf (default auto)")
     ref_build = commands.add_parser(
         "build-reference",
         help="compile published decisions.jsonl files into a compact per-kind reference index")
@@ -351,6 +355,17 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
         return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
                             model=args.model, reference=args.reference)
     if args.command == "plan-splits":
+        has_url = bool(args.reader_url.strip() or args.docling_url.strip())
+        reader_client: ReaderClient | None = None
+        if has_url:
+            configured = _configured_reader(args).serve
+            if isinstance(configured, ReaderClient):
+                reader_client = configured
+        resolved = resolve_embedder(
+            args.embedder,
+            reader=reader_client,
+            reader_api_key_file=args.reader_api_key_file,
+        )
         return plan_corpus_splits(
             args.corpus,
             scope=args.scope,
@@ -358,6 +373,8 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
             job_id=args.job,
             card=args.card,
             max_docs=args.max_docs,
+            embedder=resolved.embedder,
+            embedder_label=resolved.label,
         )
     if args.command == "build-reference":
         return build_reference(args.sources, args.out)

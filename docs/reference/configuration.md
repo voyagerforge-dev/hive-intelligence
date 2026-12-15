@@ -68,6 +68,8 @@ No `config.py` or `.env.example`. Pass paths and reader URLs as CLI flags (`--jo
 |---|---|---|
 | `HIVE_INGEST_TYPESAFE_API_KEY` | unset | Jev key for `hive-ingest` (does **not** read `TYPESAFE_API_KEY`) |
 | `HIVE_INGEST_PASS_ENTRY` | `hive/typesafe-jev` | `pass` entry read when `HIVE_INGEST_TYPESAFE_API_KEY` is unset |
+| `HIVE_READER_URL` | unset | Optional default `hive-reader` URL used by `plan-splits` when `--reader-url` is omitted |
+| `HIVE_READER_API_KEY_FILE` | unset | Optional API key file paired with `HIVE_READER_URL` |
 | `XDG_STATE_HOME` | unset | Sets default `--jobs-dir` to `$XDG_STATE_HOME/hive-ingest/jobs` when absolute |
 | `SSL_CERT_FILE` | unset | Optional private CA bundle for `--reader-url` or `--docling-url` |
 
@@ -80,11 +82,13 @@ Standalone GPU container (`tooling/hive-reader/hive_reader/settings.py` and `.en
 | `HIVE_READER_BIND_ADDRESS` | `127.0.0.1` | Host bind address in `compose.example.yml` (port `5002`) |
 | `HIVE_READER_API_KEY_FILE` | `/run/hive-reader-secrets/api-key` | Required `X-Api-Key` secret; absent or empty disables auth |
 | `HIVE_READER_DOCLING_URL` | `http://docling:5001` | Upstream `docling-serve` endpoint |
-| `HIVE_READER_HUB_CACHE` | `/models/hub` | Offline Hugging Face model cache volume |
+| `HIVE_READER_HUB_CACHE` / `HIVE_READER_MODELS_DIR` | `/models/hub` | Offline Hugging Face model cache volume (`HIVE_READER_HUB_CACHE` takes priority) |
+| `HIVE_READER_EMBED_MODEL` / `HIVE_READER_VERIFY_MODEL` | `BAAI/bge-small-en-v1.5` / `MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli` | Text embedding and NLI verification model IDs or local paths |
 | `HIVE_READER_MAX_PICTURE_BYTES` | `41943040` (40 MiB) | Max picture upload size (`413` above limit) |
 | `HIVE_READER_IDLE_UNLOAD_SECONDS` | `15` | Seconds idle before unloading GPU models |
 | `HIVE_READER_GPU_WAIT_SECONDS` | `120` | Max wait for free GPU memory before `503` |
 | `HIVE_READER_CLIP_NEED_MIB` / `HIVE_READER_LAYOUT_NEED_MIB` | `900` / `1100` | Free VRAM (MiB) required to load CLIP or layout model |
+| `HIVE_READER_EMBED_NEED_MIB` / `HIVE_READER_VERIFY_NEED_MIB` | `500` / `850` | Free VRAM (MiB) required to load text embedder or NLI verifier |
 | `HIVE_READER_VLM_NEED_MIB` / `HIVE_READER_VLM_START_NEED_MIB` | `3200` / `4600` | Free VRAM (MiB) required to wake or start PaddleOCR-VL |
 | `HIVE_READER_VLM_PORT` | `8118` | Local vLLM server port inside container |
 | `HIVE_READER_VLM_GPU_MEMORY_UTILIZATION` | `0.35` | vLLM GPU memory fraction |

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from hiveingest.reader import (
         Capabilities,
         Classification,
+        NliScore,
         PositionsRead,
         TableRead,
     )
@@ -294,6 +295,16 @@ class DoclingReader:
         if self.serve is None or not hasattr(self.serve, "read_picture_positions"):
             raise ConversionError("no unified reader with PaddleOCR-VL is configured")
         return self.serve.read_picture_positions(data)  # type: ignore[no-any-return]
+
+    def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        if self.serve is None or not hasattr(self.serve, "embed_texts"):
+            raise ConversionError("no unified reader with text embeddings is configured")
+        return self.serve.embed_texts(texts)  # type: ignore[no-any-return]
+
+    def verify_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[NliScore]:
+        if self.serve is None or not hasattr(self.serve, "verify_pairs"):
+            raise ConversionError("no unified reader with NLI verification is configured")
+        return self.serve.verify_pairs(pairs)  # type: ignore[no-any-return]
 
     def convert(self, data: bytes, fmt: str) -> Conversion:
         self.require()

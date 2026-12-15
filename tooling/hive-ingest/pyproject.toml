@@ -64,6 +64,14 @@ dev = ["pytest>=8.3", "ruff>=0.7"]
 # Docling on this machine, for when no docling-serve answers. This is the release the
 # document records were measured with.
 local-docling = ["docling==2.156.0"]
+# Optional CPU-only ONNX text embedder (bge-small-en-v1.5) and NLI verifier
+# (DeBERTa-v3-xsmall int8). Keeps the default install free of ML runtimes and weights.
+local-ml = [
+    "onnxruntime>=1.18",
+    "tokenizers>=0.19",
+    "huggingface-hub>=0.25",
+    "numpy>=1.26",
+]
 
 [tool.ruff]
 line-length = 100

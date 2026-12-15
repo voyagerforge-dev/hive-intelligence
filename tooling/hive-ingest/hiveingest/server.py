@@ -25,6 +25,7 @@ from hiveingest.document.extract import extract_documents
 from hiveingest.extraction import list_elements
 from hiveingest.jev import connect
 from hiveingest.jobs import JobStore
+from hiveingest.local_ml import resolve_embedder
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
 from hiveingest.placement.changes import pending_changes as job_changes
 from hiveingest.placement.changes import write_changes as job_write
@@ -32,6 +33,7 @@ from hiveingest.placement.corpus import PlacementError
 from hiveingest.placement.gaps import find_gaps as corpus_gaps
 from hiveingest.placement.place import place_record as job_place
 from hiveingest.placement.split import DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD, plan_corpus_splits
+from hiveingest.reader import ReaderClient
 from hiveingest.reference import ReferenceError
 from hiveingest.routing import decide as run_ladder
 from hiveingest.scan import ScanError, scan_folder
@@ -289,30 +291,36 @@ def build_server(store: JobStore, reader: DoclingReader,
         job: str | None = None,
         card: str | None = None,
         max_docs: int = DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD,
+        embedder: str = "auto",
     ) -> dict[str, object]:
-        """Plan deterministic hub-and-child sub-concept splits for concept cards whose
-        substantive source documents exceed max_docs (default 6, ignoring stub records under 400
-        body bytes).
+        """Plan hub-and-child sub-concept splits for concept cards whose substantive source
+        documents exceed max_docs (default 6, ignoring stub records under 400 body bytes).
 
         corpus: absolute path of the root folder of the corpus. It is only read.
         scope: optional client or product of the corpus. Without it, checks the whole corpus.
         job: optional ingest job id to include its placed documents.
         card: optional concept card id to check specifically.
         max_docs: maximum substantive source documents per card (default 6).
+        embedder: backend mode ('auto', 'reader', 'local-ml', or 'tfidf'; default 'auto').
         Writes nothing to disk and persists zero embeddings.
         """
         absolute("corpus folder", corpus, PlacementError)
-        return await anyio.to_thread.run_sync(
-            partial(
-                plan_corpus_splits,
+        reader_client = reader.serve if isinstance(reader.serve, ReaderClient) else None
+
+        def _plan() -> dict[str, object]:
+            resolved = resolve_embedder(embedder, reader=reader_client)
+            return plan_corpus_splits(
                 corpus,
                 scope=scope,
                 store=store if job else None,
                 job_id=job,
                 card=card,
                 max_docs=max_docs,
+                embedder=resolved.embedder,
+                embedder_label=resolved.label,
             )
-        )
+
+        return await anyio.to_thread.run_sync(_plan)
 
     @server.tool()
     async def place_record(job: str, corpus: str, scope: str,
