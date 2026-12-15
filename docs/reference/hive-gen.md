@@ -30,6 +30,24 @@ writing anything.
 
 Run `<command> --help` for exact positional arguments and flags.
 
+Eight of these scripts arrived at 0.7.0, `hivegen-facet-pass` joined at 0.8.0, and
+`hivegen-citation-lint` joined after 0.9.0. Before 0.7.0 the wheel carried
+`packages = ["hivegen"]` and nothing else, so the scripts were installable at no version and a
+consumer read them from a hand-seeded checkout. From 0.7.0 these commands are the only supported
+entry point: the old `tooling/hive-gen/scripts/` paths for them are gone, and a caller still
+reading one switches to the command.
+
+**Still in-tree only**, under `tooling/hive-gen/scripts/`, because a maintainer runs them from a
+checkout and a consumer does not:
+
+| Script | Job |
+|---|---|
+| `product_facet_apply.py` | Stamp `product`, `platform`, `version` for one product |
+| `version_apply.py` | Derive `version` from source-reference years |
+| `regime_classify.py` / `regime_apply.py` | Propose (model) then apply (deterministic) the regime facet |
+| `new_correction.py` / `new_memory.py` | Scaffold a draft card from the CLI |
+| `run_pipeline.sh` | *(Deprecated)* detached distillation run, logging to `.pipeline/` |
+
 ## Core shared library modules
 
 `hive-serve` and `hive-ingest` pin `vf-hive-gen` at the same engine version and share these
@@ -42,7 +60,7 @@ deterministic modules:
 | `promote.py` | `promote()` gate for local `drafts/`: refuses non-`approved` status, existing targets, missing required frontmatter, unknown link kinds, or unresolved `related`/`links` targets |
 | `exact_index.py` | Deterministic exact-identifier extractor (`extract_exact_identifiers`, `extract_table_row_identifiers`) and `ExactIdentifierIndex` used by `hive-serve` search |
 | `records.py` | Shared reader for extracted source records (`Library`), client scope enforcement, and version-diff checks |
-| `systemone.py` | Model-neutral System One contract (`Noul`, `Choice`, `parse_choice`, `parse_response`, `HttpSystemOne`, `VALIDATED_MODEL_ID = "jev-1.13.0"`, `model_has_calibration_posture`) |
+| `systemone.py` | Model-neutral System One contract (`noul_question`, `choice_question`, `parse_noul`, `parse_choice`, `parse_response`, `HttpSystemOne`, `VALIDATED_MODEL_ID = "jev-1.13.0"`, `model_has_calibration_posture`) |
 | `corrections.py` / `memory.py` | Pure `record <-> card` serialization seams with zero I/O |
 | `corpus.py` / `profile.py` | Strict `require_dir` guard and `corpus-profile.yaml` loader |
 | `facets.py` / `facet_taxonomy.py` | Idempotent facet stamping and closed YAML taxonomy validation |

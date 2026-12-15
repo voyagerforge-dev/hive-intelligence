@@ -27,8 +27,8 @@ See [Configuration](../reference/configuration.md#hive-serve) for all settings.
 
 ## Deployment topology
 
-A deployment lives in your own repository beside your corpus. Copy `compose.example.yml` and
-`.env.example` from `tooling/hive-serve/`, mount your corpus read-only, and build from source or
+A deployment lives in your own repository beside your corpus. Copy `tooling/hive-serve/deploy/compose.example.yml` into it, set the environment from
+[Configuration](../reference/configuration.md#hive-serve), mount your corpus read-only, and build from source or
 pin `vf-hive-serve==0.9.0` from PyPI.
 
 ```mermaid
@@ -138,7 +138,8 @@ flowchart LR
 - **MCP (`mcp_app.py`):** Mounted at `/mcp` over HTTP or via `--stdio`. Under `TOOL_PROFILE=full`,
   it registers 18 tools (8 retrieval, 6 work ledger, 4 personal memory). When a caller passes
   `client`, retrieval scopes strictly to shared cards plus that client's `clients/<client>/` cards,
-  records, and assets. One client's material never leaks into another client's response. See
+  records, and assets. Retrieval filters out other clients' material, but `get_card` takes no
+  `client` and loads any known card id, so scope is not access control. See
   [The resolver](../reference/hive-serve.md#the-resolver).
 
 ## A remote connector

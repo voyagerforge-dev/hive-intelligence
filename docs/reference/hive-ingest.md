@@ -57,7 +57,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | Page extracted shapes and pictures of a job |
 | `pictures <job> [--limit N]` | List waiting pictures with their local `view` paths for transcription |
 | `transcribe <job> <file.json>` | Submit picture transcriptions from a JSON list |
-| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler |
+| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder, for example `concepts/<product>` |
 
 ### 4. Corpus gaps, placement, typed links, and splits
 
@@ -82,8 +82,9 @@ MCP server. It exposes **19 tools** mirroring the CLI:
 | Extraction | `extract_documents`, `extract_sheets`, `list_elements`, `run_apispec`, `extract_diagrams`, `list_diagram_elements`, `pending_pictures`, `transcribe_pictures` |
 | Placement & gaps | `find_gaps`, `place_record`, `pending_changes`, `write_changes`, `plan_splits` |
 
-Two operations stay CLI-only so a person runs them explicitly: `settle` (answering the person
-queue) and `restore` (restoring a left-out boilerplate element).
+These operations have no MCP tool and run only from the CLI: `settle` (answering the person
+queue), `restore` (restoring a left-out boilerplate element), `apply-rules` (settling items
+that standing disagreement rules cover), `build-links`, `build-reference`, and `replay-calibrate`.
 
 ## Safety, escalation, and reuse rules
 
@@ -135,9 +136,9 @@ OpenAPI 3, JSON Schema, XSD, WSDL, and Postman collections into `dbobject` recor
 calls and no `config.py`. Run `hiveapispec <command> --help` for full details.
 
 ```bash
-hiveapispec build --src <specs-dir> --out <concepts>/<product>/db --product <product> \
+hiveapispec build --src <specs-dir> --out <concepts>/<product> --product <product> \
   [--id-prefix <product>/api] [--plugin <rules.py>]
-hiveapispec check --src <specs-dir> --out <concepts>/<product>/db [--plugin <rules.py>]
+hiveapispec check --src <specs-dir> --out <concepts>/<product> [--plugin <rules.py>]
 ```
 
 - **Strict round-trip gate:** `build` and `check` verify every parsed operation, schema, and key

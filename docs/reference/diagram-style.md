@@ -4,9 +4,9 @@ Every Mermaid diagram in this repository follows one house style ("Knowledge Car
 diagrams show at a glance where code runs, where a model is optional, where a person approves,
 and where a trust boundary sits.
 
-Three tools enforce the style in CI (`docs-check`):
+`tools/restyle-diagrams.py` idempotently writes the canonical header and flowchart `classDef`s
+when you author a diagram. Two tools enforce the style in CI (`docs-check`):
 
-- `tools/restyle-diagrams.py`: idempotently writes the canonical header and flowchart `classDef`s.
 - `tools/check-docs.py`: validates headers, `accTitle`/`accDescr`, `TB` spelling, zero forbidden
   glyphs, classic-only subgraphs, and canonical `classDef` roles.
 - `tools/render-diagrams.py`: renders every diagram with `@mermaid-js/mermaid-cli` (Node 20+ and

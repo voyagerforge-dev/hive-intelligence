@@ -15,8 +15,8 @@ release.
 
 ## hive-prep
 
-Scripted raw-document preparation (`scan`, `propose-plan`, `validate-plan`, `route`, `transform`,
-`stamp`).
+Scripted raw-document preparation (`scan`, `validate-plan`, `dedup-formats`, `dups`, `normalize`, `route`,
+`transform`, `stamp`, `validate-atomic`).
 
 - **Why deprecated:** Replaced by local assistant-driven [`hive-ingest`](reference/hive-ingest.md),
   which builds verbatim records, excludes credentials, masks secrets, and enforces a strict file

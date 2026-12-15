@@ -13,8 +13,8 @@ Hive Intelligence turns a body of documentation into reviewed, git-versioned con
 records and serves them to any MCP or REST client - no vector index, no embeddings, and no model call
 at serving time by default.
 
-**Full documentation: [docs/reference/hive-ingest.md#database-schemas](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md#database-schemas)**, which covers the command
-surface, configuration, behaviour and the things that catch people out.
+**Full documentation: [docs/reference/hive-ingest.md#database-schemas](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/hive-ingest.md#database-schemas)**, which covers the commands, the verification gate and the
+output records.
 
 ## Install
 

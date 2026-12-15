@@ -47,7 +47,7 @@ hiveingest settle <job-id> <decision-id> <choice> --reason "..."
 hiveingest --reader-url http://127.0.0.1:5002 extract <job-id> --namespace <product>
 hiveingest extract-sheets <job-id> --namespace <product>
 hiveingest --reader-url http://127.0.0.1:5002 diagrams <job-id> --namespace <product>
-hiveingest apispec <job-id> --out /path/to/corpus/concepts/<product>/api --product <product>
+hiveingest apispec <job-id> --out /path/to/corpus/concepts/<product> --product <product>
 ```
 
 `extract` converts Word, PowerPoint, PDF, HTML, Markdown, and text files into exact records,
@@ -141,8 +141,8 @@ Parse OpenAPI 3, JSON Schema, XSD, WSDL, and Postman collections standalone (or 
 `hiveingest apispec`):
 
 ```bash
-hiveapispec build --src /path/to/specs --out /path/to/corpus/concepts/<product>/db --product <product>
-hiveapispec check --src /path/to/specs --out /path/to/corpus/concepts/<product>/db
+hiveapispec build --src /path/to/specs --out /path/to/corpus/concepts/<product> --product <product>
+hiveapispec check --src /path/to/specs --out /path/to/corpus/concepts/<product>
 ```
 
 `hiveapispec` strips and masks credentials, runs a strict round-trip verification gate, and refuses
@@ -168,7 +168,7 @@ hivegen-citation-lint /path/to/corpus/concepts \
 
 # 4. Lint corrections and client memory chains
 hivegen-corrections-lint /path/to/corpus/concepts
-hivegen-memory-lint /path/to/corpus/clients
+hivegen-memory-lint /path/to/corpus/clients /path/to/corpus/concepts
 
 # 5. Regenerate root and per-product index.md (writes okf_version to root index.md)
 hivegen-index-generate /path/to/corpus/concepts

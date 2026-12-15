@@ -82,8 +82,11 @@ All ten ledger tools derive `owner` from `IDENTITY_HEADER` (never a tool paramet
 
 - **Scope isolation:** Client identity on a card is derived strictly from its path under
   `clients/<client>/`, never trusted from frontmatter. Without `client`, only shared `concepts/`
-  cards are visible. With `client=X`, shared cards plus `clients/X/` cards are visible; cards of
-  any other client are unreachable by listing, search, direct `get_card`, or link traversal.
+  cards are visible. With `client=X`, shared cards plus `clients/X/` cards are visible; listing,
+  search and link traversal exclude cards of any other client. MCP `get_card` takes no `client`
+  argument and loads any known card id, including `clients/<x>/...`, so client scope is a
+  retrieval filter and not an access control. See
+  [Identity and what it is not](../guides/serving-cards.md#identity-and-what-it-is-not).
 - **Traversal and caps:** `resolve` follows `related:` and typed `links:` up to `depth` (default
   `1`), bounded by `MAX_CARDS` (`8`) and `MAX_CHARS` (`40000`). Overflow IDs are listed in
   `dropped`.
@@ -172,8 +175,9 @@ Calibrate `SYSTEMONE_RELEVANCE_FLOOR` with [Calibrating the semantic layer](../g
 
 ## The ledger
 
-Postgres (`LEDGER_DSN`) stores `objectives`, `entries`, and `memories` keyed by `owner`. There is
-no SQLite or local file fallback: `TOOL_PROFILE=full` refuses to start without a reachable DSN.
+Postgres (`LEDGER_DSN`) stores the `objective`, `entry`, and `memory` tables keyed by `owner`. There is
+no SQLite or local file fallback: `TOOL_PROFILE=full` refuses to start when `LEDGER_DSN` is empty.
+The server does not open a connection at startup.
 
 ## The evaluation harness
 

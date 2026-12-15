@@ -10,7 +10,7 @@ A Hive corpus in Git holds two complementary layers:
 
 - **Cards (`concepts/` and `clients/`):** Short, human-reviewed Markdown explanations of concepts,
   corrections, database objects, client memories, and client issues.
-- **Exact records (`RECORDS_DIR` and `clients/<client>/records/`):** Verbatim extractions of source
+- **Exact records (`RECORDS_DIR` and the `documents/`, `mappings/`, `tables/`, and `diagrams/` folders under `clients/<client>/`):** Verbatim extractions of source
   documents, spreadsheet mappings, tables, diagrams, and API specs. Cards summarize rules and cite
   record IDs so an assistant can read the exact source row or section on demand.
 
@@ -159,8 +159,9 @@ credentials, or deployment schedules.
 | Configuration schema and strict startup checks | Live URLs, API keys, and mount paths |
 | Synthetic fixture corpus and evaluation harnesses | Real evaluation question sets and reports |
 
-Because corpus paths are deployment data, settings like `CONCEPTS_DIR`, `CARD_CORPUS_ROOT`, and
-`LEDGER_DSN` carry no default and refuse to start when unset or invalid. See
+Because corpus paths are deployment data, settings like `CONCEPTS_DIR` and `CARD_CORPUS_ROOT`
+carry no default and refuse to start when unset or invalid. `LEDGER_DSN` also has no default, and
+`TOOL_PROFILE=full` refuses to start without it. See
 [Where the corpus is](../reference/configuration.md#where-the-corpus-is).
 
 ## Known limitations

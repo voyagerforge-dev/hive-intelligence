@@ -47,9 +47,10 @@ config:
 ---
 flowchart TB
     accTitle: One version, nine wheels
-    accDescr: The nine packages under tooling are stamped with one version, built and verified in a clean container, published as wheels to PyPI via Trusted Publishing on a pushed v tag, and pinned by consumers.
-    tooling[("tooling/ · nine distributions")] --> tag["Pushed v* tag<br/>tools/set-release-version.sh"]
-    tag --> build["tools/build-release.sh<br/>+ verify-clean-install.sh"]
+    accDescr: The nine packages under tooling are stamped locally with one version, built and smoke-tested from the installed wheels in CI, published as wheels to PyPI via Trusted Publishing on a pushed v tag, and pinned by consumers.
+    tooling[("tooling/ · nine distributions")] --> stamp["Stamp one version<br/>tools/set-release-version.sh (local)"]
+    stamp --> tag["Pushed v* tag"]
+    tag --> build["CI builds and installs<br/>tools/build-release.sh + smoke-installed.py"]
     build --> pypi[("PyPI · wheels only<br/>Trusted Publishing · no token")]
     pypi --> pin(["Consumer pins vf-hive-*==X.Y.Z"])
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f

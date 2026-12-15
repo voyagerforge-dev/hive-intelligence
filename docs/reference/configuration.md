@@ -107,7 +107,7 @@ All variables use the `HIVE_APP_` prefix (`tooling/hive-app/hiveapp/config.py`):
 | `HIVE_APP_PUBLICATION_OUTBOX` | unset | Absolute outbox directory (mutually exclusive with GitHub repo) |
 | `HIVE_APP_PUBLICATION_REPOSITORY` / `HIVE_APP_PUBLICATION_TOKEN` | unset | GitHub `owner/repo` and repo-scoped PR token |
 | `HIVE_APP_LEGACY_PROJECT_SLUGS` / `HIVE_APP_LEGACY_CORRECTION_PROJECTS` | `[]` / `{}` | Legacy connector error disclosure list and product-to-project map |
-| `HIVE_APP_SMTP_HOST` / `PORT` / `TLS` / `USERNAME` / `PASSWORD` / `FROM` / `DIGEST_TIMEZONE` | unset (`starttls`) | Daily reviewer digest mail settings (unset disables digests) |
+| `HIVE_APP_SMTP_HOST` / `_PORT` / `_TLS` / `_USERNAME` / `_PASSWORD` / `_FROM`, and `HIVE_APP_DIGEST_TIMEZONE` | unset (`starttls`) | Daily reviewer digest mail settings (unset disables digests) |
 | `HIVE_APP_BACKUP_DIR` / `HIVE_APP_BACKUP_KEY` | unset / required for backup | Absolute backup dir and dedicated Fernet key (never given to `serve`) |
 
 ## hive-gen

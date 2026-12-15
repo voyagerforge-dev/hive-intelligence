@@ -127,9 +127,9 @@ Try client-scoped search through your MCP client:
 | MCP call | Top results |
 |---|---|
 | `find_concepts(query="calibration")` | `widget/calibration-routine` |
-| `find_concepts(query="calibration", client="alpha")` | `clients/alpha/memory/calibration-override`, `widget/calibration-routine`, `clients/alpha/issues/1001-tolerance-drift` |
+| `find_concepts(query="calibration", client="alpha")` | `widget/calibration-routine`, `clients/alpha/memory/calibration-override`, `clients/alpha/issues/1001-tolerance-drift` |
 
-Client `alpha` sees its own override first; client `beta` never sees `alpha`'s cards. You can also
+Client `alpha` also sees its own override and issue; client `beta`'s search never returns `alpha`'s cards. You can also
 call `start_objective(mode="investigate", goal="Check calibration drift")` and `list_objectives()`
 to verify the Postgres ledger. Over stdio, `owner` defaults to `OKF_DEFAULT_OWNER`
 (`local-operator`).
