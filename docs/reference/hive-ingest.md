@@ -162,16 +162,19 @@ external LLMs:
   lists, and tables are checked. Cards with no cited source records are skipped and counted in
   `cards_without_citations`. Cards whose citations all fail to resolve are counted in
   `cards_skipped_unresolved`, which the summary line shows.
-- **Refusals (exit `1`):** `--card` or `--prefix` that matches no card. Also any selected card
-  (concept or client) whose citation cannot resolve while the shared records folder is missing
-  (`--records` omitted and `<corpus>/sources` absent) or holds no record. Pass `--records DIR`
-  to name the folder that holds `<product>/doc|mapping|table|diagram` records. A client card that
-  cites only its own `clients/<client>/` records needs no shared folder.
+- **Refusals (exit `1`):** a corpus with no cards, or a `--card` or `--prefix` that matches no card.
+  Also any selected card (concept or client) that cites a record found nowhere while the shared
+  records folder is missing (`--records` omitted and `<corpus>/sources` absent) or holds no record.
+  Pass `--records DIR` to name the folder that holds `<product>/doc|mapping|table|diagram`
+  records. A client card that cites only its own `clients/<client>/` records needs no shared
+  folder. A citation to a stale anchor or version of a record that does exist is only an
+  `unresolved_citation` warning.
 - **Optional NLI Audit (`--verifier auto|reader|local-ml|none`, default `auto`):**
   - `auto` uses `hive-reader` (`/v1/text/verify`) when `--reader-url` advertises `verify`, else
     uses `vf-hive-ingest[local-ml]` only when its pinned ONNX weights are already cached locally
     (never downloading in `auto` mode), else falls back to `none`.
-  - A 3-class backend (`hive-reader`) blocks on high-confidence contradictions (`>= 0.80`).
+  - A 3-class backend (`hive-reader`) emits a blocking `nli_contradiction` when a claim's
+    contradiction score is `>= 0.80` and its best entailment score is below `0.75`.
     A binary backend (`DeBERTa-v3-xsmall` int8
     ONNX) emits `nli_not_entailed` warnings (`entailment < 0.50`) and never blocks as a
     contradiction.
