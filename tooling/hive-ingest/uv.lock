@@ -3196,7 +3196,7 @@ wheels = [
 
 [[package]]
 name = "vf-hive-apispec"
-version = "0.9.0"
+version = "0.10.0"
 source = { editable = "../hive-apispec" }
 dependencies = [
     { name = "pyyaml" },
@@ -3212,7 +3212,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "vf-hive-gen"
-version = "0.9.0"
+version = "0.10.0"
 source = { editable = "../hive-gen" }
 dependencies = [
     { name = "boto3" },
@@ -3238,7 +3238,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "vf-hive-ingest"
-version = "0.9.0"
+version = "0.10.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

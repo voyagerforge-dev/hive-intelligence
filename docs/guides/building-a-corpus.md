@@ -12,8 +12,7 @@ For legacy `hive-prep`, `hive-author`, `hive-zendesk`, and deprecated `hive-gen`
 
 1. Create a separate Git repository for your corpus (`concepts/`, `clients/`, `records/`,
    `eval/`). Keep it separate from the engine repository.
-2. Install `vf-hive-ingest` (after its first release), `vf-hive-gen`, `vf-hive-dbparse`, and
-   `vf-hive-apispec` (after its first release).
+2. Install `vf-hive-ingest`, `vf-hive-gen`, `vf-hive-dbparse`, and `vf-hive-apispec`.
 3. Optional: run the self-hosted [`hive-reader`](../../tooling/hive-reader/README.md) GPU service
    beside `docling-serve` for high-accuracy PDF, table, diagram, and screenshot reading.
 4. Optional: configure `HIVE_INGEST_TYPESAFE_API_KEY` (or `pass` entry `HIVE_INGEST_PASS_ENTRY`)

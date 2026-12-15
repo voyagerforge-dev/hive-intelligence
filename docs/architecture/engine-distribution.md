@@ -15,8 +15,8 @@ Nine Python distributions ship together from `tooling/` as **one engine at one v
 | `hive-serve` | `vf-hive-serve` | Active (pins `vf-hive-gen` at same version) |
 | `hive-app` | `vf-hive-app` | Active (web UI and OAuth MCP connector) |
 | `hive-dbparse` | `vf-hive-dbparse` | Active (deterministic DDL / MySQL schema parser) |
-| `hive-apispec` | `vf-hive-apispec` | Active (joins PyPI on its first release) |
-| `hive-ingest` | `vf-hive-ingest` | Active (joins PyPI on its first release; pins `vf-hive-gen` and `vf-hive-apispec`) |
+| `hive-apispec` | `vf-hive-apispec` | Active (deterministic API spec parser; joined at 0.10.0) |
+| `hive-ingest` | `vf-hive-ingest` | Active (local ingest CLI and MCP server; pins `vf-hive-gen` and `vf-hive-apispec`; joined at 0.10.0) |
 | `hive-prep` | `vf-hive-prep` | [Deprecated](../deprecated.md#hive-prep) |
 | `hive-author` | `vf-hive-author` | [Deprecated](../deprecated.md#hive-author) |
 | `hive-zendesk` | `vf-hive-zendesk` | [Deprecated](../deprecated.md#hive-zendesk) |
@@ -77,10 +77,10 @@ by a `push` event on a `refs/tags/v*` tag in `.github/workflows/release.yml`.
   `(owner, repository, workflow, environment)` (`voyagerforge-dev`, `hive-intelligence`,
   `release.yml`, `pypi-vf-hive-<pkg>`). Each distribution has its own environment and independent
   publish job (`fail-fast: false`).
-- **Pending publisher setup:** Before tagging the first release of any new distribution
-  (`vf-hive-apispec` and `vf-hive-ingest`), the owner must create its `pypi-vf-hive-*` GitHub
-  environment and register its pending Trusted Publisher on PyPI (PyPI allows at most 3 pending
-  publishers at once, and pending publishers do not reserve names).
+- **Pending publisher setup:** Before tagging the first release of any new distribution, the
+  owner must create its `pypi-vf-hive-*` GitHub environment and register its pending Trusted
+  Publisher on PyPI (PyPI allows at most 3 pending publishers at once, and pending publishers do
+  not reserve names).
 - **Irreversible uploads and `report`:** PyPI refuses re-uploads of an existing version. The final
   `report` job fails the workflow run if any distribution in `tools/released-packages.sh` did not
   record a successful upload. Close a partial release by cutting a **new** version, never by
@@ -126,13 +126,13 @@ Pin every engine distribution you use to the same green release version in `pypr
 
 ```toml
 dependencies = [
-  "vf-hive-serve==0.9.0",
-  "vf-hive-app==0.9.0",
-  "vf-hive-gen==0.9.0",
-  "vf-hive-dbparse==0.9.0",
+  "vf-hive-serve==0.10.0",
+  "vf-hive-app==0.10.0",
+  "vf-hive-gen==0.10.0",
+  "vf-hive-dbparse==0.10.0",
 ]
 ```
 
 Pinning `vf-hive-serve` pins the matching `vf-hive-gen` automatically; pinning `vf-hive-ingest`
-(after its first release) pins both `vf-hive-gen` and `vf-hive-apispec`. Check the installed
-version at runtime with `pip show vf-hive-serve`.
+pins both `vf-hive-gen` and `vf-hive-apispec`. Check the installed version at runtime with
+`pip show vf-hive-serve`.

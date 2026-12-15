@@ -5,12 +5,12 @@ leaves out. It is a living record, not a release schedule or a promise.
 
 ## Where Hive is
 
-The engine ships at version `0.9.0`, with ingest, API specification parsing, record serving,
-visual assets, and multi-turn deep evaluation on `main` ahead of the next release:
+The engine ships at version `0.10.0`, including local ingest, API specification parsing, record
+serving, visual assets, and multi-turn deep evaluation:
 
 - **One engine, one version:** Nine PyPI packages ship together from a pushed `v*` tag
-  ([What is released](docs/architecture/engine-distribution.md#what-is-released)). `vf-hive-ingest`
-  and `vf-hive-apispec` join PyPI on their first release.
+  ([What is released](docs/architecture/engine-distribution.md#what-is-released)), including
+  `vf-hive-ingest` and `vf-hive-apispec` from `0.10.0`.
   [`hive-reader`](tooling/hive-reader/README.md) ships as a self-hosted GPU container beside
   `docling-serve` so GPU libraries stay out of the Python wheels.
 - **Local assistant ingest and exact records:** [`hive-ingest`](docs/reference/hive-ingest.md)
