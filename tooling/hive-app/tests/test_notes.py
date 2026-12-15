@@ -68,14 +68,14 @@ def test_conversation_drafts_flow_through_mcp_to_notes(connector, database):
     with psycopg.connect(database[0]) as conn:
         conn.execute("""INSERT INTO hive_app.cards
             (project_slug, id, title, body, proposed_type, status, topics, decline_reason, submitted_by)
-            VALUES ('cobalt-kites', 'clients/cobalt-kites/issue/bonding', 'Ribbon bonding fails', 'Invented',
+            VALUES ('cobalt-kites', 'clients/cobalt-kites/issues/bonding', 'Ribbon bonding fails', 'Invented',
                     'issue', 'approved', ARRAY['equipment'], NULL, 'fictional-person'),
                    ('cobalt-kites', 'archived', 'Past ribbon holder', 'Invented',
                     'issue', 'retired', ARRAY['past-topic'], NULL, 'fictional-person'),
                    ('cobalt-kites', 'declined-draft', 'Unverified ribbon width', 'Invented',
                     'memory', 'declined', ARRAY['private-topic'], 'Not correct', 'fictional-person')""")
     state = tool(client, "get_project_state", project)
-    assert [card["id"] for card in state["current"]] == ["clients/cobalt-kites/issue/bonding"]
+    assert [card["id"] for card in state["current"]] == ["clients/cobalt-kites/issues/bonding"]
     assert state["topics"] == ["equipment"]
 
     # Worked previews from synthetic conversations, not inferred by a live model in CI.
@@ -125,7 +125,7 @@ def test_conversation_drafts_flow_through_mcp_to_notes(connector, database):
 
     store = Store(database[1])
     member = Identity("fictional-person", ("sample-kites",))
-    target = "clients/cobalt-kites/issue/bonding"
+    target = "clients/cobalt-kites/issues/bonding"
     reason = "The invented practice season ended."
     request = store.request_retirement(member, "cobalt-kites", target, reason)
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
