@@ -1,68 +1,59 @@
-"""Where the Jev key comes from, and that it never shows. `pass` here is a fake script."""
+"""Where the Jev key comes from, and that it never shows. `pass` here is a fake that must not run."""
 import stat
 
 import pytest
 from hivegen.systemone import SystemOnePermanent
 
-from hiveingest.jev import KEY_ENV, PASS_ENTRY, PASS_ENTRY_ENV, Redacted, read_key
+from hiveingest.jev import KEY_ENV, Redacted, read_key
 from hiveingest.ladder import LadderStopped
 
 FAKE = "invented-key-for-tests"
+SOPS_FORM = "sops exec-env <voyagerforge-infra>/secrets/voyager-desk/typesafe-hive.enc.env '<command>'"
 
 
-def fake_pass(tmp_path, monkeypatch, script):
+def trap_pass(tmp_path, monkeypatch):
+    """Put a `pass` on PATH that would answer with a key and leaves a marker if it is run."""
+    marker = tmp_path / "pass-was-run"
     program = tmp_path / "bin" / "pass"
     program.parent.mkdir()
-    program.write_text("#!/bin/sh\n" + script)
+    program.write_text(f"#!/bin/sh\ntouch {marker}\necho pass-key\n")
     program.chmod(program.stat().st_mode | stat.S_IXUSR)
     monkeypatch.setenv("PATH", str(program.parent))
     monkeypatch.delenv(KEY_ENV, raising=False)
-    monkeypatch.delenv(PASS_ENTRY_ENV, raising=False)
+    return marker
 
 
-def test_the_environment_variable_wins(monkeypatch, tmp_path):
-    fake_pass(tmp_path, monkeypatch, "exit 99\n")
+def test_the_environment_variable_is_the_key(monkeypatch, tmp_path):
+    marker = trap_pass(tmp_path, monkeypatch)
     monkeypatch.setenv(KEY_ENV, f"  {FAKE}\n")
     assert read_key() == FAKE
+    assert not marker.exists()
 
 
-def test_the_key_is_read_from_the_hive_pass_entry(monkeypatch, tmp_path):
-    fake_pass(tmp_path, monkeypatch,
-              f'[ "$1 $2" = "show {PASS_ENTRY}" ] || exit 2\necho {FAKE}\necho "url: x"\n')
-    assert PASS_ENTRY == "hive/typesafe-jev"
-    assert read_key() == FAKE
-
-
-def test_pass_entry_env_overrides_the_default_pass_path(monkeypatch, tmp_path):
-    custom = "example-org/hive/typesafe-jev"
-    fake_pass(tmp_path, monkeypatch,
-              f'[ "$1 $2" = "show {custom}" ] || exit 2\necho {FAKE}\n')
-    monkeypatch.setenv(PASS_ENTRY_ENV, f"  {custom}  ")
-    assert read_key() == FAKE
-
-
-@pytest.mark.parametrize("script", ["echo leaked-words >&2\nexit 1\n", "echo\n"])
-def test_no_key_stops_the_run_and_names_both_places(monkeypatch, tmp_path, script):
-    fake_pass(tmp_path, monkeypatch, script)
+@pytest.mark.parametrize("value", [None, "", "   \n"])
+def test_no_key_stops_the_run_and_names_the_sops_run_form(monkeypatch, tmp_path, value):
+    marker = trap_pass(tmp_path, monkeypatch)
+    if value is not None:
+        monkeypatch.setenv(KEY_ENV, value)
     with pytest.raises(LadderStopped) as stop:
         read_key()
-    assert KEY_ENV in str(stop.value) and PASS_ENTRY in str(stop.value)
-    assert PASS_ENTRY_ENV in str(stop.value)
-    assert "leaked-words" not in str(stop.value)
+    assert KEY_ENV in str(stop.value) and SOPS_FORM in str(stop.value)
+    assert "pass" not in str(stop.value)
+    assert not marker.exists()
+
+
+def test_the_removed_pass_entry_setting_has_no_effect(monkeypatch, tmp_path):
+    marker = trap_pass(tmp_path, monkeypatch)
+    monkeypatch.setenv("HIVE_INGEST_PASS_ENTRY", "hive/typesafe-jev")
+    with pytest.raises(LadderStopped):
+        read_key()
+    assert not marker.exists()
 
 
 def test_a_general_typesafe_key_is_not_used(monkeypatch, tmp_path):
-    fake_pass(tmp_path, monkeypatch, "exit 1\n")
+    trap_pass(tmp_path, monkeypatch)
     monkeypatch.setenv("TYPESAFE_API_KEY", "another-product-key")
     with pytest.raises(LadderStopped):
-        read_key()
-
-
-def test_a_missing_pass_program_is_a_clear_stop(monkeypatch, tmp_path):
-    monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.delenv(KEY_ENV, raising=False)
-    monkeypatch.delenv(PASS_ENTRY_ENV, raising=False)
-    with pytest.raises(LadderStopped, match="pass"):
         read_key()
 
 
