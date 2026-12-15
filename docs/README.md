@@ -1,149 +1,79 @@
-# Hive documentation
+# Documentation
 
-Hive Intelligence was built as something different from traditional RAG - simple to understand,
-operate and create, usable with AI subscriptions without having to pay for API costs, and based on
-the [OKF card format](concepts/cards.md).
+Start with the path that matches your goal. Each page owns one topic and links to the rest rather
+than repeating them.
 
-Four layers, in the order most people need them.
+## Pick your path
 
-## Concepts
+### 1. Evaluate Hive (5 minutes)
 
-Read these to understand what Hive is and why it is shaped the way it is.
+1. [README](../README.md) - Positioning, package overview, and 60-second zero-Docker demo.
+2. [Why Hive over traditional RAG](concepts/why-hive-over-rag.md) - Where RAG fails, how Hive
+   differs, and how to use Hive in front of an existing RAG index.
+3. [How Hive works](concepts/how-hive-works.md) - Seed vs Grow runs, the no-LLM boundary, two
+   serving doors, two stores, and the product-deployment boundary.
+4. [Cards](concepts/cards.md) - The OKF card format, five card types, facets, seven typed link
+   kinds, visual assets, and card-size discipline.
 
-| | |
-|---|---|
-| [Overview](concepts/overview.md) | the problem, the approach, and who this is for |
-| [Cards](concepts/cards.md) | the OKF card format: five types, frontmatter, facets, ids |
-| [Architecture](concepts/architecture.md) | assistant ingest, records, two doors, two stores, and the legacy scripted path |
-| [The pipeline, end to end](concepts/pipeline.md) | the long form: ingest, records, serving, layers on top, and the legacy scripted pipeline |
-| [Principles](concepts/principles.md) | the decisions that constrain everything else |
+### 2. Build and operate a corpus
 
-## Guides
+1. [Getting started](guides/getting-started.md) - Try `TOOL_PROFILE=retrieval` without Docker,
+   then add Postgres, connect MCP, and inspect a correction overlay.
+2. [Building a corpus](guides/building-a-corpus.md) - Run a Seed run and Grow runs with
+   `hive-ingest`, `hive-reader`, `plan-splits`, `hivegen-citation-lint`, schema/API parsers, and
+   Hive App review.
+3. [Serving cards](guides/serving-cards.md) - Deploy `hive-serve` with `CONCEPTS_DIR`,
+   `RECORDS_DIR`, `ASSETS_DIR`, client isolation, trust boundaries, and Prometheus alerts.
+4. [Evaluating a corpus](guides/evaluating-a-corpus.md) - Measure retrieval with single-turn
+   `run_eval` and multi-turn raw-source `hiveserve eval-deep`.
+5. [Calibrating the semantic layer](guides/calibrating-the-semantic-layer.md) - Record and replay
+   judgments with `hiveserve.calibrate` before enabling a System One model.
 
-Task-shaped. Each one is something you actually want to do.
+### 3. Look up CLI, MCP, and configuration
 
-| | |
-|---|---|
-| [Getting started](guides/getting-started.md) | serve the fixture corpus and query it |
-| [Alongside an existing RAG system](guides/alongside-rag.md) | use Hive as an ingestion stage, and measure whether your problem is recall or ranking |
-| [Building a corpus](guides/building-a-corpus.md) | ingesting files with `hive-ingest` and publishing through Hive App, plus the deprecated scripted `hive-prep` route |
-| [Serving cards](guides/serving-cards.md) | running `hive-serve`, identity, client isolation, a remote connector |
-| [Evaluating a corpus](guides/evaluating-a-corpus.md) | running `hiveserve eval-deep` multi-turn raw-source evaluations with isolation and spend guards |
-| [Calibrating the semantic layer](guides/calibrating-the-semantic-layer.md) | measure the relevance floor on your own questions before claiming the model helps |
-| [Corrections and memory](guides/corrections-and-memory.md) | keeping a corpus true over time |
-| [Database objects](guides/database-objects.md) | schema to cards without a model |
-| [Issue journal](guides/issue-journal.md) | **deprecated importer** - support tickets to client-scoped issue cards; see the [replacement workflow](reference/hive-zendesk.md) |
+- [Configuration](reference/configuration.md) - Environment variables per active package and the
+  corpus-path rules.
+- [hive-ingest](reference/hive-ingest.md) - CLI subcommands, MCP tools, safety rules, escalation
+  ladder, plus `hive-apispec` and `hive-dbparse`.
+- [hive-reader](../tooling/hive-reader/README.md) - Self-hosted GPU container for document and
+  picture reading.
+- [hive-serve](reference/hive-serve.md) - REST routes, MCP tools, resolver rules, records, visual
+  assets, search, and System One contract.
+- [hive-app](reference/hive-app.md) - Web UI, CLI commands, OAuth MCP connector, review workflow,
+  and encrypted backups.
+- [hive-gen](reference/hive-gen.md) - Active `hivegen-*` console scripts, card/link validation,
+  `exact_index`, and `hivegen-citation-lint`.
+- [Deprecated packages](deprecated.md) - Legacy notes and replacements for `hive-prep`,
+  `hive-author`, `hive-zendesk`, and deprecated `hive-gen` model stages.
 
-## Reference
+### 4. Maintain and contribute
 
-Look things up here.
+- [Engine distribution](architecture/engine-distribution.md) - One engine at one version, PyPI
+  Trusted Publishing, and consumer pinning.
+- [Diagram style](reference/diagram-style.md) - Mermaid house style, width rules, and checker
+  scripts.
+- [Skills](../skills/README.md) - Assistant procedures that sit on top of `hive-serve` and
+  `hive-app`.
 
-| | |
-|---|---|
-| [Configuration](reference/configuration.md) | every setting, per package, with defaults |
-| [Metrics](reference/metrics.md) | everything on `/metrics`, and what to alert on |
-| [Diagram style](reference/diagram-style.md) | the house style every Mermaid block follows, and the checks that enforce it |
-| [hive-ingest](reference/hive-ingest.md) · [hive-apispec](reference/hive-apispec.md) · [hive-reader](../tooling/hive-reader/README.md) | local ingest (file ledger, credential/secret checks, Docling/sheet/diagram/API records, bloat removal, gap map and placement), API specification records, and the self-hosted reading service |
-| [hive-app](reference/hive-app.md) · [hive-serve](reference/hive-serve.md) | review and publication (Hive App web UI and MCP connector) and serving cards and records |
-| [hive-gen](reference/hive-gen.md) · [hive-dbparse](reference/hive-dbparse.md) | card model / post-promote passes / citation lint (`hive-gen` model stages deprecated) and database schemas to cards |
-| [hive-prep](reference/hive-prep.md) *(deprecated)* · [hive-author](reference/hive-author.md) *(deprecated)* · [hive-zendesk](reference/hive-zendesk.md) *(deprecated)* | deprecated packages kept for existing consumers |
+## OKF and Hive
 
-`hive-author` is deprecated and planned for removal in a later release. The only supported write
-route is the [Hive App connector](reference/hive-app.md#file-notes-through-an-assistant):
-assistants file drafts, corrections and contributions through it, and reviewers approve them.
-
-## Architecture decisions
-
-| | |
-|---|---|
-| [Product and deployment boundary](architecture/product-deployment-boundary.md) | what belongs in this repository, and what does not |
-| [Distributing the engine](architecture/engine-distribution.md) | what is released, how a version is cut, and what a consumer pins |
-
-## Project policies
-
-The repository-level governance, support and roadmap pages ship beside this index; they
-are where the docs map's reader lands for "who decides" and "what comes next".
-
-| | |
-|---|---|
-| [Governance](../GOVERNANCE.md) | who decides, maintainer powers, how a decision is made |
-| [Support](../SUPPORT.md) | what the distributions support, how to get help |
-| [Roadmap](../ROADMAP.md) | where the engine is today and what is deliberately not planned |
+**OKF** (Open Knowledge Format) is the plain Markdown and YAML card format. **Hive** is the engine
+that builds, validates, reviews, and serves OKF cards and exact source records. Cards stay plain
+files in Git and remain readable without Hive.
 
 ## How to read the diagrams
 
-Every diagram in these pages answers one question, named in its accessibility title, and uses the
-same six node roles: shape and colour say what runs where, and an unmarked node is deterministic
-code. A model is drawn dashed and lilac, so a path with no lilac on it calls no model; a person's
-decision is an amber hexagon; a dotted edge exists only when a key is configured or a signal may
-be empty; a thick edge is a write that passes human review. The rules, and the checks that enforce
-them, are in [the diagram style guide](reference/diagram-style.md).
+Every Mermaid diagram follows one visual grammar ([Diagram style](reference/diagram-style.md)).
+Unclassed boxes are deterministic code.
 
-```mermaid
----
-config:
-  theme: base
-  fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Noto Sans, Helvetica, Arial, sans-serif"
-  themeVariables:
-    fontSize: "16px"
-    primaryColor: "#f3ead6"
-    primaryTextColor: "#1f2a1f"
-    primaryBorderColor: "#2f5d50"
-    lineColor: "#4f7f70"
-    textColor: "#1f2a1f"
-    edgeLabelBackground: "#fdfaf3"
-    clusterBkg: "#faf6ee"
-    clusterBorder: "#8a9a95"
-    titleColor: "#1f2a1f"
-  sequence:
-    actorMargin: 24
-    messageMargin: 24
-    width: 120
----
-flowchart LR
-    accTitle: How to read Hive diagrams
-    accDescr: Six node roles, each with its own shape and colour, and three edge kinds.
-    code["Deterministic code<br/>rectangle · cream"] -->|"solid: always, in code"| gate{{"Human gate<br/>hexagon · amber"}}
-    gate -.->|"dotted: only with a key"| model["Model<br/>dashed · lilac"]
-    store[("Store<br/>cylinder · slate")] ==>|"thick: passes human review"| boundary["Trust boundary<br/>thick · terracotta"]
-    boundary --- actor(["Person or agent<br/>stadium · grey"])
-    classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
-    classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
-    classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
-    classDef boundary fill:#f7e1dc,stroke:#a63d2f,stroke-width:3px,color:#1f2a1f
-    classDef actor fill:#eeeeee,stroke:#6b7280,color:#1f2a1f
-    class gate gate
-    class model model
-    class store store
-    class boundary boundary
-    class actor actor
-```
+| Role | Shape and colour | Meaning |
+|---|---|---|
+| Deterministic code | Cream rectangle | Runs in code with no model call |
+| Human gate | Amber hexagon | A person approves or decides here |
+| Model | Dashed lilac rectangle | Optional or ingest-time model call |
+| Store | Slate cylinder | Files in Git, object storage, or Postgres |
+| Trust boundary | Terracotta box (thick border) | Auth proxy, connector gate, or hard refusal |
+| Person or agent | Grey stadium | Human operator, reviewer, or assistant |
 
----
-
-## What belongs here, and what does not
-
-This repository documents **the product**. Documentation about applying Hive to a particular
-domain belongs with that deployment.
-
-The dividing line is the one that governs the code: documentation of a **mechanism** is here,
-documentation of an **application** of that mechanism is not. The card pipeline, the facet model
-and the resolver are mechanisms. Distilling one vendor's product manuals, or the runbook for one
-organisation's servers, is an application.
-
-So you will not find a host name, an IP address, a client name or a deploy procedure anywhere in
-these pages. If you find one, it is a bug worth reporting.
-
-## A note on names
-
-**OKF** is the card format: a small specification of what a card file looks like, covering the
-frontmatter keys, the five types, and the `okf_version` field. Cards written by Hive are readable
-by anything that understands OKF, and Hive can serve OKF cards it did not produce.
-
-**Hive** is the system that produces and serves them.
-
-The distinction is practical. Anything below that says *OKF* describes the file format and is a
-statement about data. Anything that says *Hive* describes software. Where `okf_` prefixes survive
-in configuration keys and metric names they predate the split and are kept deliberately, because
-renaming them breaks running deployments and existing dashboards; the
-[configuration reference](reference/configuration.md) flags each one.
+Solid arrows (`-->`) are deterministic code paths. Dotted arrows (`-.->`) are optional or
+key-gated paths. Thick arrows (`==>`) are writes that passed human review.

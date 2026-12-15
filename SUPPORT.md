@@ -3,7 +3,7 @@
 This repository is the **Hive engine**: a set of distributions, deterministic-first retrieval, an
 optional System One layer. That is the only thing supported here. A corpus, a deployment, or the
 services a deployment talks to are not in this repository and are not supported from it - see
-[docs/architecture/product-deployment-boundary.md](docs/architecture/product-deployment-boundary.md)
+[docs/concepts/how-hive-works.md#product-and-deployment-boundary](docs/concepts/how-hive-works.md#product-and-deployment-boundary)
 for the boundary and why it is enforced.
 
 ## Where to get help
@@ -27,12 +27,12 @@ A vulnerability is **not** an issue: [SECURITY.md](SECURITY.md) has the private 
 
 The distributions published to PyPI as one engine at one version.
 [What is released](docs/architecture/engine-distribution.md#what-is-released) lists them, and
-[the package table](README.md#the-engine-packages) says what each one does. `vf-hive-zendesk` is
-deprecated; see the [deprecation and replacement workflow](docs/reference/hive-zendesk.md).
+[the package table](README.md#engine-packages) says what each one does. `vf-hive-zendesk` is
+deprecated; see the [deprecation and replacement workflow](docs/deprecated.md#hive-zendesk).
 `vf-hive-author` is a deprecated issue-filing service; see the
-[deprecation notice](docs/reference/hive-author.md).
+[deprecation notice](docs/deprecated.md#hive-author).
 `vf-hive-prep` is deprecated in favour of `vf-hive-ingest`; see the
-[deprecation notice](docs/reference/hive-prep.md).
+[deprecation notice](docs/deprecated.md#hive-prep).
 
 Support and fixes track the **current minor series on PyPI**.
 Older minors receive nothing; upgrading to the current minor is the supported path, and the
@@ -65,13 +65,13 @@ lives, and that is where fixes end up regardless.
   storage. A finding in a dependency belongs upstream first; tell us as well if it reaches a
   user through how we call it.
 - **New features for `vf-hive-zendesk`.** See the
-  [deprecation and replacement workflow](docs/reference/hive-zendesk.md).
+  [deprecation and replacement workflow](docs/deprecated.md#hive-zendesk).
 - **New features for `vf-hive-author`.** The only supported write route is the
   [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant); see the
-  [deprecation notice](docs/reference/hive-author.md).
+  [deprecation notice](docs/deprecated.md#hive-author).
 - **New features for `vf-hive-prep`.** Use [`hive-ingest`](docs/reference/hive-ingest.md), which
   does not yet extract legacy `.doc`, `.xls` and `.ppt` files and has no route for a scripted run without an assistant session; see
-  the [deprecation notice](docs/reference/hive-prep.md).
+  the [deprecation notice](docs/deprecated.md#hive-prep).
 - **New features for `hive-gen`'s model stages.** Taxonomy, assignment and distillation are
   deprecated; see
   [what is deprecated and what replaces it](docs/reference/hive-gen.md#deprecated-model-stages).

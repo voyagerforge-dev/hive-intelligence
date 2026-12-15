@@ -50,8 +50,7 @@ being merged by whoever is fastest.
 **The release owner is the maintainer who pushes the tag**, and the tag message they write is the
 release record: this repository deliberately has no changelog file (a hand-maintained one rots,
 and nothing here generates one), so the annotated tag is what says what changed and what it
-breaks. See [Releases](README.md#releases-and-distribution) and
-[docs/architecture/engine-distribution.md](docs/architecture/engine-distribution.md) for what a
+breaks. See [docs/architecture/engine-distribution.md](docs/architecture/engine-distribution.md) for what a
 release requires - which is, at minimum, `tools/build-release.sh` and
 `tools/verify-clean-install.sh` green from a clean tree, and the released set and its version
 untouched by the pull request under review.
@@ -82,7 +81,7 @@ drops back to contributor rather than holding the role open.
 This governance covers the **engine repository only**, and only its software: `tooling/`, the
 public documentation, the workflows and the release path. A corpus belongs to whoever curated
 it and lives in its own repository with its own terms; nothing here governs it. See
-[docs/architecture/product-deployment-boundary.md](docs/architecture/product-deployment-boundary.md)
+[docs/concepts/how-hive-works.md#product-and-deployment-boundary](docs/concepts/how-hive-works.md#product-and-deployment-boundary)
 for where the line is drawn and why.
 
 ## Code of conduct

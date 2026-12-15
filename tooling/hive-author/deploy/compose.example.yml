@@ -1,10 +1,10 @@
 # Example deployment of hive-author.
 #
 # Deprecated: for existing consumers only. hive-author will be removed in a later release, and the
-# only supported write route is the Hive App connector. See docs/reference/hive-author.md.
+# only supported write route is the Hive App connector. See docs/deprecated.md#hive-author.
 #
 # Copy this file, change the marked values, and keep your copy with your infrastructure rather than
-# in this repository. See docs/architecture/product-deployment-boundary.md for why.
+# in this repository. See docs/concepts/how-hive-works.md#product-and-deployment-boundary for why.
 
 # Explicit project name. Both hive-serve and hive-author live in a directory called `deploy`, which
 # would otherwise collide on the default compose project name, and let `down --remove-orphans` in

@@ -501,3 +501,120 @@ def test_env_examples_dotenv_is_clean(checker, tmp_path):
         },
     )
     assert checker.check_env_examples() == []
+
+
+# --- Package README link scanning -------------------------------------------
+
+
+def test_links_package_readme_broken_relative_flagged(checker, tmp_path):
+    _write(
+        tmp_path,
+        {"tooling/hive-reader/README.md": "See [ingest](../../docs/reference/missing.md).\n"},
+    )
+    checker.SCANNED_MD = []
+    problems = checker.check_links()
+    assert any("tooling/hive-reader/README.md:1: broken link" in p for p in problems)
+
+
+def test_links_package_readme_broken_self_blob_and_anchor_flagged(checker, tmp_path):
+    base = checker._SELF_REPO_BLOB_PREFIX
+    _write(
+        tmp_path,
+        {
+            "docs/reference/hive-ingest.md": "# hive-ingest\n\n## Real heading\n",
+            "tooling/hive-ingest/README.md": (
+                f"See [missing]({base}docs/reference/hive-prep.md).\n"
+                f"See [bad anchor]({base}docs/reference/hive-ingest.md#nope).\n"
+            ),
+        },
+    )
+    checker.SCANNED_MD = []
+    problems = checker.check_links()
+    assert any("broken link" in p and "hive-prep.md" in p for p in problems)
+    assert any("broken anchor" in p and "#nope" in p for p in problems)
+
+
+def test_links_package_readme_valid_links_clean(checker, tmp_path):
+    base = checker._SELF_REPO_BLOB_PREFIX
+    _write(
+        tmp_path,
+        {
+            "docs/reference/hive-ingest.md": "# hive-ingest\n\n## API specifications\n",
+            "tooling/hive-reader/README.md": "See [ingest](../../docs/reference/hive-ingest.md).\n",
+            "tooling/hive-apispec/README.md": (
+                f"See [api]({base}docs/reference/hive-ingest.md#api-specifications).\n"
+            ),
+        },
+    )
+    checker.SCANNED_MD = []
+    assert checker.check_links() == []
+
+
+# --- Active-vs-deprecated isolation -----------------------------------------
+
+
+def test_deprecated_isolation_blocks_removed_doc_links_in_guides_and_concepts(checker, tmp_path):
+    _write(
+        tmp_path,
+        {
+            "docs/guides/building-a-corpus.md": "See [prep](../reference/hive-prep.md).\n",
+            "docs/concepts/how-hive-works.md": "See [journal](../guides/issue-journal.md).\n",
+        },
+    )
+    problems = checker.check_deprecated_isolation()
+    assert any("building-a-corpus.md:1" in p and "hive-prep.md" in p for p in problems)
+    assert any("how-hive-works.md:1" in p and "issue-journal.md" in p for p in problems)
+
+
+def test_deprecated_isolation_allows_pointer_to_deprecated_md(checker, tmp_path):
+    _write(
+        tmp_path,
+        {
+            "docs/guides/building-a-corpus.md": "See [legacy](../deprecated.md#hive-prep).\n",
+            "docs/deprecated.md": "# Deprecated\n\n## hive-prep\n\n## hive-author\n\n## hive-zendesk\n",
+        },
+    )
+    assert checker.check_deprecated_isolation() == []
+
+
+def test_deprecated_isolation_blocks_deprecated_headings_outside_deprecated_md(checker, tmp_path):
+    _write(
+        tmp_path,
+        {
+            "docs/reference/configuration.md": "# Configuration\n\n## hive-prep\n",
+            "docs/guides/building-a-corpus.md": "# Build\n\n### Running hivezendesk\n",
+        },
+    )
+    problems = checker.check_deprecated_isolation()
+    assert any("configuration.md:3" in p and "hive-prep" in p for p in problems)
+    assert any("building-a-corpus.md:3" in p and "hivezendesk" in p for p in problems)
+
+
+# --- Page-size budgets ------------------------------------------------------
+
+
+def test_doc_budgets_flags_oversized_readme_and_docs(checker, tmp_path):
+    _write(
+        tmp_path,
+        {
+            "README.md": "line\n" * 161,
+            "docs/guides/big.md": "line\n" * 351,
+            "docs/guides/small.md": "line\n" * 100,
+        },
+    )
+    warnings = checker.check_doc_budgets()
+    assert any("README.md: 161 lines exceeds budget of 160" in w for w in warnings)
+    assert any("docs/guides/big.md: 351 lines exceeds budget of 350" in w for w in warnings)
+    assert not any("small.md" in w for w in warnings)
+
+
+def test_doc_budgets_respects_overrides(checker, tmp_path):
+    _write(
+        tmp_path,
+        {
+            "README.md": "line\n" * 160,
+            "docs/reference/long.md": "line\n" * 380,
+        },
+    )
+    checker.BUDGET_OVERRIDES = {"docs/reference/long.md": 400}
+    assert checker.check_doc_budgets() == []

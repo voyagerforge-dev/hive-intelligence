@@ -33,7 +33,7 @@ the nouns are not. A deployment in another domain replaces the
 vocabulary in its own fork of this directory rather than copying the bodies out; nothing in the
 card model or the test fixtures requires these nouns. Generalising the skills upstream so that step
 is unnecessary is still open work. See
-[known limitations](../docs/concepts/principles.md#known-limitations).
+[known limitations](../docs/concepts/how-hive-works.md#known-limitations).
 
 A deployment fork inherits this directory the same way it inherits `tooling/` and `docs/`:
 by merging `upstream`. That is the whole point of putting them here. A skill fixed once is
