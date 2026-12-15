@@ -31,7 +31,13 @@ from hiveingest.jobs import JobError, JobStore
 from hiveingest.ladder import MODEL, LadderBug, LadderError, LadderStopped
 from hiveingest.ledger import LedgerGateError
 from hiveingest.links import LinkBuildError, build_links
-from hiveingest.local_ml import EMBEDDER_MODES, LocalMlError, resolve_embedder
+from hiveingest.local_ml import (
+    EMBEDDER_MODES,
+    VERIFIER_MODES,
+    LocalMlError,
+    resolve_embedder,
+    resolve_verifier,
+)
 from hiveingest.pins import RoutingError
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
 from hiveingest.placement.changes import pending_changes, write_changes
@@ -51,11 +57,12 @@ from hiveingest.rules import apply_standing_rules
 from hiveingest.scan import ScanError, scan_folder
 from hiveingest.sheets.extract import extract_sheets
 from hiveingest.summary import coverage
+from hiveingest.verify import VerifyError, format_verify_report, verify_corpus_cards
 
 REFUSALS = (JobError, LedgerGateError, RoutingError, ClaimConflictError, ScanError,
             LadderError, LadderStopped, LadderBug, ReferenceError, ConverterUnavailable,
             ExtractError, DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError,
-            PlacementError, LinkBuildError, LocalMlError)
+            PlacementError, LinkBuildError, LocalMlError, VerifyError)
 
 
 def default_jobs_dir() -> Path:
@@ -216,6 +223,23 @@ def _parser() -> argparse.ArgumentParser:
         help="embedding backend for sub-topic clustering: auto (reader -> cached local-ml "
              "weights -> tfidf), reader, local-ml (downloads the pinned ONNX weights into the "
              "Hugging Face cache on first use), or tfidf (default auto)")
+    verify = commands.add_parser(
+        "verify-cards",
+        help="verify corpus cards against cited raw source records (Exact-ID gate + optional NLI)")
+    verify.add_argument("corpus", help="root folder of the corpus")
+    verify.add_argument("--records", metavar="DIR", default=None,
+                        help="shared records folder (default <corpus>/sources)")
+    verify.add_argument("--card", metavar="ID", action="append", default=None,
+                        help="card id to verify (repeatable)")
+    verify.add_argument("--prefix", metavar="PREFIX", default=None,
+                        help="card id prefix filter (e.g. product/ or clients/<client>/)")
+    verify.add_argument(
+        "--verifier", choices=VERIFIER_MODES, default="auto",
+        help="NLI verifier backend: auto (reader -> cached local-ml weights -> none), reader, "
+             "local-ml (downloads pinned ONNX weights into the Hugging Face cache on first use), "
+             "or none (Exact-ID gate only; default auto)")
+    verify.add_argument("--json", action="store_true",
+                        help="emit structured JSON output instead of plain-text summary")
     ref_build = commands.add_parser(
         "build-reference",
         help="compile published decisions.jsonl files into a compact per-kind reference index")
@@ -300,6 +324,13 @@ def _configured_reader(args: argparse.Namespace) -> DoclingReader:
     )
 
 
+def _reader_client(args: argparse.Namespace) -> ReaderClient | None:
+    if not (args.reader_url.strip() or args.docling_url.strip()):
+        return None
+    configured = _configured_reader(args).serve
+    return configured if isinstance(configured, ReaderClient) else None
+
+
 def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "scan":
         return scan_folder(args.folder, store, args.routing)
@@ -356,13 +387,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
         return place_record(store, args.job, args.corpus, args.scope, args.elements, connect,
                             model=args.model, reference=args.reference)
     if args.command == "plan-splits":
-        has_url = bool(args.reader_url.strip() or args.docling_url.strip())
-        reader_client: ReaderClient | None = None
-        if has_url:
-            configured = _configured_reader(args).serve
-            if isinstance(configured, ReaderClient):
-                reader_client = configured
-        resolved = resolve_embedder(args.embedder, reader=reader_client)
+        resolved = resolve_embedder(args.embedder, reader=_reader_client(args))
         return plan_corpus_splits(
             args.corpus,
             scope=args.scope,
@@ -373,6 +398,16 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
             embedder=resolved.embedder,
             embedder_label=resolved.label,
             embedder_fallback_errors=resolved.fallback_errors,
+        )
+    if args.command == "verify-cards":
+        resolved_ver = resolve_verifier(args.verifier, reader=_reader_client(args))
+        return verify_corpus_cards(
+            args.corpus,
+            records_dir=args.records,
+            cards=args.card,
+            prefix=args.prefix,
+            resolved_verifier=resolved_ver,
+            verifier_mode=args.verifier,
         )
     if args.command == "build-reference":
         return build_reference(args.sources, args.out)
@@ -405,6 +440,13 @@ def main(argv: list[str] | None = None) -> int:
     except (*REFUSALS, OSError) as refusal:
         print(f"error: {refusal}", file=sys.stderr)
         return 1
+    if args.command == "verify-cards":
+        if args.json:
+            print(json.dumps(summary, indent=2, ensure_ascii=False))
+        else:
+            print(format_verify_report(summary))
+        blocking = summary.get("blocking_count")
+        return 1 if isinstance(blocking, int) and blocking > 0 else 0
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 

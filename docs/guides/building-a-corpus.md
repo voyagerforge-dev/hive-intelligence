@@ -171,16 +171,22 @@ hivegen-citation-lint /path/to/corpus/concepts \
   --records /path/to/corpus/records \
   --clients /path/to/corpus/clients
 
-# 4. Lint corrections and client memory chains
+# 4. Verify cards against cited raw source records (Exact-ID gate + optional local NLI)
+hiveingest verify-cards /path/to/corpus --records /path/to/corpus/records
+
+# 5. Lint corrections and client memory chains
 hivegen-corrections-lint /path/to/corpus/concepts
 hivegen-memory-lint /path/to/corpus/clients /path/to/corpus/concepts
 
-# 5. Regenerate root and per-product index.md (writes okf_version to root index.md)
+# 6. Regenerate root and per-product index.md (writes okf_version to root index.md)
 hivegen-index-generate /path/to/corpus/concepts
 ```
 
-All five commands are deterministic, idempotent, and LLM-free. Optionally run `hivegen-facet-pass`
-if you configured a closed `FACET_TAXONOMY_PATH` and a calibrated System One model.
+These commands are read-only or idempotent and run without external LLMs. Pass the global
+`--reader-url` before `verify-cards` (or pass `--verifier local-ml`) to enable local NLI contradiction blocking and
+dropped-caveat warnings alongside the deterministic Exact-ID Existence Gate. Optionally run
+`hivegen-facet-pass` if you configured a closed `FACET_TAXONOMY_PATH` and a calibrated System One
+model.
 
 ## Keep the corpus true
 

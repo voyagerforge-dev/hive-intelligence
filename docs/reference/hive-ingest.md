@@ -59,7 +59,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `transcribe <job> <file.json>` | Submit picture transcriptions from a JSON list |
 | `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`). For that layout pass `--id-prefix PROD`; the default gives ids that resolve to no file |
 
-### 4. Corpus gaps, placement, typed links, and splits
+### 4. Corpus gaps, placement, typed links, splits, and verification
 
 | Command | Purpose |
 |---|---|
@@ -68,19 +68,20 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `changes <job> [--limit N]` | List placements waiting for a card target or proposed change |
 | `write <job> <file.json>` | Submit proposed changes and deferred targets from a JSON list |
 | `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6] [--embedder auto\|reader\|local-ml\|tfidf]` | Plan hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes). `auto` tries `hive-reader` (`/v1/text/embed`), then optional `vf-hive-ingest[local-ml]` CPU ONNX (`BAAI/bge-small-en-v1.5`, only if its weights are already cached), then deterministic TF-IDF Ward. Writes nothing into the corpus and persists zero embeddings |
+| `verify-cards <corpus> [--records DIR] [--card ID]... [--prefix PREFIX] [--verifier auto\|reader\|local-ml\|none] [--json]` | Verify concept and client cards against their cited raw source records (100% read-only, offline-safe). Runs the deterministic Exact-ID Existence Gate (blocks on missing concrete identifiers) and optional local NLI contradiction and dropped-caveat audits. Uses the global `--reader-url` / `--reader-api-key-file`. Exits `1` on a blocking finding or when it refuses to run, else `0` |
 | `build-links <corpus> [--apply]` | Propose (or apply with `--apply`) deterministic cross-tier typed `links:` across a corpus |
 
 ## Use it from an assistant
 
 Configure `hiveingest serve` (passing `--reader-url` if you run `hive-reader`) as a local stdio
-MCP server. It exposes **19 tools** mirroring the CLI:
+MCP server. It exposes **20 tools** mirroring the CLI:
 
 | Group | MCP tools |
 |---|---|
 | Inventory | `scan_folder`, `coverage` |
 | Decisions | `decide`, `pending_decisions`, `answer_decisions`, `person_queue` |
 | Extraction | `extract_documents`, `extract_sheets`, `list_elements`, `run_apispec`, `extract_diagrams`, `list_diagram_elements`, `pending_pictures`, `transcribe_pictures` |
-| Placement & gaps | `find_gaps`, `place_record`, `pending_changes`, `write_changes`, `plan_splits` |
+| Placement, gaps & verification | `find_gaps`, `place_record`, `pending_changes`, `write_changes`, `plan_splits`, `verify_cards` |
 
 These operations have no MCP tool and run only from the CLI: `settle` (answering the person
 queue), `restore` (restoring a left-out boilerplate element), `apply-rules` (settling items
@@ -147,6 +148,42 @@ With `--embedder auto`, the `embedder` label of the plan names the backend that 
 configured reader is skipped, the label says why, for example
 `tfidf (reader at <url> does not advertise embed)`. If the chosen backend fails while planning,
 the run falls back to TF-IDF and the label reads `tfidf (fell back from <backend>: <error>)`.
+
+### Card verification (`verify-cards`)
+
+`verify-cards` (and MCP `verify_cards`) checks cards under `concepts/` and `clients/` against their
+cited raw source records without modifying any file, persisting embeddings, or sending card text to
+external LLMs:
+
+- **Exact-ID Existence Gate (always on, zero ML):** Checks concrete technical identifiers on each
+  card against its cited source records (case-exact, with strict token boundaries). Missing
+  identifiers emit a blocking `exact_id_missing` finding (exit `1`). Fenced code blocks are not
+  gated, because code and configuration examples carry illustrative placeholder names; only prose,
+  lists, and tables are checked. Cards with no cited source records are skipped and counted in
+  `cards_without_citations`. Cards whose citations all fail to resolve are counted in
+  `cards_skipped_unresolved`, which the summary line shows.
+- **Refusals (exit `1`):** a corpus with no cards, or a `--card` or `--prefix` that matches no card.
+  Also any selected card (concept or client) that cites a record found nowhere while the shared
+  records folder is missing (`--records` omitted and `<corpus>/sources` absent) or holds no record.
+  Pass `--records DIR` to name the folder that holds `<product>/doc|mapping|table|diagram`
+  records. A client card that cites only its own `clients/<client>/` records needs no shared
+  folder. A citation to a stale anchor or version of a record that does exist is only an
+  `unresolved_citation` warning.
+- **Optional NLI Audit (`--verifier auto|reader|local-ml|none`, default `auto`):**
+  - `auto` uses `hive-reader` (`/v1/text/verify`) when `--reader-url` advertises `verify`, else
+    uses `vf-hive-ingest[local-ml]` only when its pinned ONNX weights are already cached locally
+    (never downloading in `auto` mode), else falls back to `none`.
+  - A 3-class backend (`hive-reader`) emits a blocking `nli_contradiction` when a claim's
+    contradiction score is `>= 0.80` and its best entailment score is below `0.75`.
+    A binary backend (`DeBERTa-v3-xsmall` int8
+    ONNX) emits `nli_not_entailed` warnings (`entailment < 0.50`) and never blocks as a
+    contradiction.
+  - A targeted `enum_default_check` warns when a claim asserts `default`, `only`, or `always` on an
+    `UPPER_SNAKE` option that shares a premise with sibling options without direct binding.
+  - Source caveat sentences (`must`, `only if`, `unless`, `default`, `cannot`, `warning`, limits,
+    and timeouts) that the card does not entail (`entailment < 0.75`, for both backends) emit
+    non-blocking `dropped_caveat` warnings. These findings in the report are the review queue:
+    `verify-cards` never writes a file.
 
 ### The Jev key
 
