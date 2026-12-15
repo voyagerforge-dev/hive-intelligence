@@ -82,7 +82,7 @@ def test_the_ladder_over_stdio_without_jev(tmp_path):
         "extract_sheets", "find_gaps", "list_diagram_elements", "list_elements",
         "pending_changes", "pending_decisions", "pending_pictures", "person_queue",
         "place_record", "plan_splits", "run_apispec", "scan_folder", "transcribe_pictures",
-        "write_changes"]
+        "verify_cards", "write_changes"]
     _, decided, waiting, answered, queue, covered = results
     assert decided["ladder"]["waiting_for_claude"] == 1
     assert [d["files"] for d in waiting["decisions"]] == [["old.xls"]]

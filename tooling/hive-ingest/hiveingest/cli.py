@@ -31,7 +31,13 @@ from hiveingest.jobs import JobError, JobStore
 from hiveingest.ladder import MODEL, LadderBug, LadderError, LadderStopped
 from hiveingest.ledger import LedgerGateError
 from hiveingest.links import LinkBuildError, build_links
-from hiveingest.local_ml import EMBEDDER_MODES, LocalMlError, resolve_embedder
+from hiveingest.local_ml import (
+    EMBEDDER_MODES,
+    VERIFIER_MODES,
+    LocalMlError,
+    resolve_embedder,
+    resolve_verifier,
+)
 from hiveingest.pins import RoutingError
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
 from hiveingest.placement.changes import pending_changes, write_changes
@@ -51,11 +57,12 @@ from hiveingest.rules import apply_standing_rules
 from hiveingest.scan import ScanError, scan_folder
 from hiveingest.sheets.extract import extract_sheets
 from hiveingest.summary import coverage
+from hiveingest.verify import VerifyError, format_verify_report, verify_corpus_cards
 
 REFUSALS = (JobError, LedgerGateError, RoutingError, ClaimConflictError, ScanError,
             LadderError, LadderStopped, LadderBug, ReferenceError, ConverterUnavailable,
             ExtractError, DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError,
-            PlacementError, LinkBuildError, LocalMlError)
+            PlacementError, LinkBuildError, LocalMlError, VerifyError)
 
 
 def default_jobs_dir() -> Path:
@@ -216,6 +223,28 @@ def _parser() -> argparse.ArgumentParser:
         help="embedding backend for sub-topic clustering: auto (reader -> cached local-ml "
              "weights -> tfidf), reader, local-ml (downloads the pinned ONNX weights into the "
              "Hugging Face cache on first use), or tfidf (default auto)")
+    verify = commands.add_parser(
+        "verify-cards",
+        help="verify corpus cards against cited raw source records (Exact-ID gate + optional NLI)")
+    verify.add_argument("corpus", help="root folder of the corpus")
+    verify.add_argument("--records", metavar="DIR", default=None,
+                        help="shared records folder (default <corpus>/sources)")
+    verify.add_argument("--card", metavar="ID", action="append", default=None,
+                        help="card id to verify (repeatable)")
+    verify.add_argument("--prefix", metavar="PREFIX", default=None,
+                        help="card id prefix filter (e.g. product/ or clients/<client>/)")
+    verify.add_argument(
+        "--verifier", choices=VERIFIER_MODES, default="auto",
+        help="NLI verifier backend: auto (reader -> cached local-ml weights -> none), reader, "
+             "local-ml (downloads pinned ONNX weights into the Hugging Face cache on first use), "
+             "or none (Exact-ID gate only; default auto)")
+    verify.add_argument("--reader-url", dest="verify_reader_url", metavar="URL", default=None,
+                        help="URL of the unified reader service for /v1/text/verify")
+    verify.add_argument("--reader-api-key-file", dest="verify_reader_api_key_file",
+                        metavar="PATH", default=None,
+                        help="file that holds the API key of the unified reader service")
+    verify.add_argument("--json", action="store_true",
+                        help="emit structured JSON output instead of plain-text summary")
     ref_build = commands.add_parser(
         "build-reference",
         help="compile published decisions.jsonl files into a compact per-kind reference index")
@@ -300,6 +329,28 @@ def _configured_reader(args: argparse.Namespace) -> DoclingReader:
     )
 
 
+def _verify_reader_client(args: argparse.Namespace) -> ReaderClient | None:
+    global_url = args.reader_url.strip()
+    sub_url = (args.verify_reader_url or "").strip()
+    if global_url and sub_url and global_url != sub_url:
+        raise ConverterUnavailable("pass --reader-url only once with one value")
+    reader_url = sub_url or global_url
+    global_key = args.reader_api_key_file
+    sub_key = args.verify_reader_api_key_file
+    if global_key and sub_key and global_key != sub_key:
+        raise ConverterUnavailable("pass --reader-api-key-file only once with one value")
+    reader_key = sub_key if sub_key is not None else global_key
+    has_url = bool(reader_url or args.docling_url.strip())
+    if not has_url:
+        if reader_key or args.docling_api_key_file:
+            _reader(reader_url, reader_key, args.docling_url, args.docling_api_key_file)
+        return None
+    configured = _reader(
+        reader_url, reader_key, args.docling_url, args.docling_api_key_file
+    ).serve
+    return configured if isinstance(configured, ReaderClient) else None
+
+
 def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "scan":
         return scan_folder(args.folder, store, args.routing)
@@ -374,6 +425,17 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
             embedder_label=resolved.label,
             embedder_fallback_errors=resolved.fallback_errors,
         )
+    if args.command == "verify-cards":
+        verify_reader = _verify_reader_client(args)
+        resolved_ver = resolve_verifier(args.verifier, reader=verify_reader)
+        return verify_corpus_cards(
+            args.corpus,
+            records_dir=args.records,
+            cards=args.card,
+            prefix=args.prefix,
+            resolved_verifier=resolved_ver,
+            verifier_mode=args.verifier,
+        )
     if args.command == "build-reference":
         return build_reference(args.sources, args.out)
     if args.command == "replay-calibrate":
@@ -405,6 +467,13 @@ def main(argv: list[str] | None = None) -> int:
     except (*REFUSALS, OSError) as refusal:
         print(f"error: {refusal}", file=sys.stderr)
         return 1
+    if args.command == "verify-cards":
+        if args.json:
+            print(json.dumps(summary, indent=2, ensure_ascii=False))
+        else:
+            print(format_verify_report(summary))
+        blocking = summary.get("blocking_count")
+        return 1 if isinstance(blocking, int) and blocking > 0 else 0
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0
 

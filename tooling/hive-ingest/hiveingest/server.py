@@ -25,7 +25,7 @@ from hiveingest.document.extract import extract_documents
 from hiveingest.extraction import list_elements
 from hiveingest.jev import connect
 from hiveingest.jobs import JobStore
-from hiveingest.local_ml import resolve_embedder
+from hiveingest.local_ml import resolve_embedder, resolve_verifier
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
 from hiveingest.placement.changes import pending_changes as job_changes
 from hiveingest.placement.changes import write_changes as job_write
@@ -39,6 +39,7 @@ from hiveingest.routing import decide as run_ladder
 from hiveingest.scan import ScanError, scan_folder
 from hiveingest.sheets.extract import extract_sheets
 from hiveingest.summary import coverage as job_coverage
+from hiveingest.verify import VerifyError, verify_corpus_cards
 
 INSTRUCTIONS = (
     "Ingest tools for a folder on this machine. Follow these steps. "
@@ -77,6 +78,7 @@ INSTRUCTIONS = (
     "the hub-and-child split plan (or call plan_splits) rather than stuffing more than 6 "
     "substantive source documents into one flat card. A correction goes to the person queue. "
     "Placement writes nothing into the corpus. "
+    "verify_cards checks corpus cards against their cited source records (read-only, offline-safe). "
     "Report the gaps and the left-out elements that the summaries list first: list_elements and "
     "list_diagram_elements page through all of them. Only a person restores a left-out element "
     "of a document record, with the 'hiveingest restore' command. run_apispec writes the API "
@@ -324,6 +326,45 @@ def build_server(store: JobStore, reader: DoclingReader,
             )
 
         return await anyio.to_thread.run_sync(_plan)
+
+    @server.tool()
+    async def verify_cards(
+        corpus: str,
+        records: str | None = None,
+        cards: list[str] | None = None,
+        prefix: str | None = None,
+        verifier: str = "auto",
+    ) -> dict[str, object]:
+        """Verify corpus cards against their cited raw source records (100% read-only).
+
+        Runs the deterministic Exact-ID Existence Gate (blocking on concrete technical identifiers
+        absent from cited source records) and, when an NLI verifier is active, local contradiction
+        and dropped-caveat audits. Never modifies cards, persists embeddings, or sends card text
+        to external LLMs.
+
+        corpus: absolute path of the root folder of the corpus. It is only read.
+        records: optional absolute path of the shared records folder (default <corpus>/sources).
+        cards: optional list of card ids to verify.
+        prefix: optional card id prefix filter.
+        verifier: backend mode ('auto', 'reader', 'local-ml', or 'none'; default 'auto').
+        'auto' stays offline for local-ml (cached weights only, else 'none').
+        """
+        absolute("corpus folder", corpus, VerifyError)
+        absolute("records folder", records, VerifyError)
+        reader_client = reader.serve if isinstance(reader.serve, ReaderClient) else None
+
+        def _verify() -> dict[str, object]:
+            resolved = resolve_verifier(verifier, reader=reader_client)
+            return verify_corpus_cards(
+                corpus,
+                records_dir=records,
+                cards=cards,
+                prefix=prefix,
+                resolved_verifier=resolved,
+                verifier_mode=verifier,
+            )
+
+        return await anyio.to_thread.run_sync(_verify)
 
     @server.tool()
     async def place_record(job: str, corpus: str, scope: str,

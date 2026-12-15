@@ -27,6 +27,7 @@ LOCAL_ML_EXTRA = "vf-hive-ingest[local-ml]"
 LOCAL_ML_PACKAGES = ("onnxruntime", "tokenizers", "huggingface_hub", "numpy")
 
 EMBEDDER_MODES = ("auto", "reader", "local-ml", "tfidf")
+VERIFIER_MODES = ("auto", "reader", "local-ml", "none")
 
 DEFAULT_EMBED_REPO = "BAAI/bge-small-en-v1.5"
 DEFAULT_EMBED_REVISION = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
@@ -74,6 +75,16 @@ class ResolvedEmbedder:
 
     embedder: Embedder | None
     label: str
+    fallback_errors: tuple[type[Exception], ...] = ()
+
+
+@dataclass(frozen=True)
+class ResolvedVerifier:
+    """Result of resolving an NLI verifier backend (`verifier=None` runs Exact-ID only)."""
+
+    verifier: NliVerifier | None
+    label: str
+    note: str = ""
     fallback_errors: tuple[type[Exception], ...] = ()
 
 
@@ -389,6 +400,7 @@ class DebertaXsmallOnnxVerifier:
         onnx_file: str = DEFAULT_VERIFY_ONNX,
         tokenizer_file: str = DEFAULT_VERIFY_TOKENIZER,
         config_file: str = DEFAULT_VERIFY_CONFIG,
+        local_files_only: bool = False,
         max_length: int = DEFAULT_MAX_LENGTH,
         batch_size: int = DEFAULT_VERIFY_BATCH_SIZE,
         session: Any = None,
@@ -400,6 +412,7 @@ class DebertaXsmallOnnxVerifier:
         self.onnx_file = onnx_file
         self.tokenizer_file = tokenizer_file
         self.config_file = config_file
+        self.local_files_only = local_files_only
         self.max_length = max_length
         self.batch_size = max(1, batch_size)
         self._session = session
@@ -424,16 +437,19 @@ class DebertaXsmallOnnxVerifier:
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.onnx_file,
+            local_files_only=self.local_files_only,
         )
         tok_path = _resolve_model_file(
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.tokenizer_file,
+            local_files_only=self.local_files_only,
         )
         cfg_path = _resolve_model_file(
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.config_file,
+            local_files_only=self.local_files_only,
         )
         config_data = json.loads(cfg_path.read_text(encoding="utf-8"))
         id2label = config_data.get("id2label")
@@ -546,3 +562,97 @@ def resolve_embedder(mode: str = "auto", *, reader: ReaderClient | None = None) 
         )
 
     return ResolvedEmbedder(embedder=None, label=f"tfidf{reader_note}")
+
+
+def _local_verify_weights_cached(
+    *,
+    repo_id: str = DEFAULT_VERIFY_REPO,
+    revision: str = DEFAULT_VERIFY_REVISION,
+    filenames: Sequence[str] = (DEFAULT_VERIFY_ONNX, DEFAULT_VERIFY_TOKENIZER, DEFAULT_VERIFY_CONFIG),
+) -> tuple[bool, str]:
+    """Check whether all pinned local-ml verifier files are already in the Hugging Face cache."""
+    for filename in filenames:
+        try:
+            _resolve_model_file(
+                repo_id=repo_id,
+                revision=revision,
+                filename=filename,
+                local_files_only=True,
+            )
+        except (LocalMlError, ImportError) as error:
+            return False, f"local-ml verifier weights not cached: {error}"
+    return True, ""
+
+
+def resolve_verifier(mode: str = "auto", *, reader: ReaderClient | None = None) -> ResolvedVerifier:
+    """Resolve an NLI verifier backend (`auto`, `reader`, `local-ml`, or `none`).
+
+    Explicit modes (`reader`, `local-ml`) fail clearly when unavailable, with zero silent fallback.
+    `auto` tries `reader` (when `--reader-url` advertises `verify`), then `local-ml` ONLY when
+    optional packages are installed AND pinned ONNX weights are already cached locally
+    (`local_files_only=True`, never downloading in `auto` mode), else falls back to `none`.
+    """
+    selected = mode.strip().lower()
+    if selected not in VERIFIER_MODES:
+        raise LocalMlError(
+            f"unknown verifier mode {mode!r}; expected one of {', '.join(VERIFIER_MODES)}"
+        )
+    if selected == "none":
+        return ResolvedVerifier(verifier=None, label="none")
+
+    if selected == "reader":
+        if reader is None:
+            raise LocalMlUnavailable("reader verifier requested but no --reader-url is configured")
+        try:
+            caps = reader.capabilities()
+        except ConversionError as error:
+            raise LocalMlUnavailable(
+                f"reader verifier requested but reader capabilities failed: {error}"
+            ) from error
+        if not caps.unified or not caps.verify:
+            raise LocalMlUnavailable(
+                f"reader at {reader.shown} does not advertise the 'verify' feature"
+            )
+        adapter = ReaderNliVerifier(reader, model_id=caps.versions.get("verify"))
+        return ResolvedVerifier(verifier=adapter, label=adapter.backend_label)
+
+    if selected == "local-ml":
+        if not local_ml_available():
+            raise LocalMlUnavailable(
+                f"local-ml verifier requested but optional dependencies are missing: "
+                f"install {LOCAL_ML_EXTRA}"
+            )
+        local_ver = DebertaXsmallOnnxVerifier(local_files_only=False)
+        return ResolvedVerifier(verifier=local_ver, label=local_ver.backend_label)
+
+    # mode == "auto": reader (if configured & capable) -> cached local-ml -> none.
+    reader_note = ""
+    if reader is not None:
+        try:
+            auto_caps = reader.capabilities()
+        except ConversionError as error:
+            reader_note = f"reader unavailable: {error}"
+        else:
+            if auto_caps.unified and auto_caps.verify:
+                adapter = ReaderNliVerifier(reader, model_id=auto_caps.versions.get("verify"))
+                return ResolvedVerifier(
+                    verifier=adapter,
+                    label=adapter.backend_label,
+                    fallback_errors=(LocalMlError,),
+                )
+            reader_note = f"reader at {reader.shown} does not advertise verify"
+
+    if local_ml_available():
+        cached, cache_note = _local_verify_weights_cached()
+        if cached:
+            local_ver = DebertaXsmallOnnxVerifier(local_files_only=True)
+            return ResolvedVerifier(
+                verifier=local_ver,
+                label=local_ver.backend_label,
+                note=reader_note,
+                fallback_errors=(LocalMlError, ImportError),
+            )
+        notes = "; ".join(part for part in (reader_note, cache_note) if part)
+        return ResolvedVerifier(verifier=None, label="none", note=notes)
+
+    return ResolvedVerifier(verifier=None, label="none", note=reader_note)
