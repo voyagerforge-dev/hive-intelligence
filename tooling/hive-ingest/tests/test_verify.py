@@ -1191,6 +1191,27 @@ def test_client_cards_need_shared_records_only_when_they_cite_them(tmp_path: Pat
     with pytest.raises(VerifyError, match="--records"):
         verify_corpus_cards(root, prefix="clients/acme/", verifier_mode="none")
 
+    c.memory(
+        root,
+        "clients/acme/memory/m03-stale-anchor",
+        "Uses `ACME_CUSTOM_HOOK`.\n",
+        title="Stale Anchor",
+        sources=[f"{acme_cite}#stale-anchor"],
+    )
+    c.memory(
+        root,
+        "clients/acme/memory/m04-stale-version",
+        "Uses `ACME_CUSTOM_HOOK`.\n",
+        title="Stale Version",
+        sources=["acme/doc/site-config@v9"],
+    )
+    for card_id in ("m03-stale-anchor", "m04-stale-version"):
+        report = verify_corpus_cards(
+            root, cards=[f"clients/acme/memory/{card_id}"], verifier_mode="none"
+        )
+        assert report["counts_by_kind"]["unresolved_citation"] == 1
+        assert report["blocking_count"] == 0
+
 
 def test_exact_id_gate_skips_fenced_code_but_blocks_invented_prose_identifiers(tmp_path: Path):
     root = tmp_path / "corpus"

@@ -1210,7 +1210,7 @@ def verify_corpus_cards(
                 if record_id.anchor is not None:
                     element = version.element(record_id.anchor)
             except (Unresolved, RecordError) as error:
-                if isinstance(error, Unresolved):
+                if isinstance(error, Unresolved) and not library.versions(record_id):
                     _require_shared_records(root, resolved_records)
                 findings.append({
                     "severity": "warn",
