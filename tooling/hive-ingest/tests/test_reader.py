@@ -19,7 +19,7 @@ from hiveingest.docling import (
     LocalDocling,
 )
 from hiveingest.jobs import JobStore
-from hiveingest.reader import Capabilities, FeatureUnavailableError, NliScore, ReaderClient
+from hiveingest.reader import Capabilities, FeatureUnavailableError, ReaderClient
 from hiveingest.server import build_server
 from tests.doclingjson import Doc
 from tests.fake_docling import FakeServe, fake_local, serving
@@ -439,7 +439,10 @@ def test_reader_embed_texts_and_verify_pairs_batch_and_authenticate():
     scores = client.verify_pairs([(f"p{i}", f"h{i}") for i in range(130)])
     assert len(scores) == 130
     assert verify_batches == [128, 2]
-    assert scores[0] == NliScore(entailment=0.91, neutral=0.06, contradiction=0.03)
+    assert scores[0].entailment == 0.91
+    assert scores[0].neutral == 0.06
+    assert scores[0].contradiction == 0.03
+    assert scores[0].not_entailment == pytest.approx(0.09)
     assert set(seen_keys) == {"ml-secret"}
 
 

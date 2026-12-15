@@ -67,15 +67,22 @@ class FeatureUnavailableError(ConversionError):
 
 @dataclass(frozen=True)
 class NliScore:
-    """Calibrated NLI probability triple for one `(premise, hypothesis)` pair."""
+    """NLI probabilities for one `(premise, hypothesis)` pair.
+
+    A 3-class model fills every field and `not_entailment == neutral + contradiction`. A
+    2-class `entailment` / `not_entailment` model leaves `neutral` and `contradiction` as `None`:
+    it cannot tell an unrelated pair from a contradicting one.
+    """
 
     entailment: float
-    neutral: float
-    contradiction: float
+    not_entailment: float
+    neutral: float | None = None
+    contradiction: float | None = None
 
-    def to_dict(self) -> dict[str, float]:
+    def to_dict(self) -> dict[str, float | None]:
         return {
             "entailment": self.entailment,
+            "not_entailment": self.not_entailment,
             "neutral": self.neutral,
             "contradiction": self.contradiction,
         }
@@ -584,6 +591,7 @@ class ReaderClient(DoclingServe):
                     scores.append(
                         NliScore(
                             entailment=parsed["entailment"],
+                            not_entailment=parsed["neutral"] + parsed["contradiction"],
                             neutral=parsed["neutral"],
                             contradiction=parsed["contradiction"],
                         )

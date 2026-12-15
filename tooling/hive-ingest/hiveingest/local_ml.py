@@ -3,8 +3,7 @@
 The base `vf-hive-ingest` distribution stays free of ML runtimes and weights. Install the optional
 `vf-hive-ingest[local-ml]` extra (`onnxruntime`, `tokenizers`, `huggingface-hub`, `numpy`) to run
 `BAAI/bge-small-en-v1.5` (MIT) and `MoritzLaurer/DeBERTa-v3-xsmall-mnli-fever-anli-ling-binary`
-(MIT, int8 ONNX) locally on CPU, or point at a `hive-reader` v1.1 service via `--reader-url` /
-`HIVE_READER_URL`.
+(MIT, int8 ONNX) locally on CPU, or point at a `hive-reader` v1.1 service via `--reader-url`.
 
 Zero-embeddings invariant: embedders return transient float vectors in RAM only; nothing here
 persists vectors to disk.
@@ -14,22 +13,20 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
-import os
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from hiveingest.docling import ConversionError, ConverterUnavailable
+from hiveingest.docling import ConversionError
 from hiveingest.placement.split import Embedder
-from hiveingest.reader import Capabilities, FeatureUnavailableError, NliScore, ReaderClient
+from hiveingest.reader import FeatureUnavailableError, NliScore, ReaderClient
 
 LOCAL_ML_EXTRA = "vf-hive-ingest[local-ml]"
 LOCAL_ML_PACKAGES = ("onnxruntime", "tokenizers", "huggingface_hub", "numpy")
 
 EMBEDDER_MODES = ("auto", "reader", "local-ml", "tfidf")
-VERIFIER_MODES = ("auto", "reader", "local-ml")
 
 DEFAULT_EMBED_REPO = "BAAI/bge-small-en-v1.5"
 DEFAULT_EMBED_REVISION = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
@@ -117,10 +114,12 @@ def map_nli_logits(
     logits: Sequence[float],
     id2label: Mapping[int | str, str],
 ) -> NliScore:
-    """Map raw NLI logits into a calibrated `NliScore` using dynamic `id2label` lookup.
+    """Map raw NLI logits into an `NliScore` using dynamic `id2label` lookup.
 
-    Supports both 3-class MNLI (`entailment`, `neutral`, `contradiction` in any index order)
-    and 2-class binary models (`entailment`, `not_entailment` in any index order).
+    A 3-class MNLI model fills `entailment`, `neutral`, `contradiction` and sets
+    `not_entailment` to `neutral + contradiction`. A 2-class `entailment` / `not_entailment`
+    model fills only those two fields and leaves `neutral` and `contradiction` as `None`,
+    because a binary model cannot tell an unrelated pair from a contradicting one.
     """
     probs = _softmax(logits)
     entailment: float | None = None
@@ -142,15 +141,12 @@ def map_nli_logits(
     if entailment is not None and neutral is not None and contradiction is not None:
         return NliScore(
             entailment=entailment,
+            not_entailment=neutral + contradiction,
             neutral=neutral,
             contradiction=contradiction,
         )
     if entailment is not None and not_entailment is not None and len(probs) == 2:
-        return NliScore(
-            entailment=entailment,
-            neutral=0.0,
-            contradiction=not_entailment,
-        )
+        return NliScore(entailment=entailment, not_entailment=not_entailment)
     raise LocalMlError(
         f"unsupported NLI id2label mapping for {len(probs)} logits: {dict(id2label)!r}"
     )
@@ -202,35 +198,11 @@ def _local_ml_failures(what: str) -> Iterator[None]:
         raise LocalMlError(f"{what} failed: {type(error).__name__}: {error}") from error
 
 
-def _resolve_model_file(
-    *,
-    repo_id: str,
-    revision: str,
-    filename: str,
-    model_dir: Path | None,
-    cache_dir: Path | None,
-    local_files_only: bool,
-) -> Path:
-    if model_dir is not None:
-        direct = model_dir / filename
-        if direct.is_file():
-            return direct
-        basename = model_dir / Path(filename).name
-        if basename.is_file():
-            return basename
-        raise LocalMlUnavailable(
-            f"missing {filename!r} in local model directory {str(model_dir)!r}"
-        )
+def _resolve_model_file(*, repo_id: str, revision: str, filename: str) -> Path:
     from huggingface_hub import hf_hub_download
 
     try:
-        downloaded = hf_hub_download(
-            repo_id=repo_id,
-            filename=filename,
-            revision=revision,
-            cache_dir=str(cache_dir) if cache_dir is not None else None,
-            local_files_only=local_files_only,
-        )
+        downloaded = hf_hub_download(repo_id=repo_id, filename=filename, revision=revision)
     except Exception as error:
         raise LocalMlUnavailable(
             f"could not load {repo_id} ({filename}): {type(error).__name__}: {error}"
@@ -320,9 +292,6 @@ class BgeSmallOnnxEmbedder:
         revision: str = DEFAULT_EMBED_REVISION,
         onnx_file: str = DEFAULT_EMBED_ONNX,
         tokenizer_file: str = DEFAULT_EMBED_TOKENIZER,
-        model_dir: Path | None = None,
-        cache_dir: Path | None = None,
-        local_files_only: bool = False,
         max_length: int = DEFAULT_MAX_LENGTH,
         batch_size: int = DEFAULT_EMBED_BATCH_SIZE,
         session: Any = None,
@@ -332,9 +301,6 @@ class BgeSmallOnnxEmbedder:
         self.revision = revision
         self.onnx_file = onnx_file
         self.tokenizer_file = tokenizer_file
-        self.model_dir = model_dir
-        self.cache_dir = cache_dir
-        self.local_files_only = local_files_only
         self.max_length = max_length
         self.batch_size = max(1, batch_size)
         self._session = session
@@ -358,17 +324,11 @@ class BgeSmallOnnxEmbedder:
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.onnx_file,
-            model_dir=self.model_dir,
-            cache_dir=self.cache_dir,
-            local_files_only=self.local_files_only,
         )
         tok_path = _resolve_model_file(
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.tokenizer_file,
-            model_dir=self.model_dir,
-            cache_dir=self.cache_dir,
-            local_files_only=self.local_files_only,
         )
         tokenizer = Tokenizer.from_file(str(tok_path))
         tokenizer.enable_truncation(max_length=self.max_length)
@@ -417,9 +377,6 @@ class DebertaXsmallOnnxVerifier:
         onnx_file: str = DEFAULT_VERIFY_ONNX,
         tokenizer_file: str = DEFAULT_VERIFY_TOKENIZER,
         config_file: str = DEFAULT_VERIFY_CONFIG,
-        model_dir: Path | None = None,
-        cache_dir: Path | None = None,
-        local_files_only: bool = False,
         max_length: int = DEFAULT_MAX_LENGTH,
         batch_size: int = DEFAULT_VERIFY_BATCH_SIZE,
         session: Any = None,
@@ -431,9 +388,6 @@ class DebertaXsmallOnnxVerifier:
         self.onnx_file = onnx_file
         self.tokenizer_file = tokenizer_file
         self.config_file = config_file
-        self.model_dir = model_dir
-        self.cache_dir = cache_dir
-        self.local_files_only = local_files_only
         self.max_length = max_length
         self.batch_size = max(1, batch_size)
         self._session = session
@@ -458,25 +412,16 @@ class DebertaXsmallOnnxVerifier:
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.onnx_file,
-            model_dir=self.model_dir,
-            cache_dir=self.cache_dir,
-            local_files_only=self.local_files_only,
         )
         tok_path = _resolve_model_file(
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.tokenizer_file,
-            model_dir=self.model_dir,
-            cache_dir=self.cache_dir,
-            local_files_only=self.local_files_only,
         )
         cfg_path = _resolve_model_file(
             repo_id=self.model_id,
             revision=self.revision,
             filename=self.config_file,
-            model_dir=self.model_dir,
-            cache_dir=self.cache_dir,
-            local_files_only=self.local_files_only,
         )
         config_data = json.loads(cfg_path.read_text(encoding="utf-8"))
         id2label = config_data.get("id2label")
@@ -519,57 +464,14 @@ class DebertaXsmallOnnxVerifier:
 # -- Factory helpers -----------------------------------------------------------------------------
 
 
-def _build_reader_client(
-    *,
-    reader: ReaderClient | None,
-    reader_url: str | None,
-    reader_api_key: str | None,
-    reader_api_key_file: str | Path | None,
-) -> ReaderClient | None:
-    if reader is not None:
-        return reader
-    url = (reader_url if reader_url is not None else os.environ.get("HIVE_READER_URL", "")).strip()
-    if not url:
-        return None
-    key = reader_api_key
-    if key is None:
-        key_file_raw = (
-            str(reader_api_key_file)
-            if reader_api_key_file is not None
-            else os.environ.get("HIVE_READER_API_KEY_FILE", "")
-        ).strip()
-        if key_file_raw:
-            try:
-                key = Path(key_file_raw).expanduser().read_text(encoding="utf-8").strip()
-            except (OSError, UnicodeDecodeError) as error:
-                raise LocalMlUnavailable(
-                    f"HIVE_READER_API_KEY_FILE {key_file_raw!r} cannot be read: {error}"
-                ) from error
-            if not key:
-                raise LocalMlUnavailable(f"HIVE_READER_API_KEY_FILE {key_file_raw!r} is empty")
-    try:
-        return ReaderClient(url, key)
-    except ConverterUnavailable as error:
-        raise LocalMlUnavailable(str(error)) from error
-
-
-def resolve_embedder(
-    mode: str = "auto",
-    *,
-    reader: ReaderClient | None = None,
-    reader_url: str | None = None,
-    reader_api_key: str | None = None,
-    reader_api_key_file: str | Path | None = None,
-    model_dir: Path | None = None,
-    cache_dir: Path | None = None,
-    local_files_only: bool = False,
-) -> ResolvedEmbedder:
+def resolve_embedder(mode: str = "auto", *, reader: ReaderClient | None = None) -> ResolvedEmbedder:
     """Resolve an embedder backend (`auto`, `reader`, `local-ml`, or `tfidf`).
 
+    `reader` is the client built from `--reader-url`; it is `None` when no reader is configured.
     Explicit modes (`reader`, `local-ml`) fail clearly when unavailable, at resolution and at
     embed time. `auto` resolves `reader` -> `local-ml` -> deterministic `tfidf`, and its result
     names `LocalMlError` in `fallback_errors` so a backend that fails at embed time degrades to
-    TF-IDF instead of aborting the plan.
+    TF-IDF instead of aborting the plan. When a configured reader is skipped, the label says why.
     """
     selected = mode.strip().lower()
     if selected not in EMBEDDER_MODES:
@@ -580,27 +482,19 @@ def resolve_embedder(
         return ResolvedEmbedder(embedder=None, label="tfidf")
 
     if selected == "reader":
-        client = _build_reader_client(
-            reader=reader,
-            reader_url=reader_url,
-            reader_api_key=reader_api_key,
-            reader_api_key_file=reader_api_key_file,
-        )
-        if client is None:
-            raise LocalMlUnavailable(
-                "reader embedder requested but no --reader-url or HIVE_READER_URL is configured"
-            )
+        if reader is None:
+            raise LocalMlUnavailable("reader embedder requested but no --reader-url is configured")
         try:
-            caps = client.capabilities()
+            caps = reader.capabilities()
         except ConversionError as error:
             raise LocalMlUnavailable(
                 f"reader embedder requested but reader capabilities failed: {error}"
             ) from error
         if not caps.unified or not caps.embed:
             raise LocalMlUnavailable(
-                f"reader at {client.shown} does not advertise the 'embed' feature"
+                f"reader at {reader.shown} does not advertise the 'embed' feature"
             )
-        adapter = ReaderEmbedder(client, model_id=caps.versions.get("embed"))
+        adapter = ReaderEmbedder(reader, model_id=caps.versions.get("embed"))
         return ResolvedEmbedder(embedder=adapter, label=adapter.backend_label)
 
     if selected == "local-ml":
@@ -609,45 +503,28 @@ def resolve_embedder(
                 f"local-ml embedder requested but optional dependencies are missing: "
                 f"install {LOCAL_ML_EXTRA}"
             )
-        local_emb = BgeSmallOnnxEmbedder(
-            model_dir=model_dir,
-            cache_dir=cache_dir,
-            local_files_only=local_files_only,
-        )
+        local_emb = BgeSmallOnnxEmbedder()
         return ResolvedEmbedder(embedder=local_emb, label=local_emb.backend_label)
 
     # mode == "auto": reader (if configured & capable) -> local-ml (if installed) -> tfidf.
     reader_note = ""
-    auto_client: ReaderClient | None = None
-    try:
-        auto_client = _build_reader_client(
-            reader=reader,
-            reader_url=reader_url,
-            reader_api_key=reader_api_key,
-            reader_api_key_file=reader_api_key_file,
-        )
-    except LocalMlUnavailable as error:
-        reader_note = f" (reader unavailable: {error})"
-    if auto_client is not None:
+    if reader is not None:
         try:
-            auto_caps = auto_client.capabilities()
+            auto_caps = reader.capabilities()
         except ConversionError as error:
             reader_note = f" (reader unavailable: {error})"
         else:
             if auto_caps.unified and auto_caps.embed:
-                adapter = ReaderEmbedder(auto_client, model_id=auto_caps.versions.get("embed"))
+                adapter = ReaderEmbedder(reader, model_id=auto_caps.versions.get("embed"))
                 return ResolvedEmbedder(
                     embedder=adapter,
                     label=adapter.backend_label,
                     fallback_errors=(LocalMlError,),
                 )
+            reader_note = f" (reader at {reader.shown} does not advertise embed)"
 
     if local_ml_available():
-        local_emb = BgeSmallOnnxEmbedder(
-            model_dir=model_dir,
-            cache_dir=cache_dir,
-            local_files_only=local_files_only,
-        )
+        local_emb = BgeSmallOnnxEmbedder()
         return ResolvedEmbedder(
             embedder=local_emb,
             label=f"{local_emb.backend_label}{reader_note}",
@@ -655,89 +532,3 @@ def resolve_embedder(
         )
 
     return ResolvedEmbedder(embedder=None, label=f"tfidf{reader_note}")
-
-
-def resolve_verifier(
-    mode: str = "auto",
-    *,
-    reader: ReaderClient | None = None,
-    reader_url: str | None = None,
-    reader_api_key: str | None = None,
-    reader_api_key_file: str | Path | None = None,
-    model_dir: Path | None = None,
-    cache_dir: Path | None = None,
-    local_files_only: bool = False,
-) -> NliVerifier | None:
-    """Resolve an `NliVerifier` backend (`auto`, `reader`, or `local-ml`).
-
-    Explicit modes (`reader`, `local-ml`) raise `LocalMlUnavailable` when unavailable; `auto`
-    resolves `reader` -> `local-ml` -> `None`.
-    """
-    selected = mode.strip().lower()
-    if selected not in VERIFIER_MODES:
-        raise LocalMlError(
-            f"unknown verifier mode {mode!r}; expected one of {', '.join(VERIFIER_MODES)}"
-        )
-
-    if selected == "reader":
-        client = _build_reader_client(
-            reader=reader,
-            reader_url=reader_url,
-            reader_api_key=reader_api_key,
-            reader_api_key_file=reader_api_key_file,
-        )
-        if client is None:
-            raise LocalMlUnavailable(
-                "reader verifier requested but no --reader-url or HIVE_READER_URL is configured"
-            )
-        try:
-            caps = client.capabilities()
-        except ConversionError as error:
-            raise LocalMlUnavailable(
-                f"reader verifier requested but reader capabilities failed: {error}"
-            ) from error
-        if not caps.unified or not caps.verify:
-            raise LocalMlUnavailable(
-                f"reader at {client.shown} does not advertise the 'verify' feature"
-            )
-        return ReaderNliVerifier(client, model_id=caps.versions.get("verify"))
-
-    if selected == "local-ml":
-        if not local_ml_available():
-            raise LocalMlUnavailable(
-                f"local-ml verifier requested but optional dependencies are missing: "
-                f"install {LOCAL_ML_EXTRA}"
-            )
-        return DebertaXsmallOnnxVerifier(
-            model_dir=model_dir,
-            cache_dir=cache_dir,
-            local_files_only=local_files_only,
-        )
-
-    # mode == "auto": reader (if configured & capable) -> local-ml (if installed) -> None.
-    try:
-        client = _build_reader_client(
-            reader=reader,
-            reader_url=reader_url,
-            reader_api_key=reader_api_key,
-            reader_api_key_file=reader_api_key_file,
-        )
-    except LocalMlUnavailable:
-        client = None
-    if client is not None:
-        auto_caps: Capabilities | None = None
-        try:
-            auto_caps = client.capabilities()
-        except ConversionError:
-            auto_caps = None
-        if auto_caps is not None and auto_caps.unified and auto_caps.verify:
-            return ReaderNliVerifier(client, model_id=auto_caps.versions.get("verify"))
-
-    if local_ml_available():
-        return DebertaXsmallOnnxVerifier(
-            model_dir=model_dir,
-            cache_dir=cache_dir,
-            local_files_only=local_files_only,
-        )
-
-    return None

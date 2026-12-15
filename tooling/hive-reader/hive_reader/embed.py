@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .models import EMBED, resolve_model_source
+from .models import EMBED
 
 MODEL = EMBED.version
 MAX_LENGTH = 512
@@ -44,13 +44,12 @@ class TextEmbedder:
         hub_cache: Path,
         need_mib: int = EMBED.vram_mib,
         *,
-        model_id: str | None = None,
         device: str = "cuda",
         max_length: int = MAX_LENGTH,
         batch_size: int = DEFAULT_BATCH_SIZE,
     ):
-        self.hub_cache = hub_cache
-        self.source, self.model_id = resolve_model_source(EMBED, model_id, hub_cache)
+        self.path = EMBED.snapshot(hub_cache)
+        self.model_id = EMBED.version
         self.need_mib = need_mib
         self.device = device
         self.max_length = max_length
@@ -67,11 +66,8 @@ class TextEmbedder:
         from transformers import AutoModel, AutoTokenizer
 
         dtype = torch.float16 if self.device.startswith("cuda") else torch.float32
-        extra: dict[str, Any] = {}
-        if not isinstance(self.source, Path):
-            extra["cache_dir"] = str(self.hub_cache)
-        tokenizer = AutoTokenizer.from_pretrained(self.source, **extra)
-        model = AutoModel.from_pretrained(self.source, dtype=dtype, **extra).to(self.device).eval()
+        tokenizer = AutoTokenizer.from_pretrained(self.path)
+        model = AutoModel.from_pretrained(self.path, dtype=dtype).to(self.device).eval()
         self._tokenizer, self._model = tokenizer, model
 
     def _unload(self) -> None:

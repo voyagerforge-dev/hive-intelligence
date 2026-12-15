@@ -12,10 +12,6 @@ ENV HF_HUB_OFFLINE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# DeBERTa-v3 tokenizers require sentencepiece and protobuf if falling back from tokenizer.json.
-RUN python3 -c "import sentencepiece, google.protobuf" 2>/dev/null \
-    || pip install --no-cache-dir "sentencepiece>=0.2,<1" "protobuf>=4,<7"
-
 # A fresh named volume copies the ownership of the folder it mounts over, so the
 # unprivileged user can write the models into it.
 RUN groupadd --gid 1001 hive-reader \

@@ -13,11 +13,6 @@ def _float(name: str, default: float) -> float:
     return float(os.environ.get(name, default))
 
 
-def _str(name: str, default: str) -> str:
-    value = os.environ.get(name, "").strip()
-    return value or default
-
-
 @dataclass(frozen=True)
 class Settings:
     hub_cache: Path
@@ -36,18 +31,12 @@ class Settings:
     vlm_start_need_mib: int
     embed_need_mib: int
     verify_need_mib: int
-    embed_model: str
-    verify_model: str
     gpu_wait_s: float
     max_upload_bytes: int
 
     @classmethod
     def from_env(cls) -> Settings:
-        cache_raw = (
-            os.environ.get("HIVE_READER_HUB_CACHE", "").strip()
-            or os.environ.get("HIVE_READER_MODELS_DIR", "").strip()
-            or "/models/hub"
-        )
+        cache_raw = os.environ.get("HIVE_READER_HUB_CACHE", "").strip() or "/models/hub"
         return cls(
             hub_cache=Path(cache_raw),
             docling_url=os.environ.get("HIVE_READER_DOCLING_URL", "http://docling:5001"),
@@ -64,8 +53,6 @@ class Settings:
             vlm_start_need_mib=int(os.environ.get("HIVE_READER_VLM_START_NEED_MIB", 4600)),
             embed_need_mib=int(os.environ.get("HIVE_READER_EMBED_NEED_MIB", EMBED.vram_mib)),
             verify_need_mib=int(os.environ.get("HIVE_READER_VERIFY_NEED_MIB", VERIFY.vram_mib)),
-            embed_model=_str("HIVE_READER_EMBED_MODEL", EMBED.repo),
-            verify_model=_str("HIVE_READER_VERIFY_MODEL", VERIFY.repo),
             gpu_wait_s=_float("HIVE_READER_GPU_WAIT_SECONDS", 120),
             max_upload_bytes=int(os.environ.get("HIVE_READER_MAX_PICTURE_BYTES", 40 * 2**20)),
         )

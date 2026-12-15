@@ -129,8 +129,19 @@ The base `vf-hive-ingest` install includes zero ML runtimes or model weights. In
 `vf-hive-ingest[local-ml]` (`onnxruntime`, `tokenizers`, `huggingface-hub`, `numpy`) for CPU-only
 ONNX text embeddings (`BAAI/bge-small-en-v1.5`, MIT) and NLI verification
 (`MoritzLaurer/DeBERTa-v3-xsmall-mnli-fever-anli-ling-binary`, MIT, int8 ONNX), or point at
-`hive-reader` with `--reader-url` / `HIVE_READER_URL`. Embeddings exist only in RAM during
-`plan-splits` and are never written to disk.
+`hive-reader` with `--reader-url`. Embeddings exist only in RAM during `plan-splits` and are
+never written to disk.
+
+An `NliScore` carries `entailment` and `not_entailment`. A 3-class model (the `hive-reader`
+backend) also fills `neutral` and `contradiction`, and `not_entailment` is their sum. The binary
+xsmall model fills only `entailment` and `not_entailment`, and leaves `neutral` and
+`contradiction` as `None`, because it cannot tell an unrelated pair from a contradicting one.
+`hive-reader` refuses a verify model that is not 3-class.
+
+With `--embedder auto`, the `embedder` label of the plan names the backend that ran. If a
+configured reader is skipped, the label says why, for example
+`tfidf (reader at <url> does not advertise embed)`. If the chosen backend fails while planning,
+the run falls back to TF-IDF and the label reads `tfidf (fell back from <backend>: <error>)`.
 
 ### The Jev key
 

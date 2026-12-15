@@ -37,11 +37,7 @@ def serve(settings: Settings) -> int:
     from .verify import TextVerifier
     from .vlm import VlmServer
 
-    gone = models.missing(
-        settings.hub_cache,
-        embed_model=settings.embed_model,
-        verify_model=settings.verify_model,
-    )
+    gone = models.missing(settings.hub_cache)
     if gone:
         print("Refusing to start: these pinned model files are not in the volume. Run "
               "`docker compose run --rm hive-reader fetch-models` first:", file=sys.stderr)
@@ -54,18 +50,8 @@ def serve(settings: Settings) -> int:
     vlm = VlmServer(settings.hub_cache, settings.vlm_need_mib, settings.vlm_start_need_mib,
                     settings.vlm_port,
                     settings.vlm_gpu_memory_utilization, settings.vlm_start_timeout_s)
-    embed = TextEmbedder(
-        settings.hub_cache,
-        settings.embed_need_mib,
-        model_id=settings.embed_model,
-        device=torch_device,
-    )
-    verify = TextVerifier(
-        settings.hub_cache,
-        settings.verify_need_mib,
-        model_id=settings.verify_model,
-        device=torch_device,
-    )
+    embed = TextEmbedder(settings.hub_cache, settings.embed_need_mib, device=torch_device)
+    verify = TextVerifier(settings.hub_cache, settings.verify_need_mib, device=torch_device)
     arbiter = Arbiter(
         [clip, layout, vlm, embed, verify],
         conflicts=CONFLICTS,
@@ -104,11 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         models.fetch(settings.hub_cache)
         args.command = "check-models"
     if args.command == "check-models":
-        gone = models.missing(
-            settings.hub_cache,
-            embed_model=settings.embed_model,
-            verify_model=settings.verify_model,
-        )
+        gone = models.missing(settings.hub_cache)
         for model in models.ALL:
             print(f"{model.version}: {model.snapshot(settings.hub_cache)}")
         if gone:

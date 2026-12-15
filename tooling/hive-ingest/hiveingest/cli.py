@@ -361,11 +361,7 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
             configured = _configured_reader(args).serve
             if isinstance(configured, ReaderClient):
                 reader_client = configured
-        resolved = resolve_embedder(
-            args.embedder,
-            reader=reader_client,
-            reader_api_key_file=args.reader_api_key_file,
-        )
+        resolved = resolve_embedder(args.embedder, reader=reader_client)
         return plan_corpus_splits(
             args.corpus,
             scope=args.scope,

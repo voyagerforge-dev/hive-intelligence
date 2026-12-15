@@ -102,6 +102,7 @@ def _install_fake_ml(
             cls, _source: Any, *, dtype: Any = None, **_kwargs: Any
         ) -> FakeAutoModel:
             state["embed_dtype"] = dtype
+            state.setdefault("sources", []).append(_source)
             return cls()
 
         def to(self, _device: str) -> FakeAutoModel:
@@ -129,6 +130,7 @@ def _install_fake_ml(
             cls, _source: Any, *, dtype: Any = None, **_kwargs: Any
         ) -> FakeSeqClsModel:
             state["verify_dtype"] = dtype
+            state.setdefault("sources", []).append(_source)
             return cls()
 
         def to(self, _device: str) -> FakeSeqClsModel:
@@ -211,8 +213,6 @@ def test_text_embedder_uses_fp32_on_cpu(tmp_path: Path, monkeypatch: pytest.Monk
         ({0: "entailment", 1: "neutral", 2: "contradiction"}, [4.0, 0.0, -2.0], "entailment"),
         ({0: "CONTRADICTION", 1: "NEUTRAL", 2: "ENTAILMENT"}, [4.0, 0.0, -2.0], "contradiction"),
         ({"0": "Neutral", "1": "Contradiction", "2": "Entailment"}, [-1.0, 0.0, 5.0], "entailment"),
-        ({"0": "entailment", "1": "not_entailment"}, [3.0, -3.0], "entailment"),
-        ({"0": "NOT_ENTAILMENT", "1": "ENTAILMENT"}, [3.0, -3.0], "contradiction"),
     ],
 )
 def test_map_nli_logits_reads_id2label_dynamically(
@@ -226,9 +226,20 @@ def test_map_nli_logits_reads_id2label_dynamically(
     assert max(scores, key=lambda key: scores[key]) == winner
 
 
-def test_map_nli_logits_rejects_unknown_labels():
-    with pytest.raises(ValueError, match="unsupported NLI id2label"):
-        verify.map_nli_logits([1.0, 2.0], {0: "positive", 1: "negative"})
+@pytest.mark.parametrize(
+    ("id2label", "logits"),
+    [
+        ({0: "positive", 1: "negative"}, [1.0, 2.0]),
+        ({0: "entailment", 1: "not_entailment"}, [3.0, -3.0]),
+        ({"0": "NOT_ENTAILMENT", "1": "ENTAILMENT"}, [3.0, -3.0]),
+        ({0: "entailment", 1: "neutral", 2: "neutral"}, [1.0, 2.0, 3.0]),
+    ],
+)
+def test_map_nli_logits_refuses_models_that_are_not_three_class_nli(
+    id2label: dict[int | str, str], logits: list[float]
+):
+    with pytest.raises(ValueError, match="3-class"):
+        verify.map_nli_logits(logits, id2label)
 
 
 def test_text_verifier_batches_and_uses_model_id2label(
@@ -257,9 +268,20 @@ def test_text_verifier_batches_and_uses_model_id2label(
     assert state["verify_max_lengths"] == [512, 512]
     assert state["empty_cache_calls"] == 1
     assert result["model"] == models.VERIFY.version
+    assert state["sources"] == [models.VERIFY.snapshot(tmp_path)]
     assert result["scores"][0]["contradiction"] > 0.98
     assert result["scores"][1]["entailment"] > 0.98
     assert result["scores"][2]["neutral"] > 0.98
+
+
+def test_text_embedder_loads_only_the_pinned_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    state = _install_fake_ml(monkeypatch, embed_outputs=[[[1.0, 0.0]]])
+    resident = embed.TextEmbedder(tmp_path, device="cpu")
+    asyncio.run(resident.load())
+    assert state["sources"] == [models.EMBED.snapshot(tmp_path)]
+    assert resident.model_id == models.EMBED.version
 
 
 def test_models_and_settings_register_embed_and_verify(
@@ -272,9 +294,6 @@ def test_models_and_settings_register_embed_and_verify(
 
     for var in (
         "HIVE_READER_HUB_CACHE",
-        "HIVE_READER_MODELS_DIR",
-        "HIVE_READER_EMBED_MODEL",
-        "HIVE_READER_VERIFY_MODEL",
         "HIVE_READER_EMBED_NEED_MIB",
         "HIVE_READER_VERIFY_NEED_MIB",
         "HIVE_READER_IDLE_UNLOAD_SECONDS",
@@ -282,13 +301,13 @@ def test_models_and_settings_register_embed_and_verify(
         monkeypatch.delenv(var, raising=False)
 
     defaults = Settings.from_env()
-    assert defaults.embed_model == "BAAI/bge-small-en-v1.5"
-    assert defaults.verify_model == "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
     assert defaults.idle_unload_s == 15.0
+    assert defaults.hub_cache == Path("/models/hub")
 
-    monkeypatch.setenv("HIVE_READER_MODELS_DIR", str(tmp_path))
-    monkeypatch.setenv("HIVE_READER_EMBED_MODEL", "custom/embed-model")
-    monkeypatch.setenv("HIVE_READER_VERIFY_MODEL", str(tmp_path))
+    monkeypatch.setenv("HIVE_READER_HUB_CACHE", "  ")
+    assert Settings.from_env().hub_cache == Path("/models/hub")
+
+    monkeypatch.setenv("HIVE_READER_HUB_CACHE", str(tmp_path))
     monkeypatch.setenv("HIVE_READER_IDLE_UNLOAD_SECONDS", "20")
     monkeypatch.setenv("HIVE_READER_EMBED_NEED_MIB", "1234")
     monkeypatch.setenv("HIVE_READER_VERIFY_NEED_MIB", "4321")
@@ -296,13 +315,16 @@ def test_models_and_settings_register_embed_and_verify(
     assert custom.embed_need_mib == 1234
     assert custom.verify_need_mib == 4321
     assert custom.hub_cache == tmp_path
-    assert custom.embed_model == "custom/embed-model"
-    assert custom.verify_model == str(tmp_path)
     assert custom.idle_unload_s == 20.0
 
-    # Custom overrides skip the default pinned snapshot checks for embed/verify.
-    absent = models.missing(
-        tmp_path, embed_model=custom.embed_model, verify_model=custom.verify_model
-    )
-    assert not any(models.EMBED.repo in item for item in absent)
-    assert not any(models.VERIFY.repo in item for item in absent)
+
+def test_missing_names_every_absent_pinned_embed_and_verify_file(tmp_path: Path):
+    absent = models.missing(tmp_path)
+    for model in (models.EMBED, models.VERIFY):
+        for name in model.files:
+            assert f"{model.version}/{name}" in absent
+    snapshot = models.EMBED.snapshot(tmp_path)
+    snapshot.mkdir(parents=True)
+    for name in models.EMBED.files:
+        (snapshot / name).write_text("x")
+    assert not any(item.startswith(models.EMBED.version) for item in models.missing(tmp_path))

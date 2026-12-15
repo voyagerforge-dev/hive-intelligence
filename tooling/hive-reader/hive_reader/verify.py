@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .models import VERIFY, resolve_model_source
+from .models import VERIFY
 
 MODEL = VERIFY.version
 MAX_LENGTH = 512
@@ -21,7 +21,6 @@ MAX_TOTAL_CHARS = 512_000
 _ENTAILMENT_LABELS = frozenset({"entailment", "entail", "entailed"})
 _NEUTRAL_LABELS = frozenset({"neutral"})
 _CONTRADICTION_LABELS = frozenset({"contradiction", "contradict", "contradicted"})
-_NOT_ENTAILMENT_LABELS = frozenset({"not_entailment", "non_entailment", "not_entailed"})
 
 
 def softmax(logits: Sequence[float]) -> list[float]:
@@ -52,43 +51,27 @@ def map_nli_logits(
     logits: Sequence[float],
     id2label: Mapping[int | str, str],
 ) -> dict[str, float]:
-    """Convert raw NLI logits into calibrated `{entailment, neutral, contradiction}` scores.
+    """Convert raw NLI logits into `{entailment, neutral, contradiction}` probabilities.
 
-    Reads class positions dynamically from `id2label` (case-insensitive) and supports both
-    3-class MNLI models and 2-class `entailment` / `not_entailment` models.
+    Reads class positions dynamically from `id2label` (case-insensitive). Only 3-class MNLI
+    models are supported: a model without all three labels is refused, never remapped.
     """
     probs = softmax(logits)
-    entailment: float | None = None
-    neutral: float | None = None
-    contradiction: float | None = None
-    not_entailment: float | None = None
-
+    found: dict[str, float] = {}
     for idx, prob in enumerate(probs):
         normalized = _normalize_label(_label_for_index(id2label, idx))
         if normalized in _ENTAILMENT_LABELS:
-            entailment = prob
+            found["entailment"] = prob
         elif normalized in _NEUTRAL_LABELS:
-            neutral = prob
+            found["neutral"] = prob
         elif normalized in _CONTRADICTION_LABELS:
-            contradiction = prob
-        elif normalized in _NOT_ENTAILMENT_LABELS:
-            not_entailment = prob
-
-    if entailment is not None and neutral is not None and contradiction is not None:
-        return {
-            "entailment": entailment,
-            "neutral": neutral,
-            "contradiction": contradiction,
-        }
-    if entailment is not None and not_entailment is not None and len(probs) == 2:
-        return {
-            "entailment": entailment,
-            "neutral": 0.0,
-            "contradiction": not_entailment,
-        }
-    raise ValueError(
-        f"unsupported NLI id2label mapping for {len(probs)} logits: {dict(id2label)!r}"
-    )
+            found["contradiction"] = prob
+    if len(probs) != 3 or len(found) != 3:
+        raise ValueError(
+            f"unsupported NLI id2label mapping for {len(probs)} logits: {dict(id2label)!r}; "
+            "a 3-class entailment/neutral/contradiction model is required"
+        )
+    return found
 
 
 class TextVerifier:
@@ -101,13 +84,12 @@ class TextVerifier:
         hub_cache: Path,
         need_mib: int = VERIFY.vram_mib,
         *,
-        model_id: str | None = None,
         device: str = "cuda",
         max_length: int = MAX_LENGTH,
         batch_size: int = DEFAULT_BATCH_SIZE,
     ):
-        self.hub_cache = hub_cache
-        self.source, self.model_id = resolve_model_source(VERIFY, model_id, hub_cache)
+        self.path = VERIFY.snapshot(hub_cache)
+        self.model_id = VERIFY.version
         self.need_mib = need_mib
         self.device = device
         self.max_length = max_length
@@ -124,14 +106,9 @@ class TextVerifier:
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
         dtype = torch.float16 if self.device.startswith("cuda") else torch.float32
-        extra: dict[str, Any] = {}
-        if not isinstance(self.source, Path):
-            extra["cache_dir"] = str(self.hub_cache)
-        tokenizer = AutoTokenizer.from_pretrained(self.source, **extra)
+        tokenizer = AutoTokenizer.from_pretrained(self.path)
         model = (
-            AutoModelForSequenceClassification.from_pretrained(
-                self.source, dtype=dtype, **extra
-            )
+            AutoModelForSequenceClassification.from_pretrained(self.path, dtype=dtype)
             .to(self.device)
             .eval()
         )

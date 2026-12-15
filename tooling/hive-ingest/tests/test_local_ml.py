@@ -21,7 +21,7 @@ from hiveingest import local_ml
 from hiveingest.cli import main
 from hiveingest.jobs import JobStore
 from hiveingest.placement.split import Embedder
-from hiveingest.reader import NliScore, ReaderClient
+from hiveingest.reader import ReaderClient
 from tests import corpusbuild as c
 from tests.test_server import drive
 from tests.test_split import _has_float_list, _synthetic_topics, _write_doc_record
@@ -155,9 +155,11 @@ def test_reader_embedder_and_verifier_adapters():
     assert emb.backend_label == "reader:BAAI/bge-small-en-v1.5@test"
     assert ver.backend_label == "reader:MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli@test"
     assert emb(["alpha", "beta"]) == [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]
-    assert ver.verify([("premise", "hypothesis")]) == [
-        NliScore(entailment=0.92, neutral=0.05, contradiction=0.03)
-    ]
+    [score] = ver.verify([("premise", "hypothesis")])
+    assert score.entailment == 0.92
+    assert score.neutral == 0.05
+    assert score.contradiction == 0.03
+    assert math.isclose(score.not_entailment, 0.08, rel_tol=1e-9)
     assert "/v1/text/embed" in paths and "/v1/text/verify" in paths
 
     t404, _ = _reader_transport(embed=True, verify=True, embed_404=True, verify_404=True)
@@ -207,13 +209,12 @@ def test_deberta_xsmall_onnx_verifier_supports_binary_and_3class_id2label():
     scores_bin = ver_bin.verify([("p1", "h1"), ("p2", "h2")])
     assert "token_type_ids" not in sess_bin.feeds[0]
     assert tok_bin.seen == [[("p1", "h1"), ("p2", "h2")]]
-    assert scores_bin[0].entailment > 0.99 and scores_bin[0].neutral == 0.0
-    assert scores_bin[1].contradiction > 0.99 and scores_bin[1].neutral == 0.0
-    assert math.isclose(
-        scores_bin[0].entailment + scores_bin[0].neutral + scores_bin[0].contradiction,
-        1.0,
-        rel_tol=1e-9,
-    )
+    assert scores_bin[0].entailment > 0.99
+    assert scores_bin[1].not_entailment > 0.99
+    for score in scores_bin:
+        assert score.neutral is None
+        assert score.contradiction is None
+        assert math.isclose(score.entailment + score.not_entailment, 1.0, rel_tol=1e-9)
 
     # 3-class MNLI model with reversed label order.
     tok_3 = _FakeTokenizer()
@@ -228,8 +229,12 @@ def test_deberta_xsmall_onnx_verifier_supports_binary_and_3class_id2label():
         id2label={0: "CONTRADICTION", 1: "NEUTRAL", 2: "ENTAILMENT"},
     )
     scores_3 = ver_3.verify([("p1", "h1"), ("p2", "h2")])
-    assert scores_3[0].contradiction > 0.98
-    assert scores_3[1].neutral > 0.98
+    assert scores_3[0].contradiction is not None and scores_3[0].contradiction > 0.98
+    assert scores_3[1].neutral is not None and scores_3[1].neutral > 0.98
+    for score in scores_3:
+        assert score.neutral is not None and score.contradiction is not None
+        assert math.isclose(score.not_entailment, score.neutral + score.contradiction)
+        assert math.isclose(score.entailment + score.not_entailment, 1.0, rel_tol=1e-9)
     assert ver_3.verify([]) == []
 
 
@@ -260,21 +265,22 @@ def test_onnx_backends_report_loader_failures_as_local_ml_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
+    monkeypatch.setattr(
+        local_ml, "_resolve_model_file", lambda *, filename, **_: tmp_path / Path(filename).name
+    )
     (tmp_path / "model.onnx").write_bytes(b"not a model")
     (tmp_path / "tokenizer.json").write_text("not json", encoding="utf-8")
     (tmp_path / "config.json").write_text("not json", encoding="utf-8")
     with pytest.raises(local_ml.LocalMlError):
-        local_ml.BgeSmallOnnxEmbedder(model_dir=tmp_path)(["alpha"])
+        local_ml.BgeSmallOnnxEmbedder()(["alpha"])
     with pytest.raises(local_ml.LocalMlError):
-        local_ml.DebertaXsmallOnnxVerifier(model_dir=tmp_path).verify([("p", "h")])
+        local_ml.DebertaXsmallOnnxVerifier().verify([("p", "h")])
 
 
 # -- Resolution fallback chain & explicit-mode refusal --------------------------------------------
 
 
 def test_resolve_embedder_fallback_chain_and_explicit_refusals(monkeypatch):
-    monkeypatch.delenv("HIVE_READER_URL", raising=False)
-    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
 
     # 1. Auto prefers reader when reader advertises embed.
     t_yes, _ = _reader_transport(embed=True)
@@ -289,20 +295,23 @@ def test_resolve_embedder_fallback_chain_and_explicit_refusals(monkeypatch):
     client_v10 = ReaderClient("http://reader.invalid", transport=t_v10)
     resolved_local = local_ml.resolve_embedder("auto", reader=client_v10)
     assert isinstance(resolved_local.embedder, local_ml.BgeSmallOnnxEmbedder)
-    assert resolved_local.label == f"local-ml:{local_ml.DEFAULT_EMBED_REPO}"
+    assert resolved_local.label == (
+        f"local-ml:{local_ml.DEFAULT_EMBED_REPO} "
+        "(reader at http://reader.invalid does not advertise embed)"
+    )
 
     # 3. Auto falls back to tfidf when neither reader nor local-ml is available.
     monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
     resolved_tfidf = local_ml.resolve_embedder("auto", reader=client_v10)
     assert resolved_tfidf.embedder is None
-    assert resolved_tfidf.label == "tfidf"
+    assert resolved_tfidf.label == "tfidf (reader at http://reader.invalid does not advertise embed)"
 
     # 4. Explicit tfidf skips reader even when reader is capable.
     forced_tfidf = local_ml.resolve_embedder("tfidf", reader=client_yes)
     assert forced_tfidf.embedder is None and forced_tfidf.label == "tfidf"
 
     # 5. Explicit reader refuses when missing or unsupported (zero silent fallback).
-    with pytest.raises(local_ml.LocalMlUnavailable, match="HIVE_READER_URL"):
+    with pytest.raises(local_ml.LocalMlUnavailable, match="--reader-url"):
         local_ml.resolve_embedder("reader")
     with pytest.raises(local_ml.LocalMlUnavailable, match="does not advertise the 'embed'"):
         local_ml.resolve_embedder("reader", reader=client_v10)
@@ -316,39 +325,9 @@ def test_resolve_embedder_fallback_chain_and_explicit_refusals(monkeypatch):
         local_ml.resolve_embedder("bogus")
 
 
-def test_resolve_verifier_fallback_chain_and_explicit_refusals(monkeypatch):
-    monkeypatch.delenv("HIVE_READER_URL", raising=False)
-    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
-
-    t_yes, _ = _reader_transport(verify=True)
-    client_yes = ReaderClient("http://reader.invalid", transport=t_yes)
-    t_no, _ = _reader_transport(verify=False)
-    client_no = ReaderClient("http://reader.invalid", transport=t_no)
-
-    monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
-    assert isinstance(local_ml.resolve_verifier("auto", reader=client_yes), local_ml.ReaderNliVerifier)
-    assert isinstance(
-        local_ml.resolve_verifier("auto", reader=client_no), local_ml.DebertaXsmallOnnxVerifier
-    )
-
-    monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
-    assert local_ml.resolve_verifier("auto", reader=client_no) is None
-
-    with pytest.raises(local_ml.LocalMlUnavailable, match="HIVE_READER_URL"):
-        local_ml.resolve_verifier("reader")
-    with pytest.raises(local_ml.LocalMlUnavailable, match="does not advertise the 'verify'"):
-        local_ml.resolve_verifier("reader", reader=client_no)
-    with pytest.raises(local_ml.LocalMlUnavailable, match=r"vf-hive-ingest\[local-ml\]"):
-        local_ml.resolve_verifier("local-ml")
-    with pytest.raises(local_ml.LocalMlError, match="unknown verifier mode"):
-        local_ml.resolve_verifier("bogus")
-
-
 def test_auto_embedder_label_says_why_the_configured_reader_was_not_used(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.delenv("HIVE_READER_URL", raising=False)
-    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
     down, _ = _reader_transport(status_caps=503)
     client_down = ReaderClient("http://reader.invalid", transport=down)
 
@@ -363,12 +342,22 @@ def test_auto_embedder_label_says_why_the_configured_reader_was_not_used(
     assert isinstance(resolved_local.embedder, local_ml.BgeSmallOnnxEmbedder)
     assert resolved_local.label.startswith(f"local-ml:{local_ml.DEFAULT_EMBED_REPO} (reader unavailable: ")
 
-    missing_key = tmp_path / "no-such-key"
-    resolved_key = local_ml.resolve_embedder(
-        "auto", reader_url="http://reader.invalid", reader_api_key_file=missing_key
+    t_v10, _ = _reader_transport(embed=False)
+    client_v10 = ReaderClient("http://reader.invalid", transport=t_v10)
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
+    resolved_v10 = local_ml.resolve_embedder("auto", reader=client_v10)
+    assert resolved_v10.embedder is None
+    assert resolved_v10.label == "tfidf (reader at http://reader.invalid does not advertise embed)"
+
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
+    resolved_v10_local = local_ml.resolve_embedder("auto", reader=client_v10)
+    assert resolved_v10_local.label == (
+        f"local-ml:{local_ml.DEFAULT_EMBED_REPO} "
+        "(reader at http://reader.invalid does not advertise embed)"
     )
-    assert "reader unavailable" in resolved_key.label
-    assert "cannot be read" in resolved_key.label
+
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
+    assert local_ml.resolve_embedder("auto").label == "tfidf"
 
 
 # -- End-to-end `plan-splits --embedder` (CLI + MCP) & zero-embeddings-on-disk invariant ----------
@@ -492,8 +481,6 @@ def test_plan_splits_cli_and_mcp_use_reader_embedder_fallback_and_persist_zero_e
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.delenv("HIVE_READER_URL", raising=False)
-    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
     monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
 
     store = JobStore(tmp_path / "jobs")
@@ -528,12 +515,12 @@ def test_plan_splits_cli_and_mcp_use_reader_embedder_fallback_and_persist_zero_e
         assert tfidf_out["plans"][0]["method"] == "tfidf_ward"
         assert len(embed_calls) == 1
 
-        # HIVE_READER_URL env var is also honored in auto mode.
+        # The reader is configured on the command line only: the environment is not read.
         monkeypatch.setenv("HIVE_READER_URL", url)
         assert main([*jobs, "plan-splits", str(root), "--scope", "widgets"]) == 0
         env_out = json.loads(capsys.readouterr().out)
-        assert env_out["embedder"] == "reader:BAAI/bge-small-en-v1.5@test"
-        assert len(embed_calls) == 2
+        assert env_out["embedder"] == "tfidf"
+        assert len(embed_calls) == 1
         monkeypatch.delenv("HIVE_READER_URL", raising=False)
 
         # MCP `plan_splits` with `--reader-url` uses the reader and respects `embedder`.
@@ -551,7 +538,7 @@ def test_plan_splits_cli_and_mcp_use_reader_embedder_fallback_and_persist_zero_e
 
     # Explicit `--embedder reader` fails when no reader is configured or server is v1.0.
     assert main([*jobs, "plan-splits", str(root), "--embedder", "reader"]) == 1
-    assert "HIVE_READER_URL" in capsys.readouterr().err
+    assert "--reader-url" in capsys.readouterr().err
 
     with _fake_reader_http_server(embed_enabled=False) as (v10_url, _):
         assert (
@@ -563,7 +550,7 @@ def test_plan_splits_cli_and_mcp_use_reader_embedder_fallback_and_persist_zero_e
         # Auto falls back cleanly to tfidf against a v1.0 reader.
         assert main([*jobs, "--reader-url", v10_url, "plan-splits", str(root)]) == 0
         v10_auto = json.loads(capsys.readouterr().out)
-        assert v10_auto["embedder"] == "tfidf"
+        assert v10_auto["embedder"] == f"tfidf (reader at {v10_url} does not advertise embed)"
         assert v10_auto["plans"][0]["method"] == "tfidf_ward"
 
     # Explicit `--embedder local-ml` fails clearly when extra is uninstalled.
@@ -580,8 +567,6 @@ def test_plan_splits_auto_falls_back_to_tfidf_when_backend_fails_at_embed_time(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.delenv("HIVE_READER_URL", raising=False)
-    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
     monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
     store = JobStore(tmp_path / "jobs")
     root = tmp_path / "corpus"
@@ -621,8 +606,6 @@ def test_plan_splits_auto_local_ml_load_failure_falls_back_to_tfidf(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.delenv("HIVE_READER_URL", raising=False)
-    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
     monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
 
     def offline(self: Any) -> None:
@@ -649,8 +632,6 @@ def test_plan_splits_auto_falls_back_to_tfidf_when_onnx_runtime_cannot_load(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.delenv("HIVE_READER_URL", raising=False)
-    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
     monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
 
     def broken_runtime(self: Any) -> None:

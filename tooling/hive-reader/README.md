@@ -38,7 +38,7 @@ are composited onto a white background before reading.
 | `POST /v1/picture/positions` | `{layout_regions, spans: [{text, polygon}], finish_reason, model}`. Runs PaddleOCR-VL-1.6 `Spotting:` on the full picture. Each polygon has four `[x, y]` corners on a 0-1000 scale of the picture width and height. |
 | `POST /v1/picture/read` | `{tables, spans, layout_regions, finish_reason, model}` from one layout pass. |
 | `POST /v1/text/embed` | Request `{texts: [str, ...]}` (1 to 256 items). Response `{model, dim, embeddings: [[float, ...], ...]}` with CLS pooling and L2 normalization. |
-| `POST /v1/text/verify` | Request `{pairs: [{premise, hypothesis}, ...]}` (1 to 128 pairs). Response `{model, scores: [{entailment, neutral, contradiction}, ...]}` mapped dynamically from `model.config.id2label`. |
+| `POST /v1/text/verify` | Request `{pairs: [{premise, hypothesis}, ...]}` (1 to 128 pairs). Response `{model, scores: [{entailment, neutral, contradiction}, ...]}` mapped from `model.config.id2label`. Only a 3-class entailment, neutral, contradiction model is accepted. |
 
 Table `cells` follow the compact Docling cell shape: sorted by `(row, col)`, each with `row`,
 `col`, and `text`, plus `row_span`, `col_span`, and `column_header` only when they differ from

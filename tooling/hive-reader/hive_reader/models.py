@@ -113,51 +113,14 @@ VERIFY = PinnedModel(
 ALL = (CLIP, LAYOUT, PADDLEOCR_VL, EMBED, VERIFY)
 
 
-def uses_pinned_default(pinned: PinnedModel, configured: str | None) -> bool:
-    """True when `configured` selects the default pinned model snapshot."""
-    if not configured or not configured.strip():
-        return True
-    cleaned = configured.strip()
-    return cleaned in (pinned.repo, pinned.version)
-
-
-def resolve_model_source(
-    pinned: PinnedModel,
-    configured: str | None,
-    hub_cache: Path,
-) -> tuple[Path | str, str]:
-    """Return `(load_source, reported_model_id)` for a pinned or overridden model."""
-    if uses_pinned_default(pinned, configured):
-        return pinned.snapshot(hub_cache), pinned.version
-    assert configured is not None
-    cleaned = configured.strip()
-    candidate = Path(cleaned)
-    if candidate.is_dir():
-        return candidate, cleaned
-    return cleaned, cleaned
-
-
-def missing(
-    hub_cache: Path,
-    *,
-    embed_model: str | None = None,
-    verify_model: str | None = None,
-) -> list[str]:
+def missing(hub_cache: Path) -> list[str]:
     """Each required pinned file not in the volume, as `repo@commit/file`."""
-    overrides = {"embed": embed_model, "verify": verify_model}
-    absent: list[str] = []
-    for model in ALL:
-        configured = overrides.get(model.key)
-        if not uses_pinned_default(model, configured):
-            assert configured is not None
-            cleaned = configured.strip()
-            if (cleaned.startswith("/") or cleaned.startswith(".")) and not Path(cleaned).is_dir():
-                absent.append(cleaned)
-            continue
-        for name in model.files:
-            if not (model.snapshot(hub_cache) / name).is_file():
-                absent.append(f"{model.version}/{name}")
-    return absent
+    return [
+        f"{model.version}/{name}"
+        for model in ALL
+        for name in model.files
+        if not (model.snapshot(hub_cache) / name).is_file()
+    ]
 
 
 def fetch(hub_cache: Path) -> None:
