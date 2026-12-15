@@ -154,7 +154,7 @@ wheels = [
 
 [[package]]
 name = "vf-hive-apispec"
-version = "0.10.0"
+version = "0.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },
