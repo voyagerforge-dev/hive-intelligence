@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 import ssl
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -42,6 +42,23 @@ FINISH_REASONS = frozenset({"stop", "length", "repetition"})
 CLASSIFY_LABELS = frozenset({"content", "decoration"})
 EMBED_BATCH_LIMIT = 256
 VERIFY_BATCH_LIMIT = 128
+BATCH_TOTAL_CHARS_LIMIT = 512_000
+
+
+def _batches[T](
+    items: Sequence[T], *, max_items: int, size: Callable[[T], int]
+) -> Iterator[list[T]]:
+    batch: list[T] = []
+    chars = 0
+    for item in items:
+        item_chars = size(item)
+        if batch and (len(batch) >= max_items or chars + item_chars > BATCH_TOTAL_CHARS_LIMIT):
+            yield batch
+            batch, chars = [], 0
+        batch.append(item)
+        chars += item_chars
+    if batch:
+        yield batch
 
 
 class FeatureUnavailableError(ConversionError):
@@ -458,8 +475,7 @@ class ReaderClient(DoclingServe):
         def work(client: httpx.Client) -> list[list[float]]:
             vectors: list[list[float]] = []
             expected_dim: int | None = None
-            for start in range(0, len(items), EMBED_BATCH_LIMIT):
-                batch = items[start : start + EMBED_BATCH_LIMIT]
+            for batch in _batches(items, max_items=EMBED_BATCH_LIMIT, size=len):
                 response = client.post("/v1/text/embed", json={"texts": batch})
                 if response.status_code == 404:
                     raise FeatureUnavailableError(
@@ -524,8 +540,11 @@ class ReaderClient(DoclingServe):
 
         def work(client: httpx.Client) -> list[NliScore]:
             scores: list[NliScore] = []
-            for start in range(0, len(items), VERIFY_BATCH_LIMIT):
-                batch = items[start : start + VERIFY_BATCH_LIMIT]
+            for batch in _batches(
+                items,
+                max_items=VERIFY_BATCH_LIMIT,
+                size=lambda pair: len(pair[0]) + len(pair[1]),
+            ):
                 payload = {
                     "pairs": [
                         {"premise": premise, "hypothesis": hypothesis}

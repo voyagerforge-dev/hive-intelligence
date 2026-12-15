@@ -344,6 +344,33 @@ def test_resolve_verifier_fallback_chain_and_explicit_refusals(monkeypatch):
         local_ml.resolve_verifier("bogus")
 
 
+def test_auto_embedder_label_says_why_the_configured_reader_was_not_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("HIVE_READER_URL", raising=False)
+    monkeypatch.delenv("HIVE_READER_API_KEY_FILE", raising=False)
+    down, _ = _reader_transport(status_caps=503)
+    client_down = ReaderClient("http://reader.invalid", transport=down)
+
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: False)
+    resolved = local_ml.resolve_embedder("auto", reader=client_down)
+    assert resolved.embedder is None
+    assert resolved.label.startswith("tfidf (reader unavailable: ")
+    assert "503" in resolved.label
+
+    monkeypatch.setattr(local_ml, "local_ml_available", lambda: True)
+    resolved_local = local_ml.resolve_embedder("auto", reader=client_down)
+    assert isinstance(resolved_local.embedder, local_ml.BgeSmallOnnxEmbedder)
+    assert resolved_local.label.startswith(f"local-ml:{local_ml.DEFAULT_EMBED_REPO} (reader unavailable: ")
+
+    missing_key = tmp_path / "no-such-key"
+    resolved_key = local_ml.resolve_embedder(
+        "auto", reader_url="http://reader.invalid", reader_api_key_file=missing_key
+    )
+    assert "reader unavailable" in resolved_key.label
+    assert "cannot be read" in resolved_key.label
+
+
 # -- End-to-end `plan-splits --embedder` (CLI + MCP) & zero-embeddings-on-disk invariant ----------
 
 

@@ -617,26 +617,30 @@ def resolve_embedder(
         return ResolvedEmbedder(embedder=local_emb, label=local_emb.backend_label)
 
     # mode == "auto": reader (if configured & capable) -> local-ml (if installed) -> tfidf.
+    reader_note = ""
+    auto_client: ReaderClient | None = None
     try:
-        client = _build_reader_client(
+        auto_client = _build_reader_client(
             reader=reader,
             reader_url=reader_url,
             reader_api_key=reader_api_key,
             reader_api_key_file=reader_api_key_file,
         )
-    except LocalMlUnavailable:
-        client = None
-    if client is not None:
-        auto_caps: Capabilities | None = None
+    except LocalMlUnavailable as error:
+        reader_note = f" (reader unavailable: {error})"
+    if auto_client is not None:
         try:
-            auto_caps = client.capabilities()
-        except ConversionError:
-            auto_caps = None
-        if auto_caps is not None and auto_caps.unified and auto_caps.embed:
-            adapter = ReaderEmbedder(client, model_id=auto_caps.versions.get("embed"))
-            return ResolvedEmbedder(
-                embedder=adapter, label=adapter.backend_label, fallback_errors=(LocalMlError,)
-            )
+            auto_caps = auto_client.capabilities()
+        except ConversionError as error:
+            reader_note = f" (reader unavailable: {error})"
+        else:
+            if auto_caps.unified and auto_caps.embed:
+                adapter = ReaderEmbedder(auto_client, model_id=auto_caps.versions.get("embed"))
+                return ResolvedEmbedder(
+                    embedder=adapter,
+                    label=adapter.backend_label,
+                    fallback_errors=(LocalMlError,),
+                )
 
     if local_ml_available():
         local_emb = BgeSmallOnnxEmbedder(
@@ -645,10 +649,12 @@ def resolve_embedder(
             local_files_only=local_files_only,
         )
         return ResolvedEmbedder(
-            embedder=local_emb, label=local_emb.backend_label, fallback_errors=(LocalMlError,)
+            embedder=local_emb,
+            label=f"{local_emb.backend_label}{reader_note}",
+            fallback_errors=(LocalMlError,),
         )
 
-    return ResolvedEmbedder(embedder=None, label="tfidf")
+    return ResolvedEmbedder(embedder=None, label=f"tfidf{reader_note}")
 
 
 def resolve_verifier(

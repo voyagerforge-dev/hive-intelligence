@@ -443,6 +443,53 @@ def test_reader_embed_texts_and_verify_pairs_batch_and_authenticate():
     assert set(seen_keys) == {"ml-secret"}
 
 
+def test_reader_text_batches_stay_within_the_server_total_character_limit():
+    server_total_limit = 512_000  # hive-reader rejects a request above this with HTTP 422.
+    embed_sent: list[list[str]] = []
+    verify_sent: list[list[list[str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(embed=True, verify=True))
+        if request.url.path == "/v1/text/embed":
+            texts = json.loads(request.content)["texts"]
+            embed_sent.append(texts)
+            if sum(len(t) for t in texts) > server_total_limit:
+                return httpx.Response(422, json={"detail": "total text length too large"})
+            return httpx.Response(
+                200, json={"model": "m", "dim": 2, "embeddings": [[0.6, 0.8] for _ in texts]}
+            )
+        pairs = json.loads(request.content)["pairs"]
+        verify_sent.append([[p["premise"], p["hypothesis"]] for p in pairs])
+        if sum(len(p["premise"]) + len(p["hypothesis"]) for p in pairs) > server_total_limit:
+            return httpx.Response(422, json={"detail": "total pair length too large"})
+        return httpx.Response(
+            200,
+            json={
+                "model": "m",
+                "scores": [
+                    {"entailment": 0.9, "neutral": 0.07, "contradiction": 0.03} for _ in pairs
+                ],
+            },
+        )
+
+    client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(handler))
+
+    texts = [f"{i:04d}" + "x" * 2_396 for i in range(240)]
+    assert len(client.embed_texts(texts)) == 240
+    assert [t for batch in embed_sent for t in batch] == texts
+    assert len(embed_sent) > 1
+    assert all(sum(len(t) for t in batch) <= server_total_limit for batch in embed_sent)
+
+    pairs = [("p" * 2_000 + f"{i:04d}", "h" * 3_000) for i in range(120)]
+    assert len(client.verify_pairs(pairs)) == 120
+    assert [tuple(pair) for batch in verify_sent for pair in batch] == pairs
+    assert len(verify_sent) > 1
+    assert all(
+        sum(len(a) + len(b) for a, b in batch) <= server_total_limit for batch in verify_sent
+    )
+
+
 def test_reader_text_endpoints_handle_v1_0_missing_feature_and_404_gracefully():
     def v1_0_caps(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/capabilities":
