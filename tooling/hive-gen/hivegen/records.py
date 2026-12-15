@@ -65,9 +65,9 @@ _MD_ROW_ID = re.compile(r"^\|\s*(?:row|t\d+\.r\d+)\s*(?=\|)")
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 _SPACED_UNDERSCORE_L = re.compile(r"(?<=[A-Za-z0-9])[ \t]+_[ \t]*(?=[A-Za-z0-9])")
 _SPACED_UNDERSCORE_R = re.compile(r"(?<=[A-Za-z0-9])[ \t]*_[ \t]+(?=[A-Za-z0-9])")
-_SPACED_UNDERSCORE_UPPER_L = re.compile(r"(?<=[A-Z0-9])[ \t]+_[ \t]*(?=[A-Za-z0-9])")
-_SPACED_UNDERSCORE_UPPER_R = re.compile(r"(?<=[A-Za-z0-9])[ \t]*_[ \t]+(?=[A-Z0-9])")
-_SPACED_DOUBLE_COLON = re.compile(r"(?<=[A-Za-z0-9])[ \t]*::[ \t]*(?=[A-Za-z0-9])")
+_SPACED_UNDERSCORE_UPPER_L = re.compile(r"(?<=[A-Z0-9])\s+_\s*(?=[A-Za-z0-9])")
+_SPACED_UNDERSCORE_UPPER_R = re.compile(r"(?<=[A-Za-z0-9])\s*_\s+(?=[A-Z0-9])")
+_SPACED_DOUBLE_COLON = re.compile(r"(?<=[A-Za-z0-9])\s*::\s*(?=[A-Za-z0-9])")
 _INLINE_CODE_SPAN = re.compile(r"`[^`\n]+`")
 _MD_EMPHASIS_SPAN = re.compile(
     r"(?<![A-Za-z0-9_])_(?:[^ \t\n_`|]|[^ \t\n_`|][^\n_`|]*?[^ \t\n_`|])_(?![A-Za-z0-9_])"

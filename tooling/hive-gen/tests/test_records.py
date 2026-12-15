@@ -492,9 +492,11 @@ def test_normalize_spaced_identifiers_repairs_lowercase_underscores_preserving_m
         == "Use __bold__ text beside app_restrictions."
     )
     assert (
-        _normalize_spaced_identifiers("- foo _ bar\n- _bullet_ item\nline1\n_line2")
-        == "- foo_bar\n- _bullet_ item\nline1\n_line2"
+        _normalize_spaced_identifiers("- foo _ bar\n- _bullet_ item\nline\n_line2")
+        == "- foo_bar\n- _bullet_ item\nline\n_line2"
     )
+    assert _normalize_spaced_identifiers("see FOO_\nBAR and BAZ\n_QUX") == "see FOO_BAR and BAZ_QUX"
+    assert _normalize_spaced_identifiers("calls ast ::\nrun") == "calls ast::run"
 
 
 def test_normalize_spaced_identifiers_repairs_ids_across_emphasis_lookalike_spans():

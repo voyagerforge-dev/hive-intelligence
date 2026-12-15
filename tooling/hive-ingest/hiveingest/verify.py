@@ -119,6 +119,12 @@ _CLAUSE_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ADMONITION_CUE_RE = re.compile(
+    r"\b(?:not|never|cannot|caution|deprecated|prohibited|must|only|unless|except)\b"
+    r"|\bwarning\s*:",
+    re.IGNORECASE,
+)
+
 _SKIP_SECTION_TITLES = frozenset({
     "related",
     "related cards",
@@ -973,8 +979,9 @@ def _build_source_corpus(
             # Strip URL origins and backticks so case-exact boundary matching sees clean tokens.
             norm_line = _URL_ORIGIN.sub(" ", line).replace("`", " ")
             normalized_lines.append(norm_line)
-            raw_parts = norm_line.split("|") if "|" in norm_line else (norm_line,)
-            for part in raw_parts:
+            if "|" not in norm_line:
+                continue
+            for part in norm_line.split("|"):
                 seg = part.strip()
                 if not seg:
                     continue
@@ -997,13 +1004,13 @@ def _is_verbless_title_heading(text: str) -> bool:
     stripped = text.strip()
     if not stripped or len(stripped) > 120 or ";" in stripped or stripped[-1] in ".!?":
         return False
-    if _CLAUSE_VERB_RE.search(stripped):
+    if _CLAUSE_VERB_RE.search(stripped) or _ADMONITION_CUE_RE.search(stripped):
         return False
     words = _ALPHA_WORD_RE.findall(stripped)
     if len(words) < 2 or len(words) > 12:
         return False
     content_words = [w for w in words if w.casefold() not in _TITLE_MINOR_WORDS]
-    if not content_words:
+    if not content_words or all(w.isupper() and len(w) > 1 for w in content_words):
         return False
     return all(w[0].isupper() for w in content_words)
 
@@ -1026,13 +1033,10 @@ def _identifier_exists_in_source(token: str, source: _SourceCorpus) -> bool:
         return True
     if re.search(_identifier_boundary_pattern(token), source.normalized_text) is not None:
         return True
-    is_structured_or_long = len(token) >= 8 or any(ch in token for ch in (":", ".", "_", "/"))
-    if (
-        is_structured_or_long
-        and not any(ch.isspace() for ch in token)
-        and token in source.collapsed_text
-    ):
+    if not any(ch.isspace() for ch in token) and token in source.collapsed_text:
         spaced_pattern = _identifier_boundary_pattern(token, allow_spaces=True)
+        if not any(ch in token for ch in (":", ".", "_", "/")):
+            spaced_pattern = r"(?<=[:./])" + spaced_pattern
         return re.search(spaced_pattern, source.cell_text) is not None
     return False
 
@@ -1288,7 +1292,7 @@ def verify_corpus_cards(
         if not refs:
             cards_without_citations += 1
             continue
-        has_partial_sources = unverified_source_count > 0
+        unresolved_record_count = 0
 
         if card.client not in libraries:
             libraries[card.client] = Library(record_roots(shared_arg, clients_arg, card.client))
@@ -1316,6 +1320,7 @@ def verify_corpus_cards(
                     "message": f"Card {card.id!r} cites {raw_ref!r} which could not be resolved: {error}",
                 })
             if version is None:
+                unresolved_record_count += 1
                 continue
             scoped = [] if element is None else [element]
             if version.cite not in scopes:
@@ -1329,6 +1334,9 @@ def verify_corpus_cards(
         if not resolved_versions:
             cards_skipped_unresolved += 1
             continue
+
+        unverified_total = unverified_source_count + unresolved_record_count
+        has_partial_sources = unverified_total > 0
 
         cards_checked += 1
         source = _build_source_corpus(resolved_versions, scopes)
@@ -1359,7 +1367,7 @@ def verify_corpus_cards(
                         f"Identifier {token!r} on card {card.id!r} is absent from cited source "
                         f"records ({', '.join(cited_cites_list)})"
                         + (
-                            f" ({unverified_source_count} non-record source(s) not verified)"
+                            f" ({unverified_total} cited source(s) not verified)"
                             if has_partial_sources
                             else ""
                         )

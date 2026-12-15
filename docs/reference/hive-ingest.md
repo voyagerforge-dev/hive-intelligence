@@ -164,8 +164,10 @@ external LLMs:
   partial source set. Fenced code blocks are not
   gated, because code and configuration examples carry illustrative placeholder names; only prose,
   lists, and tables are checked. The gate relaxes exact matching in these cases:
-  - A token may match across whitespace inside one table cell or one line, because PDF export
-    wraps long identifiers mid-word.
+  - A structured token (one with `:`, `.`, `_` or `/`) may match across whitespace inside one
+    `|`-separated table cell, because PDF export wraps long identifiers mid-word. A plain name
+    gets that allowance only right after `:`, `.` or `/`. Ordinary prose lines never get it, so
+    `Customer Account Number` in prose does not satisfy `CustomerAccountNumber`.
   - A dotted token matches as a prefix of a longer source token: `order.extended` matches
     `order.extended.size`.
   - A REST path that starts with `/api/` also matches after one leading path component.
@@ -174,7 +176,11 @@ external LLMs:
     fragments before scanning.
   - Long all-caps words with no digit are plain English, so the gate skips them.
   - "Text in the picture:" OCR lines are excluded from NLI premises and caveats.
-  - Caveat mining skips raw `row:` table dumps and title-case headings that have no verb.
+  - Caveat mining skips raw `row:` table dumps and neutral title-case headings that have no verb.
+    It keeps all-caps lines and lines with a cue such as `not`, `must`, `only`, `deprecated` or
+    `warning:`.
+  - A card that cites a record which does not resolve, besides one that does, is checked against
+    the resolved records only. Its missing identifiers are `warn` with `partial_sources: true`.
 
   Cards with no cited source records are skipped and counted in
   `cards_without_citations`. Cards whose citations all fail to resolve are counted in

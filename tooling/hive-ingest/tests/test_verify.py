@@ -1693,3 +1693,129 @@ def test_mine_caveats_skips_raw_row_dumps_and_verbless_title_headings(tmp_path: 
     assert len(dropped) == 1
     assert "cached entries must not exceed 4 MB" in dropped[0]
 
+
+
+def test_wrapped_identifier_fallback_ignores_prose_and_unstructured_names(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/cell-only",
+        "v1",
+        "Cell Only",
+        (
+            "# Cell Only {#overview}\n\n"
+            "Set the Customer Account Number field before saving.\n\n"
+            "| Label | Column |\n"
+            "| --- | --- |\n"
+            "| Set the Order Total Amount field | default_task.TSK _TASK |\n"
+            "\n"
+            "Also see ast::asset Manager Master in prose.\n"
+        ),
+    )
+    c.card(
+        root,
+        "widgets/invented-pascal",
+        "Uses `CustomerAccountNumber` and `OrderTotalAmount`.\n",
+        title="Invented Pascal",
+        product="widgets",
+        sources=[cite],
+    )
+    c.card(
+        root,
+        "widgets/prose-structured",
+        "Uses `ast::assetManagerMaster`.\n",
+        title="Prose Structured",
+        product="widgets",
+        sources=[cite],
+    )
+    c.card(
+        root,
+        "widgets/cell-structured",
+        "Uses `default_task.TSK_TASK`.\n",
+        title="Cell Structured",
+        product="widgets",
+        sources=[cite],
+    )
+
+    invented = verify_corpus_cards(root, cards=["widgets/invented-pascal"], verifier_mode="none")
+    assert {f["identifier"] for f in invented["findings"]} == {
+        "CustomerAccountNumber",
+        "OrderTotalAmount",
+    }
+    assert invented["blocking_count"] == 2
+
+    prose = verify_corpus_cards(root, cards=["widgets/prose-structured"], verifier_mode="none")
+    assert [f["identifier"] for f in prose["findings"]] == ["ast::assetManagerMaster"]
+
+    cell = verify_corpus_cards(root, cards=["widgets/cell-structured"], verifier_mode="none")
+    assert cell["findings"] == []
+
+
+def test_mine_caveats_keeps_admonitions_and_drops_only_neutral_headings(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/admonitions",
+        "v1",
+        "Admonitions",
+        (
+            "# Admonitions {#overview}\n\n"
+            "NOT SUPPORTED FOR BULK EXPORTS ON LEGACY ACCOUNTS\n\n"
+            "LIMIT DISTRIBUTION METHOD FOR BATCH JOBS\n\n"
+            "Warning: Not Supported On Legacy Devices\n\n"
+            "Deprecated Retry Count Per Order\n\n"
+            "Record Limit Distribution Method\n"
+        ),
+    )
+    c.card(
+        root,
+        "widgets/admonitions",
+        "The service handles batch jobs.\n",
+        title="Admonitions",
+        product="widgets",
+        sources=[cite],
+    )
+    fake = _FakeVerifier(
+        lambda _p, _h: NliScore(entailment=0.10, not_entailment=0.90, neutral=0.85, contradiction=0.05),
+        label="reader:3class",
+    )
+    report = verify_corpus_cards(
+        root,
+        resolved_verifier=ResolvedVerifier(verifier=fake, label=fake.label),
+        verifier_mode="reader",
+    )
+    dropped = sorted(f["caveat"] for f in report["findings"] if f["kind"] == "dropped_caveat")
+    assert dropped == [
+        "Deprecated Retry Count Per Order",
+        "LIMIT DISTRIBUTION METHOD FOR BATCH JOBS",
+        "NOT SUPPORTED FOR BULK EXPORTS ON LEGACY ACCOUNTS",
+        "Warning: Not Supported On Legacy Devices",
+    ]
+
+
+def test_card_with_one_unresolved_record_citation_downgrades_missing_ids_to_warn(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/resolved-half",
+        "v1",
+        "Resolved Half",
+        "# Resolved Half {#overview}\n\nRetries use `max_retries` before failing.\n",
+    )
+    c.card(
+        root,
+        "widgets/half-resolved",
+        "Configure `max_retries` and `only_in_missing_record`.\n",
+        title="Half Resolved",
+        product="widgets",
+        sources=[cite, "widgets/doc/missing-record@v1"],
+    )
+
+    report = verify_corpus_cards(root, verifier_mode="none")
+    assert report["cards_checked"] == 1
+    assert report["counts_by_kind"]["unresolved_citation"] == 1
+    missing = [f for f in report["findings"] if f["kind"] == "exact_id_missing"]
+    assert [f["identifier"] for f in missing] == ["only_in_missing_record"]
+    assert missing[0]["severity"] == "warn"
+    assert missing[0]["partial_sources"] is True
+    assert report["blocking_count"] == 0
