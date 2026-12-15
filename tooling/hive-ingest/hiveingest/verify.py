@@ -90,6 +90,9 @@ _MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MD_FENCE_CHARS_RE = re.compile(r"(?:\*\*|__|~~|`)+")
 _MD_STAR_EMPH_RE = re.compile(r"(?<!\w)\*([^\n*]+)\*(?!\w)")
 _MD_UNDER_EMPH_RE = re.compile(r"(?<!\w)_([^\n_]+)_(?!\w)")
+_RECORD_LIKE_REF_RE = re.compile(
+    r"(?:[^/@#\s]+/)*(?:doc|mapping|table|diagram)/[^/@#\s]+(?:@\S*)?(?:#\S*)?"
+)
 _UNVERSIONED_RECORD_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(?:[^/@#\s]+/)*(?:doc|mapping|table|diagram)/[^/@#\s]+"
     r"(?:#\S*)?"
@@ -100,7 +103,7 @@ _WORD_RE = re.compile(r"[a-z0-9]{2,}")
 _FIGURE_OCR_PREFIXES = ("[[figure ", "Diagram:", "Text in the picture:")
 _TEMPLATE_PLACEHOLDER_RE = re.compile(
     r"\{\{[^{}\n]+\}\}"
-    r"|<[A-Za-z][A-Za-z0-9_.:/-]*(?:[ \t][A-Za-z0-9_.:/-]+){0,3}>"
+    r"|(?<![A-Za-z0-9_])<[A-Za-z][A-Za-z0-9_.:/-]*(?:[ \t][A-Za-z0-9_.:/-]+){0,3}>"
     r"|%[A-Za-z][A-Za-z0-9_.-]*%"
 )
 _HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
@@ -345,40 +348,48 @@ def _filter_cards(
     return selected
 
 
-def _card_source_refs(front: Mapping[str, Any]) -> tuple[list[tuple[str, RecordId]], int]:
-    """Return `(record_refs, unverified_source_count)` parsed from YAML `sources:`."""
+def _card_source_refs(
+    front: Mapping[str, Any],
+) -> tuple[list[tuple[str, RecordId]], int, list[str]]:
+    """Return `(record_refs, unverified_source_count, malformed_record_refs)` from `sources:`.
+
+    A malformed record ref is a `kind: record` entry or a record-shaped string that `parse_id`
+    rejects, such as an unversioned `product/doc/name`. It is not a non-record source.
+    """
     sources = front.get("sources")
     if sources is None:
-        return [], 0
+        return [], 0, []
     items = sources if isinstance(sources, list) else [sources]
     parsed: list[tuple[str, RecordId]] = []
+    malformed: list[str] = []
     unverified_count = 0
     for item in items:
         if item is None:
             continue
+        declared_record = False
         if isinstance(item, Mapping):
             if not item:
                 continue
             raw_ref = item.get("ref")
-            if isinstance(raw_ref, str):
-                cleaned = raw_ref.strip()
-                record_id = parse_id(cleaned) if cleaned else None
-                if record_id is not None:
-                    parsed.append((cleaned, record_id))
-                    continue
-            unverified_count += 1
+            declared_record = item.get("kind") == "record"
         elif isinstance(item, str):
-            cleaned = item.strip()
-            if not cleaned:
-                continue
-            record_id = parse_id(cleaned)
-            if record_id is not None:
-                parsed.append((cleaned, record_id))
-            else:
-                unverified_count += 1
+            raw_ref = item
         else:
             unverified_count += 1
-    return parsed, unverified_count
+            continue
+        cleaned = raw_ref.strip() if isinstance(raw_ref, str) else ""
+        if not cleaned and not declared_record:
+            if isinstance(item, Mapping):
+                unverified_count += 1
+            continue
+        record_id = parse_id(cleaned) if cleaned else None
+        if record_id is not None:
+            parsed.append((cleaned, record_id))
+        elif declared_record or _RECORD_LIKE_REF_RE.fullmatch(cleaned):
+            malformed.append(cleaned or str(raw_ref))
+        else:
+            unverified_count += 1
+    return parsed, unverified_count, malformed
 
 
 # -- Text & identifier extraction helpers --------------------------------------------------------
@@ -1291,11 +1302,23 @@ def verify_corpus_cards(
     claim_sources: dict[tuple[str, int], _SourcePremise] = {}
 
     for card in selected_cards:
-        refs, unverified_source_count = _card_source_refs(card.front)
-        if not refs:
+        refs, unverified_source_count, malformed_refs = _card_source_refs(card.front)
+        if not refs and not malformed_refs:
             cards_without_citations += 1
             continue
-        unresolved_record_count = 0
+        unresolved_record_count = len(malformed_refs)
+        for malformed_ref in malformed_refs:
+            findings.append({
+                "severity": "warn",
+                "kind": "unresolved_citation",
+                "card_id": card.id,
+                "ref": malformed_ref,
+                "reason": "not a valid versioned record id",
+                "cited_records": [r[0] for r in refs],
+                "message": (
+                    f"Card {card.id!r} cites {malformed_ref!r} which is not a valid record id"
+                ),
+            })
 
         if card.client not in libraries:
             libraries[card.client] = Library(record_roots(shared_arg, clients_arg, card.client))

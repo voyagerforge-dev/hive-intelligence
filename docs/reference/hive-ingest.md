@@ -182,6 +182,9 @@ external LLMs:
     `warning:`.
   - A card that cites a record which does not resolve, besides one that does, is checked against
     the resolved records only. Its missing identifiers are `warn` with `partial_sources: true`.
+    A record-shaped `sources:` entry that is not a valid versioned id, such as `product/doc/name`
+    without `@version`, or any `kind: record` entry with a bad ref, counts the same way. It
+    emits an `unresolved_citation` warning that names the ref.
 
   Cards with no cited source records are skipped and counted in
   `cards_without_citations`. Cards whose citations all fail to resolve are counted in

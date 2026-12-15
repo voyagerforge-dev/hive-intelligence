@@ -1819,3 +1819,92 @@ def test_card_with_one_unresolved_record_citation_downgrades_missing_ids_to_warn
     assert missing[0]["severity"] == "warn"
     assert missing[0]["partial_sources"] is True
     assert report["blocking_count"] == 0
+
+
+def test_malformed_record_refs_warn_by_name_and_downgrade_missing_ids(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/spec",
+        "v1",
+        "Spec",
+        "# Spec {#overview}\n\nRetries use `max_retries` before failing.\n",
+    )
+    c.card(
+        root,
+        "widgets/unversioned",
+        "Configure `max_retries` and `invented_flag`.\n",
+        title="Unversioned",
+        product="widgets",
+        sources=[cite, "widgets/doc/spec-b", {"kind": "file", "ref": "guides/external-notes.pdf"}],
+    )
+    c.card(
+        root,
+        "widgets/kind-record",
+        "Configure `max_retries` and `invented_flag`.\n",
+        title="Kind Record",
+        product="widgets",
+        sources=[cite, {"kind": "record", "ref": "not-a-record-id"}],
+    )
+    c.card(
+        root,
+        "widgets/only-malformed",
+        "Configure `invented_flag`.\n",
+        title="Only Malformed",
+        product="widgets",
+        sources=["widgets/doc/spec@"],
+    )
+
+    report = verify_corpus_cards(root, verifier_mode="none")
+    unresolved = {f["card_id"]: f["ref"] for f in report["findings"] if f["kind"] == "unresolved_citation"}
+    assert unresolved == {
+        "widgets/unversioned": "widgets/doc/spec-b",
+        "widgets/kind-record": "not-a-record-id",
+        "widgets/only-malformed": "widgets/doc/spec@",
+    }
+    missing = {
+        f["card_id"]: f for f in report["findings"] if f["kind"] == "exact_id_missing"
+    }
+    assert set(missing) == {"widgets/unversioned", "widgets/kind-record"}
+    for finding in missing.values():
+        assert finding["identifier"] == "invented_flag"
+        assert finding["severity"] == "warn"
+        assert finding["partial_sources"] is True
+    assert report["cards_checked"] == 2
+    assert report["cards_skipped_unresolved"] == 1
+    assert report["cards_without_citations"] == 0
+    assert report["blocking_count"] == 0
+
+
+def test_generic_type_argument_is_not_stripped_as_template_placeholder(tmp_path: Path):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/generics",
+        "v1",
+        "Generics",
+        "# Generics {#overview}\n\nThe handler returns a list of entries.\n",
+    )
+    c.card(
+        root,
+        "widgets/generic-type",
+        "Returns List<InventedTypeName> for each call.\n",
+        title="Generic Type",
+        product="widgets",
+        sources=[cite],
+    )
+    c.card(
+        root,
+        "widgets/placeholder",
+        "Replace <FACILITY> and <ExactCaseName> with local values.\n",
+        title="Placeholder",
+        product="widgets",
+        sources=[cite],
+    )
+
+    generic = verify_corpus_cards(root, cards=["widgets/generic-type"], verifier_mode="none")
+    assert [f["identifier"] for f in generic["findings"]] == ["InventedTypeName"]
+    assert generic["blocking_count"] == 1
+
+    placeholder = verify_corpus_cards(root, cards=["widgets/placeholder"], verifier_mode="none")
+    assert placeholder["findings"] == []
