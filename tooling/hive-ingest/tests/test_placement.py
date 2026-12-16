@@ -579,7 +579,9 @@ def test_one_bad_change_applies_none(store, tmp_path, root, bad):
 
 
 def test_a_correction_goes_to_a_person_in_the_correction_shape(store, tmp_path, root):
-    job = placed_job(store, tmp_path, root)
+    updated_vendor = ["Create Vendor", "VENDORS_IN_Q", "ALL_LoadVendors", "StoreSupplierBatch", "None"]
+    job = job_of(store, tmp_path, updated_vendor, c.GEAR)
+    place(store, job, root, sure())
     before = c.snapshot(root)
     vendor = waiting_changes(store, job)[c.row(1)]
 
@@ -1107,7 +1109,8 @@ def test_pending_changes_does_not_rank_candidates_by_what_jev_leaned_to(store, t
 
 
 def test_deferred_correction_still_queues_card_override_for_person(store, tmp_path, root):
-    job = job_of(store, tmp_path, c.VENDOR)
+    updated_vendor = ["Create Vendor", "VENDORS_IN_Q", "ALL_LoadVendors", "StoreSupplierBatch", "None"]
+    job = job_of(store, tmp_path, updated_vendor)
     before = c.snapshot(root)
     place(store, job, root, sure(probability=0.5), c.row(1))
     (waiting,) = pending_changes(store, job)["changes"]
