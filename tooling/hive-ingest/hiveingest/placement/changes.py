@@ -38,7 +38,6 @@ from hiveingest.placement.corpus import (
     CLIENTS,
     CONCEPTS,
     PlacementError,
-    corpus_record_roots,
     read_card,
 )
 from hiveingest.summary import LIST_LIMIT, ladder_counts
@@ -50,7 +49,6 @@ from hiveingest.verify import (
 )
 
 PENDING_LIMIT = 5
-_SETTINGS = "placement.json"
 _EXCERPT_BYTES = 4000
 _TEXT_CHARS = 4000
 _WITHHELD_NOTE = "it reads like it holds a credential: do not open it"
@@ -209,22 +207,18 @@ def _checked(job: Job,
 
 def _verification_context(
     store: JobStore, job: Job
-) -> tuple[Path | None, str | None, list[Library], frozenset[str]]:
-    """Return `(corpus_root, client, libraries, corpus_card_ids)` for write-time verification."""
-    job_lib = elements.job_library(job.ledger_path.parent)
-    settings_path = store.directory / str(job.record["job"]) / _SETTINGS
-    try:
-        held = json.loads(settings_path.read_text(encoding="utf-8"))
-        corpus_root = Path(str(held["corpus"])).expanduser().resolve()
-        scope_name = str(held["scope"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None, None, [job_lib], frozenset()
-    if not corpus_root.is_dir():
-        return None, None, [job_lib], frozenset()
-    is_client = (corpus_root / CLIENTS / scope_name).is_dir()
-    client = scope_name if is_client else None
-    libraries = [job_lib, Library(corpus_record_roots(corpus_root, client))]
-    return corpus_root, client, libraries, discover_card_ids(corpus_root)
+) -> tuple[Path | None, str | None, list[Library], frozenset[str], str]:
+    """Return `(corpus_root, client, libraries, corpus_card_ids, note)` for write-time checks.
+
+    When the saved corpus cannot be used, only the job's own records are searched and `note` says
+    why, so that a card source that does not resolve is not mistaken for a plain missing one.
+    """
+    saved = split.saved_corpus(store, job)
+    if isinstance(saved, str):
+        job_lib = elements.job_library(job.ledger_path.parent)
+        return None, None, [job_lib], frozenset(), f"card sources were not fully checked: {saved}"
+    client = saved.scope.name if saved.scope.client else None
+    return saved.root, client, saved.libraries, discover_card_ids(saved.root), ""
 
 
 def _existing_card_front(
@@ -301,7 +295,8 @@ def _verify_proposed_changes(
     resolved_verifier: ResolvedVerifier | None,
     verifier_mode: str,
 ) -> dict[str, Any]:
-    corpus_root, client, libraries, corpus_card_ids = _verification_context(store, job)
+    corpus_root, client, libraries, corpus_card_ids, context_note = _verification_context(
+        store, job)
     extra_card_ids: set[str] = set()
     targets: list[VerificationTarget] = []
     for decision, given in checked:
@@ -322,12 +317,16 @@ def _verify_proposed_changes(
                 decision_id=decision.id,
             )
         )
-    return verify_targets(
+    report = verify_targets(
         targets,
         all_card_ids=corpus_card_ids | extra_card_ids,
         resolved_verifier=resolved_verifier,
         verifier_mode=verifier_mode,
     )
+    if context_note:
+        note = str(report.get("verifier_note") or "")
+        report["verifier_note"] = f"{note}; {context_note}" if note else context_note
+    return report
 
 
 def write_changes(

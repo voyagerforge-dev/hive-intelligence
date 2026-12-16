@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import NamedTuple, Protocol, runtime_checkable
 
 from hivegen.records import (
     DOC,
@@ -814,6 +814,30 @@ class FanIn:
                 "split_plans": [plan.to_dict() for plan in self.plans]}
 
 
+class SavedCorpus(NamedTuple):
+    root: Path
+    scope: Scope
+    libraries: list[Library]
+
+
+def saved_corpus(store: JobStore, job: Job) -> SavedCorpus | str:
+    """The corpus, scope and record libraries that a job saved, or why they cannot be used."""
+    settings_path = store.directory / str(job.record["job"]) / _SETTINGS
+    try:
+        held = json.loads(settings_path.read_text(encoding="utf-8"))
+        corpus_root = Path(str(held["corpus"])).expanduser().resolve()
+        scope_name = str(held["scope"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"the saved settings {_SETTINGS} of the job cannot be read"
+    if not corpus_root.is_dir():
+        return f"the corpus {shown(corpus_root)} of the job is not a directory"
+    scope = Scope(scope_name, (corpus_root / CLIENTS / scope_name).is_dir())
+    return SavedCorpus(corpus_root, scope, [
+        elements.job_library(job.ledger_path.parent),
+        Library(corpus_record_roots(corpus_root, scope.name if scope.client else None)),
+    ])
+
+
 def job_fan_in(
     store: JobStore,
     job: Job,
@@ -831,21 +855,10 @@ def job_fan_in(
     ]
     if not settled:
         return FanIn()
-    settings_path = store.directory / str(job.record["job"]) / _SETTINGS
-    try:
-        held = json.loads(settings_path.read_text(encoding="utf-8"))
-        corpus_root = Path(str(held["corpus"])).expanduser().resolve()
-        scope_name = str(held["scope"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return FanIn(unchecked=f"the saved settings {_SETTINGS} of the job cannot be read")
-    if not corpus_root.is_dir():
-        return FanIn(unchecked=f"the corpus {shown(corpus_root)} of the job is not a directory")
-    is_client = (corpus_root / CLIENTS / scope_name).is_dir()
-    scope = Scope(scope_name, is_client)
-    libraries = [
-        elements.job_library(job.ledger_path.parent),
-        Library(corpus_record_roots(corpus_root, scope.name if scope.client else None)),
-    ]
+    saved = saved_corpus(store, job)
+    if isinstance(saved, str):
+        return FanIn(unchecked=saved)
+    scope, libraries = saved.scope, saved.libraries
     return FanIn(plans=tuple(evaluate_job_fan_in(
         job,
         scope,

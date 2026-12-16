@@ -483,6 +483,29 @@ def test_partial_sources_warnings_do_not_block_and_are_returned(tmp_path):
     assert pending_changes(store, job)["count"] == 0
 
 
+def test_unreadable_saved_settings_are_named_in_the_verifier_note(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    root = c.corpus(tmp_path / "corpus")
+    job = c.table_record(store, tmp_path / "in", [c.VENDOR])
+    place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
+    (waiting,) = pending_changes(store, job)["changes"]
+    (store.directory / job / "placement.json").unlink()
+
+    result = write_changes(
+        store,
+        job,
+        [{
+            "id": waiting["id"],
+            "change": EXTEND,
+            "text": "The outbound queue is PHANTOM_VENDORS_Q.",
+            "reason": "records outbound queue",
+        }],
+    )
+
+    assert "placement.json" in result["verifier_note"]
+    assert "not fully checked" in result["verifier_note"]
+
+
 def test_dropped_caveat_and_enum_default_check_warn_without_blocking(tmp_path):
     store = JobStore(tmp_path / "jobs")
     root = c.corpus(tmp_path / "corpus")
