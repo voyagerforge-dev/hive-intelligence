@@ -1510,8 +1510,6 @@ def verify_corpus_cards(
                                 f"(contradiction={best_con_score.contradiction:.2f})"
                                 + (
                                     f" ({sample.unverified_sources} cited source(s) not verified)"
-                                    if sample.partial_sources and sample.unverified_sources
-                                    else " (partial sources)"
                                     if sample.partial_sources
                                     else ""
                                 )
