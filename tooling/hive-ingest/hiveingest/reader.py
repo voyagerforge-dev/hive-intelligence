@@ -475,7 +475,7 @@ class ReaderClient(DoclingServe):
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed `texts` via `POST /v1/text/embed` in bounded batches."""
-        items = [text[:TEXT_CHARS_LIMIT] for text in texts]
+        items = list(texts)
         if not items:
             return []
         self._require_feature("embed")

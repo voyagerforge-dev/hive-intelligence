@@ -161,8 +161,8 @@ external LLMs:
   mixes record citations with non-record `sources:` entries, missing identifiers downgrade to
   `warn` with `partial_sources: true` (also set on `nli_contradiction` and `nli_not_entailed`
   warnings) instead of blocking against a partial source set. Fenced code blocks are not gated,
-  because code and configuration
-  examples carry illustrative placeholder names; only prose, lists, and tables are checked. The
+  because code and configuration examples carry illustrative placeholder names; only prose,
+  lists, and tables are checked. The
   gate relaxes exact matching in these cases:
   - A structured token (one with `:`, `.`, `_` or `/`) may match across whitespace inside one
     `|`-separated table cell, because PDF export wraps long identifiers mid-word. A plain name
@@ -181,8 +181,8 @@ external LLMs:
     It keeps all-caps lines and lines with a cue such as `not`, `must`, `only`, `deprecated` or
     `warning:`.
   - A card that cites a record which does not resolve, besides one that does, is checked against
-    the resolved records only. Its missing identifiers and 3-class contradictions are `warn` with
-    `partial_sources: true`.
+    the resolved records only. Its missing identifiers are `warn` with `partial_sources: true`.
+    A 3-class contradiction against a resolved record still blocks.
     A record-shaped `sources:` entry that is not a valid versioned id, such as `product/doc/name`
     without `@version`, or any `kind: record` entry with a bad ref, counts the same way. It
     emits an `unresolved_citation` warning that names the ref.
@@ -203,9 +203,9 @@ external LLMs:
     (never downloading in `auto` mode), else falls back to `none`.
   - A 3-class backend (`hive-reader`) emits a blocking `nli_contradiction` on a pure record card
     when a claim's contradiction score is `>= 0.80` and its best entailment score is below `0.75`.
-    When a card has partial sources (mixing record citations with non-record `sources:` entries or
-    an unresolved or malformed record citation), `nli_contradiction` downgrades to `warn` with
-    `partial_sources: true` and `enum_default_check` still runs. A binary backend
+    When a card mixes record citations with non-record `sources:` entries (a hybrid card),
+    `nli_contradiction` downgrades to `warn` with `partial_sources: true` and `enum_default_check`
+    still runs. An unresolved or malformed record citation does not downgrade it. A binary backend
     (`DeBERTa-v3-xsmall` int8 ONNX) emits `nli_not_entailed` warnings (`entailment < 0.50`) and
     never emits `nli_contradiction`.
   - A targeted `enum_default_check` warns when a claim asserts `default`, `only`, or `always` on an

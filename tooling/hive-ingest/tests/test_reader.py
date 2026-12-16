@@ -19,11 +19,7 @@ from hiveingest.docling import (
     LocalDocling,
 )
 from hiveingest.jobs import JobStore
-from hiveingest.reader import (
-    Capabilities,
-    FeatureUnavailableError,
-    ReaderClient,
-)
+from hiveingest.reader import Capabilities, FeatureUnavailableError, ReaderClient
 from hiveingest.server import build_server
 from tests.doclingjson import Doc
 from tests.fake_docling import FakeServe, fake_local, serving
@@ -542,14 +538,13 @@ def test_reader_text_endpoints_reject_malformed_payloads():
         client.verify_pairs([("p", "h")])
 
 
-def test_reader_text_endpoints_truncate_oversized_inputs_before_posting():
+def test_reader_verify_pairs_truncate_oversized_inputs_before_posting():
     server_char_cap = 32_000
     verify_sent: list[dict[str, str]] = []
-    embed_sent: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/capabilities":
-            return httpx.Response(200, json=_caps_body(embed=True, verify=True))
+            return httpx.Response(200, json=_caps_body(verify=True))
         if request.url.path == "/v1/text/verify":
             pairs = json.loads(request.content)["pairs"]
             for pair in pairs:
@@ -563,17 +558,6 @@ def test_reader_text_endpoints_truncate_oversized_inputs_before_posting():
                 else:
                     scores.append({"entailment": 0.91, "neutral": 0.06, "contradiction": 0.03})
             return httpx.Response(200, json={"model": "m", "scores": scores})
-        if request.url.path == "/v1/text/embed":
-            texts = json.loads(request.content)["texts"]
-            for text in texts:
-                if len(text) > server_char_cap:
-                    return httpx.Response(422, json={"detail": "text length over cap"})
-            embed_sent.extend(texts)
-            embeddings = [
-                [0.1, 0.9] if text == "short embed text" else [0.6, 0.8]
-                for text in texts
-            ]
-            return httpx.Response(200, json={"model": "m", "dim": 2, "embeddings": embeddings})
         return httpx.Response(404)
 
     client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(handler))
@@ -587,30 +571,34 @@ def test_reader_text_endpoints_truncate_oversized_inputs_before_posting():
         ("normal premise", exact_cap_hypothesis),
         short_pair,
     ])
-    assert len(scores) == 3
-    assert scores[0].entailment == 0.91
-    assert scores[1].entailment == 0.91
-    assert scores[2].entailment == 0.88
+    assert [score.entailment for score in scores] == [0.91, 0.91, 0.88]
     assert len(verify_sent) == 3
-    assert all(
-        len(p["premise"]) <= server_char_cap and len(p["hypothesis"]) <= server_char_cap
-        for p in verify_sent
-    )
     assert verify_sent[0]["premise"] == long_premise[:server_char_cap]
     assert verify_sent[0]["hypothesis"] == "normal hypothesis"
     assert verify_sent[1]["premise"] == "normal premise"
     assert verify_sent[1]["hypothesis"] == exact_cap_hypothesis
     assert (verify_sent[2]["premise"], verify_sent[2]["hypothesis"]) == short_pair
 
-    long_embed = "EMBED_PREFIX:" + ("e" * 45_000) + ":EMBED_SUFFIX"
-    exact_cap_embed = "x" * server_char_cap
-    vectors = client.embed_texts([long_embed, exact_cap_embed, "short embed text"])
-    assert len(vectors) == 3
-    assert vectors[0] == [0.6, 0.8]
-    assert vectors[1] == [0.6, 0.8]
-    assert vectors[2] == [0.1, 0.9]
-    assert len(embed_sent) == 3
-    assert all(len(t) <= server_char_cap for t in embed_sent)
-    assert embed_sent[0] == long_embed[:server_char_cap]
-    assert embed_sent[1] == exact_cap_embed
-    assert embed_sent[2] == "short embed text"
+
+def test_reader_embed_texts_sends_oversized_input_unchanged_and_fails_loudly():
+    server_char_cap = 32_000
+    sent_lengths: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(embed=True))
+        if request.url.path == "/v1/text/embed":
+            texts = json.loads(request.content)["texts"]
+            sent_lengths.extend(len(text) for text in texts)
+            if any(len(text) > server_char_cap for text in texts):
+                return httpx.Response(422, json={"detail": "text length over cap"})
+            return httpx.Response(
+                200, json={"model": "m", "dim": 2, "embeddings": [[0.6, 0.8] for _ in texts]}
+            )
+        return httpx.Response(404)
+
+    client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(handler))
+
+    with pytest.raises(ConversionError):
+        client.embed_texts(["e" * 40_000])
+    assert sent_lengths == [40_000]

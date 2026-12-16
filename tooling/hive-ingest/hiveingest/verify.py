@@ -16,7 +16,7 @@ card text to an external LLM (keeping private `clients/<client>/...` cards offli
    `DebertaXsmallOnnxVerifier`):
    - Direction A (Card Claim -> Cited Source): blocks on high-confidence 3-class NLI contradictions
      (`contradiction >= 0.80`) on pure record cards (downgrading to `warn` tagged `partial_sources`
-     when the card also cites non-record sources or an unresolved record), warns
+     when the card also cites non-record sources), warns
      on binary-backend non-entailments (`entailment < 0.50`, never blocking or mislabeling binary
      `not_entailment` as a contradiction), and runs a targeted `enum_default_check` guardrail for
      swapped enum defaults when sibling `UPPER_SNAKE` options share a source premise.
@@ -1422,7 +1422,7 @@ def verify_corpus_cards(
                             claim_text=claim,
                             premise=source.premises[prem_idx],
                             partial_sources=has_partial_sources,
-                            unverified_sources=unverified_total,
+                            unverified_sources=unverified_source_count,
                         )
                     )
 
@@ -1493,9 +1493,10 @@ def verify_corpus_cards(
                         and best_con_score.contradiction >= CONTRADICTION_BLOCK_THRESHOLD
                         and best_ent_score.entailment < ENTAILMENT_THREE_CLASS_THRESHOLD
                     ):
-                        blocked_by_contradiction = not sample.partial_sources
+                        hybrid_card = sample.unverified_sources > 0
+                        blocked_by_contradiction = not hybrid_card
                         contradiction_finding: dict[str, Any] = {
-                            "severity": "warn" if sample.partial_sources else "block",
+                            "severity": "warn" if hybrid_card else "block",
                             "kind": "nli_contradiction",
                             "card_id": card_id,
                             "claim_excerpt": _truncate(sample.claim_text),
@@ -1510,12 +1511,12 @@ def verify_corpus_cards(
                                 f"(contradiction={best_con_score.contradiction:.2f})"
                                 + (
                                     f" ({sample.unverified_sources} cited source(s) not verified)"
-                                    if sample.partial_sources
+                                    if hybrid_card
                                     else ""
                                 )
                             ),
                         }
-                        if sample.partial_sources:
+                        if hybrid_card:
                             contradiction_finding["partial_sources"] = True
                         findings.append(contradiction_finding)
                 else:

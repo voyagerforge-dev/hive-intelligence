@@ -1970,7 +1970,7 @@ def test_hybrid_cards_downgrade_three_class_contradiction_and_keep_enum_default_
         verifier_mode="reader",
     )
 
-    assert report["blocking_count"] == 1
+    assert report["blocking_count"] == 2
     assert report["counts_by_kind"]["nli_contradiction"] == 3
 
     hybrid_con = next(
@@ -1998,8 +1998,8 @@ def test_hybrid_cards_downgrade_three_class_contradiction_and_keep_enum_default_
         if f["card_id"] == "widgets/unresolved-half-contradict"
         and f["kind"] == "nli_contradiction"
     )
-    assert unresolved_con["severity"] == "warn"
-    assert unresolved_con["partial_sources"] is True
+    assert unresolved_con["severity"] == "block"
+    assert "partial_sources" not in unresolved_con
 
     pure_con = next(
         f
