@@ -34,7 +34,7 @@ from hiveserve.server import build_http_app
 
 CARD = "---\ntitle: Wave Replen\ndescription: replen feeds waves\nrelated: []\nsources: [widgets.md]\n---\nBody.\n"
 
-IMAGE = "docker.io/library/postgres:16-alpine"
+IMAGE = "public.ecr.aws/docker/library/postgres:16-alpine"
 
 
 @pytest.fixture(autouse=True)
