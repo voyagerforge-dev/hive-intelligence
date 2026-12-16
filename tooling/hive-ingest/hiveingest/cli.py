@@ -277,6 +277,11 @@ def _parser() -> argparse.ArgumentParser:
         "write", help="give the changes (and deferred targets) of placements")
     write.add_argument("job")
     write.add_argument("file", help="JSON file with a list of changes")
+    write.add_argument(
+        "--verifier", choices=VERIFIER_MODES, default="auto",
+        help="NLI verifier backend for write-time verification: auto (reader -> cached local-ml "
+             "weights -> none), reader, local-ml (downloads pinned ONNX weights into the Hugging "
+             "Face cache on first use), or none (Exact-ID gate only; default auto)")
     commands.add_parser("serve", help="run the MCP server over stdio")
     return parser
 
@@ -420,7 +425,14 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
     if args.command == "changes":
         return pending_changes(store, args.job, args.limit)
     if args.command == "write":
-        return write_changes(store, args.job, _listed(args.file, "changes", PlacementError))
+        resolved_ver = resolve_verifier(args.verifier, reader=_reader_client(args))
+        return write_changes(
+            store,
+            args.job,
+            _listed(args.file, "changes", PlacementError),
+            resolved_verifier=resolved_ver,
+            verifier_mode=args.verifier,
+        )
     if args.command == "restore":
         return restore(store, args.job, args.element, args.reason)
     return queues.settle(store, args.job, args.decision, args.choice, args.reason)
@@ -448,6 +460,8 @@ def main(argv: list[str] | None = None) -> int:
         blocking = summary.get("blocking_count")
         return 1 if isinstance(blocking, int) and blocking > 0 else 0
     print(json.dumps(summary, indent=2, ensure_ascii=False))
+    if args.command == "write" and summary.get("blocked"):
+        return 1
     return 0
 
 

@@ -77,7 +77,10 @@ INSTRUCTIONS = (
     "'duplicate, skip' with a reason and no prose change). When fan_in_exceeded is true, follow "
     "the hub-and-child split plan (or call plan_splits) rather than stuffing more than 6 "
     "substantive source documents into one flat card. A correction goes to the person queue. "
-    "Placement writes nothing into the corpus. "
+    "Placement writes nothing into the corpus. Before write_changes commits proposed card text, "
+    "it runs the verify-cards checks against the cited records: a blocking exact_id_missing or "
+    "blocking nli_contradiction refuses the whole write (blocked=true) and returns the findings; "
+    "warnings do not block and are returned with the result. "
     "verify_cards checks corpus cards against their cited source records (read-only, offline-safe). "
     "Report the gaps and the left-out elements that the summaries list first: list_elements and "
     "list_diagram_elements page through all of them. Only a person restores a left-out element "
@@ -396,7 +399,11 @@ def build_server(store: JobStore, reader: DoclingReader,
         return await anyio.to_thread.run_sync(job_changes, store, job, limit)
 
     @server.tool()
-    async def write_changes(job: str, changes: list[Change]) -> dict[str, object]:
+    async def write_changes(
+        job: str,
+        changes: list[Change],
+        verifier: str = "auto",
+    ) -> dict[str, object]:
         """Give your change for placements. For a settled placement, give the id, a change that
         it allows ('fill a gap', 'extend' or 'correct'), the text of the change and your reason.
         For a placement with needs_target=true, also give 'target' (a candidate card id, 'new
@@ -408,10 +415,27 @@ def build_server(store: JobStore, reader: DoclingReader,
         with another option and your reason in place of a change: a person settles it. You cannot
         dispute other places.
 
-        All changes are checked first, and one bad change applies none. Nothing is written into
-        the corpus.
+        Before committing proposed card text, runs the verify-cards checks against its cited
+        records (verifier: 'auto', 'reader', 'local-ml', or 'none'; default 'auto'). A blocking
+        exact_id_missing or blocking nli_contradiction refuses the whole write (blocked=true,
+        written=0) and returns the findings. Warnings (partial_sources, dropped_caveat,
+        enum_default_check, nli_not_entailed, unresolved_citation) do not block and are returned
+        with the result. All changes are checked first, and one bad change applies none. Nothing
+        is written into the corpus.
         """
-        return await anyio.to_thread.run_sync(job_write, store, job, changes)
+        reader_client = reader.serve if isinstance(reader.serve, ReaderClient) else None
+
+        def _write() -> dict[str, object]:
+            resolved = resolve_verifier(verifier, reader=reader_client)
+            return job_write(
+                store,
+                job,
+                changes,
+                resolved_verifier=resolved,
+                verifier_mode=verifier,
+            )
+
+        return await anyio.to_thread.run_sync(_write)
 
     @server.tool(name="extract_diagrams")
     async def diagrams(job: str, namespace: str | None = None,

@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -195,6 +195,18 @@ class VerifyError(ValueError):
 
 
 @dataclass(frozen=True)
+class VerificationTarget:
+    """One card (on disk or proposed in memory) to verify against cited source records."""
+
+    card_id: str
+    body: str
+    front: Mapping[str, Any]
+    libraries: Sequence[Library]
+    extra_refs: Sequence[str] = ()
+    decision_id: str | None = None
+
+
+@dataclass(frozen=True)
 class _CardEntry:
     id: str
     path: Path
@@ -223,6 +235,7 @@ class _SourceCorpus:
 
 @dataclass(frozen=True)
 class _PendingClaimPair:
+    target_index: int
     card_id: str
     cited_records: tuple[str, ...]
     claim_index: int
@@ -231,15 +244,18 @@ class _PendingClaimPair:
     partial_sources: bool = False
     unverified_sources: int = 0
     hybrid_card: bool = False
+    decision_id: str | None = None
 
 
 @dataclass(frozen=True)
 class _PendingCaveatPair:
+    target_index: int
     card_id: str
     cited_records: tuple[str, ...]
     source_record: str
     caveat_text: str
     card_passage: str
+    decision_id: str | None = None
 
 
 # -- Path validation & card discovery ------------------------------------------------------------
@@ -255,6 +271,20 @@ def _require_existing_dir(value: str | Path, setting: str) -> Path:
     return path.resolve()
 
 
+def split_frontmatter(raw: str) -> tuple[dict[str, Any], str]:
+    """Split optional YAML frontmatter from raw card text, falling back to an empty dict."""
+    match = _FRONT_MATTER.match(raw)
+    if not match:
+        return {}, raw
+    try:
+        front = yaml.load(match[1], Loader=_LOADER)
+    except yaml.YAMLError:
+        return {}, raw
+    if not isinstance(front, dict):
+        return {}, raw
+    return front, raw[match.end() :]
+
+
 def _parse_card_file(path: Path, card_id: str, client: str | None) -> _CardEntry:
     try:
         raw = path.read_text(encoding="utf-8")
@@ -268,9 +298,8 @@ def _parse_card_file(path: Path, card_id: str, client: str | None) -> _CardEntry
     return _CardEntry(id=card_id, path=path, client=client, front=front, body=body)
 
 
-def _discover_cards(root: Path) -> list[_CardEntry]:
-    """Read all cards under `concepts/` and `clients/` without modifying anything on disk."""
-    cards: list[_CardEntry] = []
+def _iter_card_paths(root: Path) -> Iterator[tuple[Path, str, str | None]]:
+    """Yield `(path, card_id, client)` for every card under `concepts/` and `clients/`."""
     concepts_dir = root / _CONCEPTS
     if concepts_dir.is_dir():
         concepts_resolved = concepts_dir.resolve()
@@ -284,7 +313,7 @@ def _discover_cards(root: Path) -> list[_CardEntry]:
             ):
                 continue
             card_id = relative.with_suffix("").as_posix()
-            cards.append(_parse_card_file(path, card_id, None))
+            yield path, card_id, None
 
     clients_dir = root / _CLIENTS
     if clients_dir.is_dir():
@@ -308,8 +337,17 @@ def _discover_cards(root: Path) -> list[_CardEntry]:
                 ):
                     continue
                 card_id = f"{_CLIENTS}/{client}/{relative.with_suffix('').as_posix()}"
-                cards.append(_parse_card_file(path, card_id, client))
+                yield path, card_id, client
 
+
+def discover_card_ids(root: Path) -> frozenset[str]:
+    """Return every card id under `concepts/` and `clients/` without reading card bodies."""
+    return frozenset(card_id for _, card_id, _ in _iter_card_paths(root))
+
+
+def _discover_cards(root: Path) -> list[_CardEntry]:
+    """Read all cards under `concepts/` and `clients/` without modifying anything on disk."""
+    cards = [_parse_card_file(path, card_id, client) for path, card_id, client in _iter_card_paths(root)]
     cards.sort(key=lambda item: item.id)
     return cards
 
@@ -349,6 +387,12 @@ def _filter_cards(
             selected = [card for card in selected if card.id.startswith(norm_prefix)]
 
     return selected
+
+
+def cites_sources(front: Mapping[str, Any]) -> bool:
+    """Whether a card front lists any source, record or not. `verify-cards` skips a card without."""
+    refs, unverified, malformed = _card_source_refs(front)
+    return bool(refs or unverified or malformed)
 
 
 def _card_source_refs(
@@ -1257,39 +1301,55 @@ def _require_shared_records(root: Path, resolved_records: Path | None) -> None:
         raise VerifyError(str(error)) from error
 
 
-def verify_corpus_cards(
-    corpus_root: str | Path,
+def _with_decision(finding: dict[str, Any], decision_id: str | None) -> dict[str, Any]:
+    if decision_id is not None:
+        finding["decision_id"] = decision_id
+    return finding
+
+
+def _find_in_libraries(libraries: Sequence[Library], record_id: RecordId) -> Version:
+    """Resolve `record_id` from the first library holding that exact version, else first holding it."""
+    first_error: Exception | None = None
+    fallback: Library | None = None
+    for library in libraries:
+        try:
+            versions = library.versions(record_id)
+        except RecordError as error:
+            if first_error is None:
+                first_error = error
+            continue
+        if not versions:
+            continue
+        if any(v.version == record_id.version for v in versions):
+            return library.find(record_id)
+        if fallback is None:
+            fallback = library
+    if fallback is not None:
+        return fallback.find(record_id)
+    if first_error is not None:
+        raise first_error
+    raise Unresolved(f"there is no record {record_id.record}")
+
+
+def _has_any_version(libraries: Sequence[Library], record_id: RecordId) -> bool:
+    for library in libraries:
+        try:
+            if library.versions(record_id):
+                return True
+        except RecordError:
+            return True
+    return False
+
+
+def verify_targets(
+    targets: Sequence[VerificationTarget],
     *,
-    records_dir: str | Path | None = None,
-    cards: Sequence[str] | None = None,
-    prefix: str | None = None,
+    all_card_ids: frozenset[str] = frozenset(),
     resolved_verifier: ResolvedVerifier | None = None,
     verifier_mode: str = "auto",
+    on_missing_record: Callable[[RecordId], None] | None = None,
 ) -> dict[str, Any]:
-    """Verify corpus cards against their cited raw source records (100% read-only)."""
-    root = _require_existing_dir(corpus_root, "corpus_root")
-    resolved_records: Path | None
-    if records_dir is not None:
-        resolved_records = _require_existing_dir(records_dir, "--records")
-    else:
-        default_sources = root / _SOURCES
-        resolved_records = default_sources.resolve() if default_sources.is_dir() else None
-
-    all_cards = _discover_cards(root)
-    if not all_cards:
-        raise VerifyError(
-            f"corpus {str(corpus_root)!r} holds no cards under {_CONCEPTS}/ or {_CLIENTS}/"
-        )
-    all_card_ids = frozenset(card.id for card in all_cards)
-    selected_cards = _filter_cards(all_cards, cards=cards, prefix=prefix)
-    if not selected_cards:
-        raise VerifyError(f"no card matches --prefix {prefix!r}")
-
-    clients_dir = root / _CLIENTS
-    clients_arg: Path | str = clients_dir.resolve() if clients_dir.is_dir() else ""
-    shared_arg: Path | str = resolved_records if resolved_records is not None else ""
-    libraries: dict[str | None, Library] = {}
-
+    """Run Exact-ID Existence Gate and optional NLI checks across card targets (100% read-only)."""
     findings: list[dict[str, Any]] = []
     cards_checked = 0
     cards_without_citations = 0
@@ -1302,30 +1362,40 @@ def verify_corpus_cards(
 
     pending_claims: list[_PendingClaimPair] = []
     pending_caveats: list[_PendingCaveatPair] = []
-    claim_sources: dict[tuple[str, int], _SourcePremise] = {}
+    claim_sources: dict[tuple[int, int], _SourcePremise] = {}
 
-    for card in selected_cards:
-        refs, unverified_source_count, malformed_refs = _card_source_refs(card.front)
+    for target_index, target in enumerate(targets):
+        refs, unverified_source_count, malformed_refs = _card_source_refs(target.front)
+        seen_ref_keys = {(rid.cite, rid.anchor) for _, rid in refs}
+        for raw_extra in target.extra_refs:
+            cleaned_extra = raw_extra.strip()
+            if not cleaned_extra:
+                continue
+            extra_id = parse_id(cleaned_extra)
+            if extra_id is None:
+                malformed_refs.append(cleaned_extra)
+                continue
+            key = (extra_id.cite, extra_id.anchor)
+            if key not in seen_ref_keys:
+                seen_ref_keys.add(key)
+                refs.append((cleaned_extra, extra_id))
+
         if not refs and not malformed_refs:
             cards_without_citations += 1
             continue
         unresolved_record_count = len(malformed_refs)
         for malformed_ref in malformed_refs:
-            findings.append({
+            findings.append(_with_decision({
                 "severity": "warn",
                 "kind": "unresolved_citation",
-                "card_id": card.id,
+                "card_id": target.card_id,
                 "ref": malformed_ref,
                 "reason": "not a valid versioned record id",
                 "cited_records": [r[0] for r in refs],
                 "message": (
-                    f"Card {card.id!r} cites {malformed_ref!r} which is not a valid record id"
+                    f"Card {target.card_id!r} cites {malformed_ref!r} which is not a valid record id"
                 ),
-            })
-
-        if card.client not in libraries:
-            libraries[card.client] = Library(record_roots(shared_arg, clients_arg, card.client))
-        library = libraries[card.client]
+            }, target.decision_id))
 
         resolved_versions: list[Version] = []
         scopes: dict[str, list[Element] | None] = {}
@@ -1333,21 +1403,28 @@ def verify_corpus_cards(
             version: Version | None = None
             element: Element | None = None
             try:
-                version = library.find(record_id)
+                version = _find_in_libraries(target.libraries, record_id)
                 if record_id.anchor is not None:
                     element = version.element(record_id.anchor)
             except (Unresolved, RecordError) as error:
-                if isinstance(error, Unresolved) and not library.versions(record_id):
-                    _require_shared_records(root, resolved_records)
-                findings.append({
+                if (
+                    on_missing_record is not None
+                    and isinstance(error, Unresolved)
+                    and not _has_any_version(target.libraries, record_id)
+                ):
+                    on_missing_record(record_id)
+                findings.append(_with_decision({
                     "severity": "warn",
                     "kind": "unresolved_citation",
-                    "card_id": card.id,
+                    "card_id": target.card_id,
                     "ref": raw_ref,
                     "reason": str(error),
                     "cited_records": [r[0] for r in refs],
-                    "message": f"Card {card.id!r} cites {raw_ref!r} which could not be resolved: {error}",
-                })
+                    "message": (
+                        f"Card {target.card_id!r} cites {raw_ref!r} which could not be resolved: "
+                        f"{error}"
+                    ),
+                }, target.decision_id))
             if version is None:
                 unresolved_record_count += 1
                 continue
@@ -1383,18 +1460,20 @@ def verify_corpus_cards(
             excluded.add(rid.record)
             excluded.add(rid.name)
 
-        for token, excerpt in _extract_card_identifiers(card.body, excluded_tokens=frozenset(excluded)):
+        for token, excerpt in _extract_card_identifiers(
+            target.body, excluded_tokens=frozenset(excluded)
+        ):
             if not _identifier_exists_in_source(token, source):
                 exact_finding: dict[str, Any] = {
                     "severity": "warn" if has_partial_sources else "block",
                     "kind": "exact_id_missing",
-                    "card_id": card.id,
+                    "card_id": target.card_id,
                     "identifier": token,
                     "claim_excerpt": excerpt,
                     "cited_records": cited_cites_list,
                     "message": (
-                        f"Identifier {token!r} on card {card.id!r} is absent from cited source "
-                        f"records ({', '.join(cited_cites_list)})"
+                        f"Identifier {token!r} on card {target.card_id!r} is absent from cited "
+                        f"source records ({', '.join(cited_cites_list)})"
                         + (
                             f" ({unverified_total} cited source(s) not verified)"
                             if has_partial_sources
@@ -1404,20 +1483,21 @@ def verify_corpus_cards(
                 }
                 if has_partial_sources:
                     exact_finding["partial_sources"] = True
-                findings.append(exact_finding)
+                findings.append(_with_decision(exact_finding, target.decision_id))
 
         # Queue Check 2 NLI pairs when a verifier is active.
         if active_verifier is not None and source.premises:
             premise_index = _build_bm25_index([p.text for p in source.premises])
-            claims = _extract_card_claims(card.body)
+            claims = _extract_card_claims(target.body)
             for claim_idx, claim in enumerate(claims):
                 ranked = _rank_texts(claim, premise_index, top_k=TOP_PREMISES_PER_CLAIM)
                 top_premise = source.premises[ranked[0][0]]
-                claim_sources[(card.id, claim_idx)] = top_premise
+                claim_sources[(target_index, claim_idx)] = top_premise
                 for prem_idx, _ in ranked:
                     pending_claims.append(
                         _PendingClaimPair(
-                            card_id=card.id,
+                            target_index=target_index,
+                            card_id=target.card_id,
                             cited_records=source.cited_cites,
                             claim_index=claim_idx,
                             claim_text=claim,
@@ -1425,24 +1505,27 @@ def verify_corpus_cards(
                             partial_sources=has_partial_sources,
                             unverified_sources=unverified_total,
                             hybrid_card=unverified_source_count > 0,
+                            decision_id=target.decision_id,
                         )
                     )
 
             if source.caveats:
-                card_passages = _extract_card_passages(card.body)
+                card_passages = _extract_card_passages(target.body)
                 passage_index = _build_bm25_index(card_passages)
                 for record_cite, caveat in source.caveats:
                     matched_passage = _match_card_passage_for_caveat(
-                        caveat, card_passages, passage_index, card.body
+                        caveat, card_passages, passage_index, target.body
                     )
                     if matched_passage:
                         pending_caveats.append(
                             _PendingCaveatPair(
-                                card_id=card.id,
+                                target_index=target_index,
+                                card_id=target.card_id,
                                 cited_records=source.cited_cites,
                                 source_record=record_cite,
                                 caveat_text=caveat,
                                 card_passage=matched_passage,
+                                decision_id=target.decision_id,
                             )
                         )
 
@@ -1466,15 +1549,16 @@ def verify_corpus_cards(
             claim_scores = all_scores[: len(pending_claims)]
             caveat_scores = all_scores[len(pending_claims) :]
 
-            # Group Direction A scores by `(card_id, claim_index)`.
+            # Group Direction A scores by `(target_index, claim_index)`.
             grouped: dict[
-                tuple[str, int], list[tuple[_PendingClaimPair, NliScore]]
+                tuple[int, int], list[tuple[_PendingClaimPair, NliScore]]
             ] = {}
             for item, score in zip(pending_claims, claim_scores, strict=True):
-                grouped.setdefault((item.card_id, item.claim_index), []).append((item, score))
+                grouped.setdefault((item.target_index, item.claim_index), []).append((item, score))
 
-            for (card_id, claim_idx), scored_list in grouped.items():
+            for (target_index, claim_idx), scored_list in grouped.items():
                 sample = scored_list[0][0]
+                card_id = sample.card_id
                 is_three_class = any(sc.contradiction is not None for _, sc in scored_list)
                 backend_type = "3-class" if is_three_class else "binary"
                 best_ent_item, best_ent_score = max(
@@ -1519,7 +1603,7 @@ def verify_corpus_cards(
                         }
                         if sample.hybrid_card:
                             contradiction_finding["partial_sources"] = True
-                        findings.append(contradiction_finding)
+                        findings.append(_with_decision(contradiction_finding, sample.decision_id))
                 else:
                     # 2-class binary backend: NEVER emit a blocking nli_contradiction.
                     if best_ent_score.entailment < ENTAILMENT_BINARY_THRESHOLD:
@@ -1542,15 +1626,17 @@ def verify_corpus_cards(
                         }
                         if sample.partial_sources:
                             not_entailed_finding["partial_sources"] = True
-                        findings.append(not_entailed_finding)
+                        findings.append(_with_decision(not_entailed_finding, sample.decision_id))
 
                 # Targeted enum-default guardrail (catches swapped enum defaults that NLI misses).
                 if not blocked_by_contradiction:
-                    guard_premise = claim_sources.get((card_id, claim_idx), best_ent_item.premise)
+                    guard_premise = claim_sources.get(
+                        (target_index, claim_idx), best_ent_item.premise
+                    )
                     for enum_tok, siblings, mod_name in check_enum_default_guardrail(
                         sample.claim_text, guard_premise.parent_text
                     ):
-                        findings.append({
+                        findings.append(_with_decision({
                             "severity": "warn",
                             "kind": "enum_default_check",
                             "card_id": card_id,
@@ -1566,13 +1652,13 @@ def verify_corpus_cards(
                                 f"source {guard_premise.record_cite} lists sibling enum(s) "
                                 f"{', '.join(siblings)} without binding {mod_name!r} to {enum_tok!r}"
                             ),
-                        })
+                        }, sample.decision_id))
 
             # Direction B: Dropped-caveat warnings (NEVER blocking).
             for caveat_item, score in zip(pending_caveats, caveat_scores, strict=True):
                 is_three_class = score.contradiction is not None
                 if score.entailment < DROPPED_CAVEAT_THRESHOLD:
-                    findings.append({
+                    findings.append(_with_decision({
                         "severity": "warn",
                         "kind": "dropped_caveat",
                         "card_id": caveat_item.card_id,
@@ -1586,7 +1672,7 @@ def verify_corpus_cards(
                             f"Caveat from {caveat_item.source_record} may be omitted on card "
                             f"{caveat_item.card_id!r} (entailment={score.entailment:.2f})"
                         ),
-                    })
+                    }, caveat_item.decision_id))
 
     counts_by_kind = {kind: 0 for kind in _FINDING_KINDS}
     blocking_count = 0
@@ -1600,12 +1686,10 @@ def verify_corpus_cards(
             warning_count += 1
 
     return {
-        "corpus": str(root),
-        "records_dir": str(resolved_records) if resolved_records is not None else None,
         "verifier": verifier_label,
         "verifier_mode": verifier_mode,
         "verifier_note": verifier_note,
-        "cards_total": len(selected_cards),
+        "cards_total": len(targets),
         "cards_checked": cards_checked,
         "cards_without_citations": cards_without_citations,
         "cards_skipped_unresolved": cards_skipped_unresolved,
@@ -1613,6 +1697,65 @@ def verify_corpus_cards(
         "warning_count": warning_count,
         "counts_by_kind": counts_by_kind,
         "findings": findings,
+    }
+
+
+def verify_corpus_cards(
+    corpus_root: str | Path,
+    *,
+    records_dir: str | Path | None = None,
+    cards: Sequence[str] | None = None,
+    prefix: str | None = None,
+    resolved_verifier: ResolvedVerifier | None = None,
+    verifier_mode: str = "auto",
+) -> dict[str, Any]:
+    """Verify corpus cards against their cited raw source records (100% read-only)."""
+    root = _require_existing_dir(corpus_root, "corpus_root")
+    resolved_records: Path | None
+    if records_dir is not None:
+        resolved_records = _require_existing_dir(records_dir, "--records")
+    else:
+        default_sources = root / _SOURCES
+        resolved_records = default_sources.resolve() if default_sources.is_dir() else None
+
+    all_cards = _discover_cards(root)
+    if not all_cards:
+        raise VerifyError(
+            f"corpus {str(corpus_root)!r} holds no cards under {_CONCEPTS}/ or {_CLIENTS}/"
+        )
+    all_card_ids = frozenset(card.id for card in all_cards)
+    selected_cards = _filter_cards(all_cards, cards=cards, prefix=prefix)
+    if not selected_cards:
+        raise VerifyError(f"no card matches --prefix {prefix!r}")
+
+    clients_dir = root / _CLIENTS
+    clients_arg: Path | str = clients_dir.resolve() if clients_dir.is_dir() else ""
+    shared_arg: Path | str = resolved_records if resolved_records is not None else ""
+    libraries: dict[str | None, Library] = {}
+    targets: list[VerificationTarget] = []
+    for card in selected_cards:
+        if card.client not in libraries:
+            libraries[card.client] = Library(record_roots(shared_arg, clients_arg, card.client))
+        targets.append(
+            VerificationTarget(
+                card_id=card.id,
+                body=card.body,
+                front=card.front,
+                libraries=(libraries[card.client],),
+            )
+        )
+
+    report = verify_targets(
+        targets,
+        all_card_ids=all_card_ids,
+        resolved_verifier=resolved_verifier,
+        verifier_mode=verifier_mode,
+        on_missing_record=lambda _rid: _require_shared_records(root, resolved_records),
+    )
+    return {
+        "corpus": str(root),
+        "records_dir": str(resolved_records) if resolved_records is not None else None,
+        **report,
     }
 
 

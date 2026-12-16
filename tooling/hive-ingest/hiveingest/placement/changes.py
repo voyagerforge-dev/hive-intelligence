@@ -10,8 +10,12 @@ in the job: nothing writes it into the corpus.
 """
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
+
+from hivegen.records import Library
 
 from hiveingest import queues
 from hiveingest.excerpt import bounded
@@ -20,14 +24,27 @@ from hiveingest.ladder import (
     CLAUDE,
     DUPLICATE,
     JEV,
+    NEW_CONCEPT,
     WAITING_PERSON,
     Decision,
     LadderError,
 )
+from hiveingest.local_ml import ResolvedVerifier
 from hiveingest.masking import message
 from hiveingest.names import shown
 from hiveingest.placement import split, state
+from hiveingest.placement.corpus import (
+    PlacementError,
+    read_card,
+)
 from hiveingest.summary import LIST_LIMIT, ladder_counts
+from hiveingest.verify import (
+    VerificationTarget,
+    cites_sources,
+    discover_card_ids,
+    split_frontmatter,
+    verify_targets,
+)
 
 PENDING_LIMIT = 5
 _EXCERPT_BYTES = 4000
@@ -186,8 +203,93 @@ def _checked(job: Job,
     return list(checked.values())
 
 
-def write_changes(store: JobStore, job_id: str,
-                  changes: Sequence[Mapping[str, object]]) -> dict[str, object]:
+def _verification_context(store: JobStore, job: Job) -> tuple[list[Library], frozenset[str]]:
+    """Return `(libraries, corpus_card_ids)` for write-time checks, or refuse if they are unknown."""
+    saved = split.saved_corpus(store, job)
+    if isinstance(saved, str):
+        raise LadderError(f"no card text is checked or written: {saved}")
+    return saved.libraries, discover_card_ids(saved.root)
+
+
+def _existing_card_front(decision: Decision, card_id: str) -> dict[str, Any]:
+    card_meta = (decision.placement.get("cards") or {}).get(card_id)
+    stored = card_meta.get("path") if isinstance(card_meta, Mapping) else None
+    if not isinstance(stored, str):
+        raise LadderError(f"decision {decision.id}: the card {card_id!r} has no stored path")
+    try:
+        return dict(read_card(Path(stored), card_id, None, None).front)
+    except PlacementError as error:
+        raise LadderError(
+            f"decision {decision.id}: no card text is checked or written: {error}") from error
+
+
+def _commit_target(decision: Decision, given: Mapping[str, Any]) -> str | None:
+    """Return the card target that `given` would commit prose to, or None if no prose commits."""
+    if "dispute" in given:
+        return None
+    if "target" not in given:
+        chosen = state.target(decision)
+        return None if chosen in (None, DUPLICATE) else str(chosen)
+    if given["target"] == DUPLICATE:
+        return None
+    preview = copy.deepcopy(decision)
+    preview.claude_answers(str(given["target"]), str(given["reason"]))
+    state.check_duplicate(preview)
+    chosen = state.target(preview)
+    return None if chosen in (None, DUPLICATE) else str(chosen)
+
+
+def _verify_proposed_changes(
+    store: JobStore,
+    job: Job,
+    checked: Sequence[tuple[Decision, dict[str, Any]]],
+    *,
+    resolved_verifier: ResolvedVerifier | None,
+    verifier_mode: str,
+) -> dict[str, Any]:
+    context: tuple[list[Library], frozenset[str]] | None = None
+    extra_card_ids: set[str] = set()
+    targets: list[VerificationTarget] = []
+    for decision, given in checked:
+        card_id = _commit_target(decision, given)
+        if card_id is None or given.get("kind") == state.CORRECT:
+            continue
+        extra_card_ids.update((decision.placement.get("cards") or {}).keys())
+        if context is None:
+            context = _verification_context(store, job)
+        text = str(given["text"])
+        if card_id == NEW_CONCEPT:
+            front, body = split_frontmatter(text)
+        else:
+            front, body = _existing_card_front(decision, card_id), text
+            if not cites_sources(front):
+                continue
+        targets.append(
+            VerificationTarget(
+                card_id=card_id,
+                body=body,
+                front=front,
+                libraries=context[0],
+                extra_refs=(decision.ref,),
+                decision_id=decision.id,
+            )
+        )
+    return verify_targets(
+        targets,
+        all_card_ids=(context[1] if context else frozenset()) | extra_card_ids,
+        resolved_verifier=resolved_verifier,
+        verifier_mode=verifier_mode,
+    )
+
+
+def write_changes(
+    store: JobStore,
+    job_id: str,
+    changes: Sequence[Mapping[str, object]],
+    *,
+    resolved_verifier: ResolvedVerifier | None = None,
+    verifier_mode: str = "auto",
+) -> dict[str, object]:
     """Take the changes that Claude wrote.
 
     For a settled placement: an `id`, a `change`, its `text` and a `reason`; or, for a place that
@@ -195,42 +297,72 @@ def write_changes(store: JobStore, job_id: str,
     `needs_target: true`: an `id`, the chosen `target` (`<card-id>`, `new concept` or
     `duplicate, skip`), its `reason`, and (except for `duplicate, skip`) a `change` and `text`.
     If Jev leaned to another target, or a `duplicate, skip` fails its check, a person settles it,
-    no change is recorded and the item counts as `disputed`. One bad change applies none.
+    no change is recorded and the item counts as `disputed`.
+
+    Before committing any card text, runs the same verification checks `verify-cards` uses on the
+    proposed text and its cited records. Any blocking `exact_id_missing` or blocking
+    `nli_contradiction` refuses the entire write (`blocked: True`, zero changes applied) and
+    returns the findings. Warnings (`partial_sources`, `dropped_caveat`, `enum_default_check`,
+    `nli_not_entailed`, `unresolved_citation`) do not block and are returned with the result. One
+    bad change applies none.
     """
     with store.locked(job_id):
-        checked = _checked(store.load(job_id), changes)
+        job = store.load(job_id)
+        checked = _checked(job, changes)
+        verification = _verify_proposed_changes(
+            store,
+            job,
+            checked,
+            resolved_verifier=resolved_verifier,
+            verifier_mode=verifier_mode,
+        )
+        blocked = verification["blocking_count"] > 0
         written = skipped = disputed = 0
-        for decision, given in checked:
-            if "dispute" in given:
-                decision.claude_disputes(str(given["dispute"]), given["reason"])
-                disputed += 1
-            else:
-                if "target" in given:
-                    decision.claude_answers(str(given["target"]), given["reason"])
-                    state.check_duplicate(decision)
-                    disputed += decision.status == WAITING_PERSON
-                if state.target(decision) == DUPLICATE:
-                    skipped += 1
-                elif state.target(decision) is not None:
-                    record = {"kind": given["kind"], "text": given["text"],
-                              "reason": given["reason"]}
-                    decision.step(CLAUDE, "wrote", answer=given["kind"], why=given["reason"])
-                    decision.placement["change"] = record
-                    if given["kind"] == state.CORRECT:
-                        card = str(decision.choice)
-                        decision.placement["override"] = queues.queue_card_override(
-                            store, job_id, card=card,
-                            product=str(decision.placement["cards"][card]["product"]),
-                            correction=given["text"], rationale=given["reason"],
-                            evidence=[decision.ref, f"source file: {decision.subjects[0]}"])
-                    written += 1
-            store.save_decision(job_id, decision)
-        job = state.publish(store, job_id)
-        store.publish(job_id)
+        if not blocked:
+            for decision, given in checked:
+                if "dispute" in given:
+                    decision.claude_disputes(str(given["dispute"]), given["reason"])
+                    disputed += 1
+                else:
+                    if "target" in given:
+                        decision.claude_answers(str(given["target"]), given["reason"])
+                        state.check_duplicate(decision)
+                        disputed += decision.status == WAITING_PERSON
+                    if state.target(decision) == DUPLICATE:
+                        skipped += 1
+                    elif state.target(decision) is not None:
+                        record = {"kind": given["kind"], "text": given["text"],
+                                  "reason": given["reason"]}
+                        decision.step(CLAUDE, "wrote", answer=given["kind"], why=given["reason"])
+                        decision.placement["change"] = record
+                        if given["kind"] == state.CORRECT:
+                            card = str(decision.choice)
+                            decision.placement["override"] = queues.queue_card_override(
+                                store, job_id, card=card,
+                                product=str(decision.placement["cards"][card]["product"]),
+                                correction=given["text"], rationale=given["reason"],
+                                evidence=[decision.ref, f"source file: {decision.subjects[0]}"])
+                        written += 1
+                store.save_decision(job_id, decision)
+            job = state.publish(store, job_id)
+            store.publish(job_id)
     found = state.placements(job.decisions)
-    return {"job": job_id, "written": written, "skipped": skipped, "disputed": disputed,
-            "outcomes": state.counts(found)["outcomes"],
-            "changes_waiting": sum(1 for d in found if state.waits_for_change(d)),
-            **split.job_fan_in(store, job).report(),
-            **state.unplaced_summary(job, limit=LIST_LIMIT),
-            **ladder_counts(job)}
+    return {
+        "job": job_id,
+        "blocked": blocked,
+        "written": written,
+        "skipped": skipped,
+        "disputed": disputed,
+        "verifier": verification["verifier"],
+        "verifier_mode": verification["verifier_mode"],
+        "verifier_note": verification["verifier_note"],
+        "blocking_count": verification["blocking_count"],
+        "warning_count": verification["warning_count"],
+        "counts_by_kind": verification["counts_by_kind"],
+        "findings": verification["findings"],
+        "outcomes": state.counts(found)["outcomes"],
+        "changes_waiting": sum(1 for d in found if state.waits_for_change(d)),
+        **split.job_fan_in(store, job).report(),
+        **state.unplaced_summary(job, limit=LIST_LIMIT),
+        **ladder_counts(job),
+    }

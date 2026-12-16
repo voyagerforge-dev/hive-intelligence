@@ -66,7 +66,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `gaps <corpus> [--scope S] [--eval-reports DIR]` | Build a deterministic gap map of uncovered taxonomy topics, thin cards, and eval misses |
 | `place <job> <elements...> --corpus DIR --scope S [--model ID] [--reference PATH]` | Place record elements onto candidate cards; tracks `unplaced_documents` so no document is skipped |
 | `changes <job> [--limit N]` | List placements waiting for a card target or proposed change |
-| `write <job> <file.json>` | Submit proposed changes and deferred targets from a JSON list |
+| `write <job> <file.json> [--verifier auto\|reader\|local-ml\|none]` | Submit proposed changes and deferred targets from a JSON list. Runs the same checks as `verify-cards` on proposed card text before committing; refuses the whole write (exit `1`, `blocked: true`) on a blocking `exact_id_missing` or blocking `nli_contradiction` and returns findings (warnings do not block) |
 | `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6] [--embedder auto\|reader\|local-ml\|tfidf]` | Plan hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes). `auto` tries `hive-reader` (`/v1/text/embed`), then optional `vf-hive-ingest[local-ml]` CPU ONNX (`BAAI/bge-small-en-v1.5`, only if its weights are already cached), then deterministic TF-IDF Ward. Writes nothing into the corpus and persists zero embeddings |
 | `verify-cards <corpus> [--records DIR] [--card ID]... [--prefix PREFIX] [--verifier auto\|reader\|local-ml\|none] [--json]` | Verify concept and client cards against their cited raw source records (100% read-only, offline-safe). Runs the deterministic Exact-ID Existence Gate (blocks on missing concrete identifiers) and optional local NLI contradiction and dropped-caveat audits. Uses the global `--reader-url` / `--reader-api-key-file`. Exits `1` on a blocking finding or when it refuses to run, else `0` |
 | `build-links <corpus> [--apply]` | Propose (or apply with `--apply`) deterministic cross-tier typed `links:` across a corpus |
@@ -216,6 +216,32 @@ external LLMs:
     and timeouts) that the card does not entail (`entailment < 0.75`, for both backends) emit
     non-blocking `dropped_caveat` warnings. These findings in the report are the review queue:
     `verify-cards` never writes a file.
+
+### Write-time verification (`write` / `write_changes`)
+
+Before `write` (and MCP `write_changes`) commits any proposed card text, it runs the same
+`verify-cards` checks against that proposed text and its cited records (the placed element plus
+the `sources:` of the target card). Frontmatter on the proposed text counts only for a `new
+concept`, where the text is the whole card. On an existing card the text is checked in full as card
+body, so frontmatter in it cannot soften a block or hide an identifier.
+
+Two kinds of change are not checked. A `correct` change is a request for a person, not card text.
+An `extend` or `fill a gap` on an existing card with no `sources:` is skipped, as `verify-cards`
+skips such a card. If the target card or the saved placement settings of the job cannot be read,
+the write is refused with the reason and commits nothing.
+
+The check uses `--verifier auto|reader|local-ml|none` (default `auto`) and the global
+`--reader-url` / `--reader-api-key-file`. In `auto` mode it calls no external LLM and downloads no
+weights.
+
+- **Blocking defects refuse the whole write:** When any proposed change in the batch produces a
+  blocking `exact_id_missing` or a blocking `nli_contradiction`, zero changes are committed
+  (`blocked: true`, `written: 0`), the card file and job state remain unchanged, findings are
+  returned in `findings`, and the CLI exits `1`. One bad change applies none.
+- **Warnings do not block:** Non-blocking findings (`partial_sources` downgrades on hybrid or
+  partially resolved cards, `dropped_caveat`, `enum_default_check`, `nli_not_entailed`, and
+  `unresolved_citation`) allow the write to commit (`blocked: false`, CLI exit `0`) and are
+  returned in `findings` alongside `blocking_count`, `warning_count`, and `counts_by_kind`.
 
 ### The Jev key
 
