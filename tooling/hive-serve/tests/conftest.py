@@ -35,7 +35,6 @@ from hiveserve.server import build_http_app
 CARD = "---\ntitle: Wave Replen\ndescription: replen feeds waves\nrelated: []\nsources: [widgets.md]\n---\nBody.\n"
 
 IMAGE = "docker.io/library/postgres:16-alpine"
-PORT = 55433
 
 
 @pytest.fixture(autouse=True)
@@ -70,14 +69,30 @@ def ledger_dsn():
 
     rt = _runtime()
     name = f"hiveserve-test-pg-{uuid.uuid4().hex[:8]}"
-    subprocess.run(
+    # Let the runtime pick a free host port: a fixed one fails `run` (exit 125) whenever
+    # something else on the machine already holds it.
+    started = subprocess.run(
         [rt, "run", "-d", "--rm", "--name", name,
          "-e", "POSTGRES_PASSWORD=test", "-e", "POSTGRES_USER=test", "-e", "POSTGRES_DB=test",
-         "-p", f"{PORT}:5432", IMAGE],
-        check=True, capture_output=True,
+         "-p", "127.0.0.1::5432", IMAGE],
+        capture_output=True, text=True, check=False,
     )
-    dsn = f"postgresql://test:test@127.0.0.1:{PORT}/test"
+    if started.returncode != 0:
+        pytest.fail(
+            f"`{rt} run` for the ledger test Postgres exited {started.returncode}:\n"
+            f"{started.stderr.strip() or started.stdout.strip()}"
+        )
     try:
+        mapped = subprocess.run(
+            [rt, "port", name, "5432/tcp"], capture_output=True, text=True, check=False,
+        )
+        if mapped.returncode != 0 or ":" not in mapped.stdout:
+            pytest.fail(
+                f"`{rt} port {name}` could not report the published port:\n"
+                f"{mapped.stderr.strip() or mapped.stdout.strip()}"
+            )
+        port = mapped.stdout.strip().splitlines()[0].rsplit(":", 1)[1]
+        dsn = f"postgresql://test:test@127.0.0.1:{port}/test"
         # Wait on the DSN the tests use, not on pg_isready inside the container. The image's
         # entrypoint runs a temporary bootstrap server with listen_addresses='' during initdb:
         # pg_isready answers over the unix socket and reports READY while the published port
