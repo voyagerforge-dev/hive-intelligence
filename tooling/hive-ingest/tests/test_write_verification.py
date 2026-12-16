@@ -754,6 +754,35 @@ def test_binary_verifier_not_entailed_warns_without_blocking(tmp_path):
     assert result["findings"][0]["severity"] == "warn"
 
 
+def test_frontmatter_shaped_preamble_on_an_existing_card_is_checked_as_body(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
+    job = c.table_record(store, tmp_path / "in", [c.VENDOR])
+    place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
+    job_before = _job_snapshot(store, job)
+    (waiting,) = pending_changes(store, job)["changes"]
+
+    result = write_changes(
+        store,
+        job,
+        [{
+            "id": waiting["id"],
+            "change": EXTEND,
+            "text": (
+                "---\ntitle: PhantomVendorService\nqueue: PHANTOM_VENDORS_Q\n---\n"
+                "The outbound queue is described in the record."
+            ),
+            "reason": "hides identifiers in a preamble",
+        }],
+    )
+
+    assert result["blocked"] is True
+    assert result["written"] == 0
+    identifiers = {f["identifier"] for f in result["findings"] if f["kind"] == "exact_id_missing"}
+    assert "PHANTOM_VENDORS_Q" in identifiers
+    assert _job_snapshot(store, job) == job_before
+
+
 def test_new_concept_frontmatter_with_a_non_record_source_downgrades_to_warning(tmp_path):
     store = JobStore(tmp_path / "jobs")
     root = c.corpus(tmp_path / "corpus")

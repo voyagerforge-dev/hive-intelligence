@@ -222,8 +222,8 @@ external LLMs:
 Before `write` (and MCP `write_changes`) commits any proposed card text, it runs the same
 `verify-cards` checks against that proposed text and its cited records (the placed element plus
 the `sources:` of the target card). Frontmatter on the proposed text counts only for a `new
-concept`, where the text is the whole card; on an existing card it is ignored, so it cannot soften a
-block. A `correct` change is a request for a person and is not checked, and an `extend` or `fill a
+concept`, where the text is the whole card. On an existing card the text is checked in full as card
+body, so frontmatter in it cannot soften a block or hide an identifier. A `correct` change is a request for a person and is not checked, and an `extend` or `fill a
 gap` on an existing card with no `sources:` is not checked, as `verify-cards` skips such a card. If
 the target card or the saved placement settings of the job cannot be read, the write is refused with
 the reason and commits nothing. It uses

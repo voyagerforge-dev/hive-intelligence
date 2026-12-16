@@ -257,17 +257,17 @@ def _verify_proposed_changes(
         extra_card_ids.update((decision.placement.get("cards") or {}).keys())
         if context is None:
             context = _verification_context(store, job)
-        proposed_front, proposed_body = split_frontmatter(str(given["text"]))
+        text = str(given["text"])
         if card_id == NEW_CONCEPT:
-            front = proposed_front
+            front, body = split_frontmatter(text)
         else:
-            front = _existing_card_front(decision, card_id)
+            front, body = _existing_card_front(decision, card_id), text
             if not cites_sources(front):
                 continue
         targets.append(
             VerificationTarget(
                 card_id=card_id,
-                body=proposed_body,
+                body=body,
                 front=front,
                 libraries=context[0],
                 extra_refs=(decision.ref,),
