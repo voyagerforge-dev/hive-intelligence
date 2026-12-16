@@ -1,8 +1,11 @@
 """MCP door: read + ledger tools over one resolver+ledger core."""
 from __future__ import annotations
 
+import functools
+from collections.abc import Callable
 from typing import Any, Literal
 
+import anyio
 from hivegen.corpus import require_dir
 from hivegen.records import require_shared_records
 from mcp.server.fastmcp import Context, FastMCP
@@ -74,6 +77,11 @@ def _labels(title: str, *, read_only: bool, destructive: bool, idempotent: bool,
                                            openWorldHint=open_world)}
 
 
+async def _run_sync[**P, R](fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
+    """Run a synchronous tool body on AnyIO's worker thread pool so it cannot block the loop."""
+    return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+
+
 def owner_from_ctx(ctx: Context, settings) -> str:
     req = getattr(ctx.request_context, "request", None)
     headers = getattr(req, "headers", None)
@@ -131,16 +139,21 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
 
     @mcp.tool(**_read_only("List Concept Cards"))
     @track_tool("list_concepts")
-    def list_concepts(client: str | None = None, product: str | None = None) -> list[dict]:
+    async def list_concepts(client: str | None = None, product: str | None = None) -> list[dict]:
         """List selectable OKF cards, lean (id + title, no description). Optionally scope by
         `product`, or by `client` to include that client's memory. For a topic or subject
         question, prefer `find_concepts` - listing the whole catalogue is large."""
-        return tools.list_concepts(cdir, cldir, client=client, product=product)
+        return await _run_sync(tools.list_concepts, cdir, cldir, client=client, product=product)
 
     @mcp.tool(**_read_only("Search Concept Cards", open_world=calls_out))
     @track_tool("find_concepts")
-    def find_concepts(query: str, product: str | None = None, limit: int = 20,
-                      client: str | None = None, as_of: str | None = None) -> list[dict] | dict:
+    async def find_concepts(
+        query: str,
+        product: str | None = None,
+        limit: int = 20,
+        client: str | None = None,
+        as_of: str | None = None,
+    ) -> list[dict] | dict:
         """Search concept cards by name or by what they mean, and get back a small ranked
         set with descriptions. Use this for any topic or subject question ("explain X",
         "how does Y work") instead of listing the whole catalogue; then load the ids you
@@ -154,13 +167,22 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         "reason": ...}` instead, so the caller can tell a model ranking from the deterministic
         fallback that is served when the service is unavailable (or the configured model has no
         declared calibration posture); the hits are the same shape either way."""
-        return tools.find_concepts(cdir, query, clients_dir=cldir, product=product,
-                                   limit=limit, client=client, semantic=semantic, as_of=as_of,
-                                   records_dir=rdir)
+        return await _run_sync(
+            tools.find_concepts,
+            cdir,
+            query,
+            clients_dir=cldir,
+            product=product,
+            limit=limit,
+            client=client,
+            semantic=semantic,
+            as_of=as_of,
+            records_dir=rdir,
+        )
 
     @mcp.tool(**_read_only("Get Card"))
     @track_tool("get_card")
-    def get_card(card_id: str) -> str:
+    async def get_card(card_id: str) -> str:
         """Return the full markdown of one OKF card (concept or client memory) by id. Strictly
         text-only; when ASSETS_DIR is configured and the card links to available visual assets,
         appends a plain-text notice listing those asset ids for inspection with `get_asset`. When
@@ -168,32 +190,57 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         resolvable source records, appends a bounded plain-text `Available source records` notice
         listing size, table count, top sections and technical anchors for inspection with
         `get_record` or `find_records`."""
-        return tools.get_card_text(cdir, card_id, cldir, assets_dir=adir, records_dir=rdir)
+        return await _run_sync(
+            tools.get_card_text, cdir, card_id, cldir, assets_dir=adir, records_dir=rdir
+        )
 
     @mcp.tool(**_read_only("Resolve Card Bundle"))
     @track_tool("resolve")
-    def resolve(ids: list[str], depth: int = 1, client: str | None = None,
-                query: str | None = None) -> dict:
+    async def resolve(
+        ids: list[str],
+        depth: int = 1,
+        client: str | None = None,
+        query: str | None = None,
+    ) -> dict:
         """Load cards by id plus cross-linked neighbours in the selected client context.
         Optionally pass `query` to rank each card's outgoing links under bundle limits."""
-        return tools.resolve_cards(cdir, ids, depth=depth, max_cards=settings.max_cards,
-                                   max_chars=settings.max_chars, clients_dir=cldir,
-                                   client=client, query=query)
+        return await _run_sync(
+            tools.resolve_cards,
+            cdir,
+            ids,
+            depth=depth,
+            max_cards=settings.max_cards,
+            max_chars=settings.max_chars,
+            clients_dir=cldir,
+            client=client,
+            query=query,
+        )
 
     @mcp.tool(**_read_only("Search Database Objects"))
     @track_tool("find_db_objects")
-    def find_db_objects(query: str, kind: str | None = None, module: str | None = None,
-                        limit: int = 20) -> list[dict]:
+    async def find_db_objects(
+        query: str,
+        kind: str | None = None,
+        module: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
         """Search database objects (tables, packages, procedures, …) by name or by what
         they mean. Use for schema-level questions (specific tables/columns/keys/logic); then
         load the returned ids with `resolve`/`get_card`."""
-        return dbobjects.search(cdir, query, kind=kind, module=module, limit=limit)
+        return await _run_sync(
+            dbobjects.search, cdir, query, kind=kind, module=module, limit=limit
+        )
 
     @mcp.tool(**_read_only("Search Records"))
     @track_tool("find_records")
-    def find_records(query: str, client: str | None = None, kind: str | None = None,
-                     record: str | None = None, card_id: str | None = None,
-                     limit: int = 20) -> list[dict]:
+    async def find_records(
+        query: str,
+        client: str | None = None,
+        kind: str | None = None,
+        record: str | None = None,
+        card_id: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
         """Search records: source documents, field mappings, tables and diagrams, kept whole
         beside the cards. Use this for an exact value, a table row, a mapped field or a diagram
         edge. Hits are ranked in the newest version of each record with the scorer of
@@ -202,12 +249,22 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         or diagram, `record` keeps one record by its id without a version, and `card_id` scopes
         the search to only the source records cited in that card's `sources:` frontmatter
         (enforcing strict client isolation). Load a hit with `get_record`."""
-        return records.find(rdir, cldir, query, client=client, kind=kind, record=record,
-                            limit=limit, card_id=card_id, concepts_dir=cdir)
+        return await _run_sync(
+            records.find,
+            rdir,
+            cldir,
+            query,
+            client=client,
+            kind=kind,
+            record=record,
+            limit=limit,
+            card_id=card_id,
+            concepts_dir=cdir,
+        )
 
     @mcp.tool(**_read_only("Get Record Element"))
     @track_tool("get_record")
-    def get_record(
+    async def get_record(
         record_id: str,
         client: str | None = None,
         offset: int = 0,
@@ -235,10 +292,15 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         compact Markdown pipe tables (a leading `row` column holds the row id) or `- [row id] key: value` bullet lines (2 columns);
         `table_format="json"` preserves the raw JSON row array.
 
+        For bulk table records with more than 10,000 rows, `get_record` returns the `record.yaml`
+        summary (sheet names, headers, row count, and source files) without loading or inlining
+        `rows.jsonl`.
+
         `newest_versions` says whether a newer version exists. If the answer holds `next_offset`,
         pass it back as `offset` for the rest. `{--text--}` is a deletion and `{++text++}` an
         insertion that the source file still tracks."""
-        return records.get(
+        return await _run_sync(
+            records.get,
             rdir,
             cldir,
             record_id,
@@ -252,12 +314,12 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
 
     @mcp.tool(**_read_only("Get Visual Asset"), structured_output=False)
     @track_tool("get_asset")
-    def get_asset(asset_id: str, client: str | None = None) -> list[TextContent | ImageContent]:
+    async def get_asset(asset_id: str, client: str | None = None) -> list[TextContent | ImageContent]:
         """Return one visual asset (PNG, JPEG, WebP or GIF) by asset id as metadata text plus an
         image block. Shared assets (`shared/<path>`) resolve with or without `client`.
         Client-scoped assets (`clients/<client>/<path>`) require that `client`. Requires `ASSETS_DIR` to be configured;
         held-back, oversized or non-image assets are refused."""
-        loaded = assets.load_asset(adir, asset_id, client=client)
+        loaded = await _run_sync(assets.load_asset, adir, asset_id, client=client)
         return [
             TextContent(type="text", text=loaded.metadata_json()),
             ImageContent(type="image", data=loaded.base64_data, mimeType=loaded.mime_type),
@@ -273,92 +335,161 @@ def _register_ledger(mcp: FastMCP, settings, conn_factory) -> None:
     tool argument. Seven of the ten write.
     """
 
+    def _in_ledger[R](fn: Callable[..., R], /, *args: Any, **kwargs: Any) -> R:
+        with conn_factory() as conn:
+            return fn(conn, *args, **kwargs)
+
     @mcp.tool(**_writes("Start Objective", destructive=False, idempotent=False))
     @track_tool("start_objective")
-    def start_objective(mode: str, goal: str, ctx: Context,
-                        external_ref: dict | None = None) -> dict:
+    async def start_objective(
+        mode: str,
+        goal: str,
+        ctx: Context,
+        external_ref: dict | None = None,
+    ) -> dict:
         """Start a tracked objective (mode: investigate|implement|learn)."""
-        with conn_factory() as conn:
-            return ledger.start_objective(conn, owner=owner_from_ctx(ctx, settings),
-                                          mode=mode, goal=goal, external_ref=external_ref)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger,
+            ledger.start_objective,
+            owner=owner,
+            mode=mode,
+            goal=goal,
+            external_ref=external_ref,
+        )
 
     @mcp.tool(**_read_only("List Objectives"))
     @track_tool("list_objectives")
-    def list_objectives(ctx: Context, status: str | None = None) -> list[dict]:
+    async def list_objectives(ctx: Context, status: str | None = None) -> list[dict]:
         """List the caller's objectives, optionally filtered by status."""
-        with conn_factory() as conn:
-            return ledger.list_objectives(conn, owner=owner_from_ctx(ctx, settings), status=status)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(_in_ledger, ledger.list_objectives, owner=owner, status=status)
 
     @mcp.tool(**_read_only("Get Objective"))
     @track_tool("get_objective")
-    def get_objective(objective_id: str, ctx: Context) -> dict | None:
+    async def get_objective(objective_id: str, ctx: Context) -> dict | None:
         """Rehydrate one objective with its full entry log."""
-        with conn_factory() as conn:
-            return ledger.get_objective(conn, owner=owner_from_ctx(ctx, settings),
-                                        objective_id=objective_id)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger, ledger.get_objective, owner=owner, objective_id=objective_id
+        )
 
     @mcp.tool(**_writes("Append Objective Entry", destructive=False, idempotent=False))
     @track_tool("append_entry")
-    def append_entry(objective_id: str, kind: str, content: str, ctx: Context,
-                     card_ids: list[str] | None = None) -> dict | None:
+    async def append_entry(
+        objective_id: str,
+        kind: str,
+        content: str,
+        ctx: Context,
+        card_ids: list[str] | None = None,
+    ) -> dict | None:
         """Append an entry (plan|step|finding|decision|quiz_result|note) to an objective."""
-        with conn_factory() as conn:
-            return ledger.append_entry(conn, owner=owner_from_ctx(ctx, settings),
-                                       objective_id=objective_id, kind=kind,
-                                       content=content, card_ids=card_ids)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger,
+            ledger.append_entry,
+            owner=owner,
+            objective_id=objective_id,
+            kind=kind,
+            content=content,
+            card_ids=card_ids,
+        )
 
     @mcp.tool(**_writes("Set Objective Status", destructive=True, idempotent=True))
     @track_tool("set_status")
-    def set_status(objective_id: str, status: str, ctx: Context) -> dict | None:
+    async def set_status(objective_id: str, status: str, ctx: Context) -> dict | None:
         """Set an objective's status (open|active|resolved|done). Replaces the current status;
         the previous one is not kept."""
-        with conn_factory() as conn:
-            return ledger.set_status(conn, owner=owner_from_ctx(ctx, settings),
-                                     objective_id=objective_id, status=status)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger,
+            ledger.set_status,
+            owner=owner,
+            objective_id=objective_id,
+            status=status,
+        )
 
     @mcp.tool(**_writes("Record Quiz Result", destructive=False, idempotent=False))
     @track_tool("record_quiz_result")
-    def record_quiz_result(objective_id: str, concept_id: str, score: float, ctx: Context,
-                           detail: str | None = None) -> dict | None:
+    async def record_quiz_result(
+        objective_id: str,
+        concept_id: str,
+        score: float,
+        ctx: Context,
+        detail: str | None = None,
+    ) -> dict | None:
         """Record a learning quiz result against an objective."""
-        with conn_factory() as conn:
-            return ledger.record_quiz_result(conn, owner=owner_from_ctx(ctx, settings),
-                                             objective_id=objective_id, concept_id=concept_id,
-                                             score=score, detail=detail)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger,
+            ledger.record_quiz_result,
+            owner=owner,
+            objective_id=objective_id,
+            concept_id=concept_id,
+            score=score,
+            detail=detail,
+        )
 
     @mcp.tool(**_writes("Save Personal Memory", destructive=False, idempotent=False))
     @track_tool("remember")
-    def remember(text: str, ctx: Context, tags: list[str] | None = None,
-                 card_ids: list[str] | None = None, external_ref: dict | None = None,
-                 client: str | None = None) -> dict:
+    async def remember(
+        text: str,
+        ctx: Context,
+        tags: list[str] | None = None,
+        card_ids: list[str] | None = None,
+        external_ref: dict | None = None,
+        client: str | None = None,
+    ) -> dict:
         """Save a private personal memory (owner-scoped; optional client tag)."""
-        with conn_factory() as conn:
-            return ledger.remember(conn, owner=owner_from_ctx(ctx, settings), text=text, tags=tags,
-                                   card_ids=card_ids, external_ref=external_ref, client=client)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger,
+            ledger.remember,
+            owner=owner,
+            text=text,
+            tags=tags,
+            card_ids=card_ids,
+            external_ref=external_ref,
+            client=client,
+        )
 
     @mcp.tool(**_read_only("Recall Personal Memories"))
     @track_tool("recall")
-    def recall(ctx: Context, query: str | None = None, tags: list[str] | None = None,
-               card_id: str | None = None, client: str | None = None,
-               limit: int = 20) -> list[dict]:
+    async def recall(
+        ctx: Context,
+        query: str | None = None,
+        tags: list[str] | None = None,
+        card_id: str | None = None,
+        client: str | None = None,
+        limit: int = 20,
+    ) -> list[dict]:
         """Recall your personal memories by substring/tag/card/client filter."""
-        with conn_factory() as conn:
-            return ledger.recall(conn, owner=owner_from_ctx(ctx, settings), query=query,
-                                 tags=tags, card_id=card_id, client=client, limit=limit)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger,
+            ledger.recall,
+            owner=owner,
+            query=query,
+            tags=tags,
+            card_id=card_id,
+            client=client,
+            limit=limit,
+        )
 
     @mcp.tool(**_writes("Delete Personal Memory", destructive=True, idempotent=True))
     @track_tool("forget")
-    def forget(memory_id: str, ctx: Context) -> dict:
+    async def forget(memory_id: str, ctx: Context) -> dict:
         """Delete one of your personal memories."""
-        with conn_factory() as conn:
-            return {"deleted": ledger.forget(conn, owner=owner_from_ctx(ctx, settings),
-                                             memory_id=memory_id)}
+        owner = owner_from_ctx(ctx, settings)
+        deleted = await _run_sync(_in_ledger, ledger.forget, owner=owner, memory_id=memory_id)
+        return {"deleted": deleted}
 
     @mcp.tool(**_writes("Request Memory Promotion", destructive=True, idempotent=True))
     @track_tool("promote")
-    def promote(memory_id: str, ctx: Context) -> dict:
+    async def promote(memory_id: str, ctx: Context) -> dict:
         """Prepare a personal memory for client-scoped promotion (requires a client). Marks the
         memory promotion_requested, which no tool here undoes; writes nothing to the corpus."""
-        with conn_factory() as conn:
-            return ledger.promote_memory(conn, owner=owner_from_ctx(ctx, settings),
-                                         memory_id=memory_id)
+        owner = owner_from_ctx(ctx, settings)
+        return await _run_sync(
+            _in_ledger, ledger.promote_memory, owner=owner, memory_id=memory_id
+        )

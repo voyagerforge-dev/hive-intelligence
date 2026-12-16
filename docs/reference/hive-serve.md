@@ -107,6 +107,8 @@ over the scoped candidate set with zero model calls:
 - **Exact-identifier boost:** `hivegen.exact_index.ExactIdentifierIndex` matches exact technical
   tokens (error codes, dotted keys, API paths, table/symbol names) by strict normalized equality,
   weighting card-own identifiers (`8.0`) above identifiers propagated from cited records (`6.0`).
+  Cited-record propagation runs only when the query contains exact identifiers and indexes only
+  the records cited by the scoped candidate cards.
 - **Date and status filtering:** Skips project notes in `draft`/`pending` status or outside their
   `since` (inclusive) / `until` (exclusive) date bounds.
 - **Stopwords:** Queries made solely of English function words return `[]`.
@@ -118,11 +120,18 @@ Exact extracted source records live under `RECORDS_DIR/<product>/` (shared) and
 `<namespace>/<doc|mapping|table|diagram>/<name>@<version>[#<element>]`.
 
 - `find_records` searches record text and metadata within the active scope.
+- **Bulk table cap (`10,000` rows):** A `table` record whose row count in `record.yaml` is above
+  `10,000` (`MAX_INDEXED_TABLE_ROWS`) is indexed by its `record.yaml` summary only (sheet names,
+  headers, row count, and source files); its `rows.jsonl` is never read into the search index.
+  Table records with `10,000` or fewer rows keep full row-level indexing.
 - `get_record(record_id, client=None, offset=0, mode="auto", sections=None, table_format="markdown")`:
   - **`mode="auto"` (default):** On whole document records, returns the full body plus
     `sections`/`tables`/`figures` outline (`inline_full: true`) in one call when the body is
     `<= 16,384` bytes (16 KB); otherwise returns the outline (`inline_full: false`) with
     `text_bytes` and a hint to request `mode="full"` or `sections=[...]`.
+  - **Bulk table records (`> 10,000` rows):** Returns the `record.yaml` summary (`summary_only: true`,
+    `row_count`, `sheets`, `headers`, and `source_files`) without loading `rows.jsonl` or inlining
+    every row.
   - **`mode="full"` / `mode="outline"`:** Forces paged full text (`offset`, up to `MAX_CHARS`) or
     outline only.
   - **`sections=["sec-a", "t1"]`:** Fetches multiple named sections or tables in requested order

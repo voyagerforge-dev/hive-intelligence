@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
+from hivegen.exact_index import extract_exact_identifiers
+
 from hiveserve.ranking import score_cards
 from hiveserve.records import propagate_record_exact_ids
 from hiveserve.resolver import CLIENT_SCOPED_TYPES, out_of_client_scope
@@ -128,7 +130,7 @@ def build_union(index: list[dict], query: str, *, product=None, client=None,
     query's Choice labels pulled in, then related-graph neighbours of the keyword hits.
     Dedup is by id; the cap is arithmetic and stays in code."""
     scoped = search_candidates(index, client=client, product=product, as_of=as_of)
-    if records_dir or (client is not None and clients_dir):
+    if (records_dir or (client is not None and clients_dir)) and extract_exact_identifiers(query):
         scoped = propagate_record_exact_ids(scoped, records_dir, clients_dir, client=client)
     keyword_hits = rank_search(query, scoped, keyword_limit)
 

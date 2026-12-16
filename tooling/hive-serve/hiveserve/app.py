@@ -31,7 +31,7 @@ def build_rest_router(settings, semantic=None) -> APIRouter:
         semantic = SemanticLayer.from_settings(settings)
 
     @router.get("/healthz")
-    def healthz() -> dict:
+    async def healthz() -> dict:
         return {"ok": True}
 
     @router.get("/metrics")
