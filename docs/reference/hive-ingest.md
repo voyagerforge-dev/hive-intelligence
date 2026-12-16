@@ -223,12 +223,16 @@ Before `write` (and MCP `write_changes`) commits any proposed card text, it runs
 `verify-cards` checks against that proposed text and its cited records (the placed element plus
 the `sources:` of the target card). Frontmatter on the proposed text counts only for a `new
 concept`, where the text is the whole card. On an existing card the text is checked in full as card
-body, so frontmatter in it cannot soften a block or hide an identifier. A `correct` change is a request for a person and is not checked, and an `extend` or `fill a
-gap` on an existing card with no `sources:` is not checked, as `verify-cards` skips such a card. If
-the target card or the saved placement settings of the job cannot be read, the write is refused with
-the reason and commits nothing. It uses
-`--verifier auto|reader|local-ml|none` (default `auto`) and the global `--reader-url` /
-`--reader-api-key-file` without calling an external LLM or downloading weights in `auto` mode.
+body, so frontmatter in it cannot soften a block or hide an identifier.
+
+Two kinds of change are not checked. A `correct` change is a request for a person, not card text.
+An `extend` or `fill a gap` on an existing card with no `sources:` is skipped, as `verify-cards`
+skips such a card. If the target card or the saved placement settings of the job cannot be read,
+the write is refused with the reason and commits nothing.
+
+The check uses `--verifier auto|reader|local-ml|none` (default `auto`) and the global
+`--reader-url` / `--reader-api-key-file`. In `auto` mode it calls no external LLM and downloads no
+weights.
 
 - **Blocking defects refuse the whole write:** When any proposed change in the batch produces a
   blocking `exact_id_missing` or a blocking `nli_contradiction`, zero changes are committed
