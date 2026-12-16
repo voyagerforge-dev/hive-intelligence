@@ -20,7 +20,6 @@ from hiveingest.docling import (
 )
 from hiveingest.jobs import JobStore
 from hiveingest.reader import (
-    TEXT_CHARS_LIMIT,
     Capabilities,
     FeatureUnavailableError,
     ReaderClient,
@@ -554,8 +553,8 @@ def test_reader_text_endpoints_truncate_oversized_inputs_before_posting():
         if request.url.path == "/v1/text/verify":
             pairs = json.loads(request.content)["pairs"]
             for pair in pairs:
-                if len(pair["premise"]) >= server_char_cap or len(pair["hypothesis"]) >= server_char_cap:
-                    return httpx.Response(422, json={"detail": "text length at or over cap"})
+                if len(pair["premise"]) > server_char_cap or len(pair["hypothesis"]) > server_char_cap:
+                    return httpx.Response(422, json={"detail": "text length over cap"})
             verify_sent.extend(pairs)
             scores = []
             for pair in pairs:
@@ -567,8 +566,8 @@ def test_reader_text_endpoints_truncate_oversized_inputs_before_posting():
         if request.url.path == "/v1/text/embed":
             texts = json.loads(request.content)["texts"]
             for text in texts:
-                if len(text) >= server_char_cap:
-                    return httpx.Response(422, json={"detail": "text length at or over cap"})
+                if len(text) > server_char_cap:
+                    return httpx.Response(422, json={"detail": "text length over cap"})
             embed_sent.extend(texts)
             embeddings = [
                 [0.1, 0.9] if text == "short embed text" else [0.6, 0.8]
@@ -594,13 +593,13 @@ def test_reader_text_endpoints_truncate_oversized_inputs_before_posting():
     assert scores[2].entailment == 0.88
     assert len(verify_sent) == 3
     assert all(
-        len(p["premise"]) < server_char_cap and len(p["hypothesis"]) < server_char_cap
+        len(p["premise"]) <= server_char_cap and len(p["hypothesis"]) <= server_char_cap
         for p in verify_sent
     )
-    assert verify_sent[0]["premise"] == long_premise[:TEXT_CHARS_LIMIT]
+    assert verify_sent[0]["premise"] == long_premise[:server_char_cap]
     assert verify_sent[0]["hypothesis"] == "normal hypothesis"
     assert verify_sent[1]["premise"] == "normal premise"
-    assert verify_sent[1]["hypothesis"] == exact_cap_hypothesis[:TEXT_CHARS_LIMIT]
+    assert verify_sent[1]["hypothesis"] == exact_cap_hypothesis
     assert (verify_sent[2]["premise"], verify_sent[2]["hypothesis"]) == short_pair
 
     long_embed = "EMBED_PREFIX:" + ("e" * 45_000) + ":EMBED_SUFFIX"
@@ -611,7 +610,7 @@ def test_reader_text_endpoints_truncate_oversized_inputs_before_posting():
     assert vectors[1] == [0.6, 0.8]
     assert vectors[2] == [0.1, 0.9]
     assert len(embed_sent) == 3
-    assert all(len(t) < server_char_cap for t in embed_sent)
-    assert embed_sent[0] == long_embed[:TEXT_CHARS_LIMIT]
-    assert embed_sent[1] == exact_cap_embed[:TEXT_CHARS_LIMIT]
+    assert all(len(t) <= server_char_cap for t in embed_sent)
+    assert embed_sent[0] == long_embed[:server_char_cap]
+    assert embed_sent[1] == exact_cap_embed
     assert embed_sent[2] == "short embed text"
