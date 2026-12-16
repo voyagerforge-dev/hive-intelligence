@@ -221,7 +221,10 @@ external LLMs:
 
 Before `write` (and MCP `write_changes`) commits any proposed card text, it runs the same
 `verify-cards` checks against that proposed text and its cited records (the placed element plus
-any `sources:` from the target card and any YAML frontmatter on the proposed text). It uses
+the `sources:` of the target card). Frontmatter on the proposed text counts only for a `new
+concept`, where the text is the whole card; on an existing card it is ignored, so it cannot soften a
+block. A `correct` change is a request for a person and is not checked, and an `extend` or `fill a
+gap` on an existing card with no `sources:` is not checked, as `verify-cards` skips such a card. It uses
 `--verifier auto|reader|local-ml|none` (default `auto`) and the global `--reader-url` /
 `--reader-api-key-file` without calling an external LLM or downloading weights in `auto` mode.
 

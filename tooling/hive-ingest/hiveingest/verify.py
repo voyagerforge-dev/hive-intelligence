@@ -389,6 +389,12 @@ def _filter_cards(
     return selected
 
 
+def cites_sources(front: Mapping[str, Any]) -> bool:
+    """Whether a card front lists any source, record or not. `verify-cards` skips a card without."""
+    refs, unverified, malformed = _card_source_refs(front)
+    return bool(refs or unverified or malformed)
+
+
 def _card_source_refs(
     front: Mapping[str, Any],
 ) -> tuple[list[tuple[str, RecordId]], int, list[str]]:

@@ -11,7 +11,6 @@ in the job: nothing writes it into the corpus.
 from __future__ import annotations
 
 import copy
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -43,6 +42,7 @@ from hiveingest.placement.corpus import (
 from hiveingest.summary import LIST_LIMIT, ladder_counts
 from hiveingest.verify import (
     VerificationTarget,
+    cites_sources,
     discover_card_ids,
     split_frontmatter,
     verify_targets,
@@ -252,25 +252,6 @@ def _existing_card_front(
         return {}
 
 
-def _merge_sources(
-    existing_front: Mapping[str, Any],
-    proposed_front: Mapping[str, Any],
-) -> dict[str, Any]:
-    merged: list[Any] = []
-    seen: set[str] = set()
-    for front in (existing_front, proposed_front):
-        sources = front.get("sources")
-        if sources is None:
-            continue
-        items = sources if isinstance(sources, list) else [sources]
-        for item in items:
-            key = json.dumps(item, sort_keys=True, default=str)
-            if key not in seen:
-                seen.add(key)
-                merged.append(item)
-    return {"sources": merged} if merged else {}
-
-
 def _commit_target(decision: Decision, given: Mapping[str, Any]) -> str | None:
     """Return the card target that `given` would commit prose to, or None if no prose commits."""
     if "dispute" in given:
@@ -301,17 +282,21 @@ def _verify_proposed_changes(
     targets: list[VerificationTarget] = []
     for decision, given in checked:
         card_id = _commit_target(decision, given)
-        if card_id is None:
+        if card_id is None or given.get("kind") == state.CORRECT:
             continue
         extra_card_ids.update((decision.placement.get("cards") or {}).keys())
         proposed_front, proposed_body = split_frontmatter(str(given["text"]))
-        existing_front = _existing_card_front(decision, card_id, corpus_root, client)
-        merged_front = _merge_sources(existing_front, proposed_front)
+        if card_id == NEW_CONCEPT:
+            front = proposed_front
+        else:
+            front = _existing_card_front(decision, card_id, corpus_root, client)
+            if not cites_sources(front):
+                continue
         targets.append(
             VerificationTarget(
                 card_id=card_id,
                 body=proposed_body,
-                front=merged_front,
+                front=front,
                 libraries=libraries,
                 extra_refs=(decision.ref,),
                 decision_id=decision.id,

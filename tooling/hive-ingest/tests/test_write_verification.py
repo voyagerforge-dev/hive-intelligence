@@ -135,6 +135,23 @@ def _job_snapshot(store: JobStore, job: str) -> dict[str, bytes]:
     }
 
 
+DISPATCH_GUIDE = "acme/doc/dispatch-guide@v1.0"
+
+
+def _corpus_citing(root: Path, cite: str) -> Path:
+    """The synthetic corpus whose vendor card cites the record `cite`, as a written card does."""
+    c.corpus(root)
+    c.memory(
+        root,
+        c.VENDOR_CARD,
+        "Vendor master data goes to the queue `VENDORS_IN_Q`. The import calls StoreVendorBatch.",
+        title="Vendor interfaces",
+        description="How vendor master data reaches the widget system.",
+        sources=[cite],
+    )
+    return root
+
+
 def _sure_vendor(vendor: str = c.VENDOR_CARD, other: str = NEW, probability: float = 0.99):
     def reply(state: dict[str, Any]) -> tuple[str, float]:
         named = "VENDORS_IN_Q" in json.dumps(state["element"])
@@ -152,7 +169,7 @@ def _waiting_by_element(store: JobStore, job: str) -> dict[str, dict[str, Any]]:
 
 def test_blocking_exact_id_missing_refuses_write_and_leaves_card_and_job_unchanged(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
     job = c.table_record(store, tmp_path / "in", [c.VENDOR])
     place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
 
@@ -186,14 +203,13 @@ def test_blocking_exact_id_missing_refuses_write_and_leaves_card_and_job_unchang
     assert _job_snapshot(store, job) == job_before
 
 
-def test_blocking_exact_id_missing_on_correction_queues_no_override(tmp_path):
+def test_correction_naming_the_replaced_identifier_is_queued_not_blocked(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
-    job = c.table_record(store, tmp_path / "in", [c.VENDOR])
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
+    updated = ["Create Vendor", "VENDORS_IN_Q", "ALL_LoadVendors", "StoreSupplierBatch", "None"]
+    job = c.table_record(store, tmp_path / "in", [updated])
     place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
-
     corpus_before = c.snapshot(root)
-    job_before = _job_snapshot(store, job)
     (waiting,) = pending_changes(store, job)["changes"]
 
     result = write_changes(
@@ -202,17 +218,71 @@ def test_blocking_exact_id_missing_on_correction_queues_no_override(tmp_path):
         [{
             "id": waiting["id"],
             "change": CORRECT,
-            "text": "The service is StoreHallucinatedBatch.",
-            "reason": "claims a renamed service",
+            "text": "Replace StoreVendorBatch with StoreSupplierBatch.",
+            "reason": "the service was renamed",
+        }],
+    )
+
+    assert result["blocked"] is False
+    assert result["written"] == 1
+    assert result["blocking_count"] == 0
+    assert result["person_queue"]["kinds"]["card-override"] == 1
+    (item,) = queues.person_queue(store, job)["items"]
+    assert item["kind"] == "card-override"
+    assert item["files"] == [c.VENDOR_CARD]
+    assert c.snapshot(root) == corpus_before
+
+
+def test_extend_on_a_card_that_cites_no_source_is_not_blocked(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    root = c.corpus(tmp_path / "corpus")
+    job = c.table_record(store, tmp_path / "in", [c.VENDOR])
+    place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
+    (waiting,) = pending_changes(store, job)["changes"]
+
+    result = write_changes(
+        store,
+        job,
+        [{
+            "id": waiting["id"],
+            "change": EXTEND,
+            "text": "The import calls StoreVendorBatch after PHANTOM_VENDORS_Q.",
+            "reason": "repeats identifiers of the card body",
+        }],
+    )
+
+    assert result["blocked"] is False
+    assert result["written"] == 1
+    assert result["blocking_count"] == 0
+
+
+def test_proposed_frontmatter_cannot_downgrade_a_block_on_an_existing_card(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
+    job = c.table_record(store, tmp_path / "in", [c.VENDOR])
+    place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
+    job_before = _job_snapshot(store, job)
+    (waiting,) = pending_changes(store, job)["changes"]
+
+    result = write_changes(
+        store,
+        job,
+        [{
+            "id": waiting["id"],
+            "change": EXTEND,
+            "text": (
+                "---\nsources:\n  - https://wiki.invalid/vendors\n---\n"
+                "The outbound queue is PHANTOM_VENDORS_Q."
+            ),
+            "reason": "tries to mark the card hybrid",
         }],
     )
 
     assert result["blocked"] is True
     assert result["written"] == 0
-    assert result["blocking_count"] == 1
-    assert result["person_queue"]["kinds"]["card-override"] == 0
-    assert queues.person_queue(store, job)["items"] == []
-    assert c.snapshot(root) == corpus_before
+    (finding,) = result["findings"]
+    assert finding["severity"] == "block"
+    assert finding["identifier"] == "PHANTOM_VENDORS_Q"
     assert _job_snapshot(store, job) == job_before
 
 
@@ -249,7 +319,7 @@ def test_blocking_exact_id_missing_on_new_concept_refuses_write(tmp_path):
 
 def test_blocking_three_class_nli_contradiction_refuses_write(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", DISPATCH_GUIDE)
     job, sec_id = _section_job(
         store,
         tmp_path / "in",
@@ -304,7 +374,7 @@ def test_blocking_three_class_nli_contradiction_refuses_write(tmp_path):
 
 def test_one_bad_change_in_batch_applies_none(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
     job = c.table_record(store, tmp_path / "in", [c.VENDOR, c.GEAR])
     place_record(store, job, str(root), "acme", [c.row(1), c.row(2)], _sure_vendor())
 
@@ -345,7 +415,7 @@ def test_one_bad_change_in_batch_applies_none(tmp_path):
 
 def test_batch_with_dispute_and_contradiction_applies_none(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
     job = c.table_record(store, tmp_path / "in", [c.VENDOR, c.GEAR])
     place_record(store, job, str(root), "acme", [c.row(1), c.row(2)], _sure_vendor())
 
@@ -389,7 +459,7 @@ def test_batch_with_dispute_and_contradiction_applies_none(tmp_path):
 
 def test_multiple_changes_targeting_same_card_do_not_collide(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
     job = c.table_record(store, tmp_path / "in", [c.VENDOR])
     section = f"{c.DOCUMENT}#interface-configuration"
     place_record(store, job, str(root), "acme", [c.row(1), section], _sure_vendor())
@@ -485,7 +555,7 @@ def test_partial_sources_warnings_do_not_block_and_are_returned(tmp_path):
 
 def test_unreadable_saved_settings_are_named_in_the_verifier_note(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
     job = c.table_record(store, tmp_path / "in", [c.VENDOR])
     place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
     (waiting,) = pending_changes(store, job)["changes"]
@@ -508,7 +578,7 @@ def test_unreadable_saved_settings_are_named_in_the_verifier_note(tmp_path):
 
 def test_dropped_caveat_and_enum_default_check_warn_without_blocking(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", DISPATCH_GUIDE)
     job, sec_id = _section_job(
         store,
         tmp_path / "in",
@@ -629,7 +699,7 @@ def test_unresolved_citation_warns_on_missing_id_but_still_blocks_three_class_co
 
 def test_binary_verifier_not_entailed_warns_without_blocking(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", DISPATCH_GUIDE)
     job, sec_id = _section_job(
         store,
         tmp_path / "in",
@@ -665,7 +735,7 @@ def test_binary_verifier_not_entailed_warns_without_blocking(tmp_path):
     assert result["findings"][0]["severity"] == "warn"
 
 
-def test_proposed_text_with_hybrid_frontmatter_downgrades_to_warning(tmp_path):
+def test_new_concept_frontmatter_with_a_non_record_source_downgrades_to_warning(tmp_path):
     store = JobStore(tmp_path / "jobs")
     root = c.corpus(tmp_path / "corpus")
     job = c.table_record(store, tmp_path / "in", [c.GEAR])
@@ -704,7 +774,7 @@ def test_proposed_text_with_hybrid_frontmatter_downgrades_to_warning(tmp_path):
 
 def test_cli_write_exits_nonzero_on_blocking_missing_id_and_zero_on_warning(tmp_path, capsys):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
     job = c.table_record(store, tmp_path / "in", [c.VENDOR])
     place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
     (waiting,) = pending_changes(store, job)["changes"]
@@ -751,7 +821,7 @@ def test_cli_write_exits_nonzero_on_blocking_missing_id_and_zero_on_warning(tmp_
 
 def test_cli_write_blocks_on_fake_reader_three_class_contradiction(tmp_path, capsys):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", DISPATCH_GUIDE)
     job, sec_id = _section_job(
         store,
         tmp_path / "in",
@@ -792,7 +862,7 @@ def test_cli_write_blocks_on_fake_reader_three_class_contradiction(tmp_path, cap
 
 def test_mcp_write_changes_returns_findings_when_blocked_and_when_warning(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    root = c.corpus(tmp_path / "corpus")
+    root = _corpus_citing(tmp_path / "corpus", DISPATCH_GUIDE)
     job, sec_id = _section_job(
         store,
         tmp_path / "in",
