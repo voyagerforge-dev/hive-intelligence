@@ -208,6 +208,8 @@ external LLMs:
     still runs. An unresolved or malformed record citation does not downgrade it. A binary backend
     (`DeBERTa-v3-xsmall` int8 ONNX) emits `nli_not_entailed` warnings (`entailment < 0.50`) and
     never emits `nli_contradiction`.
+  - The `hive-reader` client clips each premise and each hypothesis to 32,000 characters before it
+    posts to `/v1/text/verify`, so one oversized cited source does not abort the run.
   - A targeted `enum_default_check` warns when a claim asserts `default`, `only`, or `always` on an
     `UPPER_SNAKE` option that shares a premise with sibling options without direct binding.
   - Source caveat sentences (`must`, `only if`, `unless`, `default`, `cannot`, `warning`, limits,
