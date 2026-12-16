@@ -15,7 +15,8 @@ card text to an external LLM (keeping private `clients/<client>/...` cards offli
 2. Optional Local NLI Contradiction and Dropped-Caveat Audit (via `ReaderNliVerifier` or
    `DebertaXsmallOnnxVerifier`):
    - Direction A (Card Claim -> Cited Source): blocks on high-confidence 3-class NLI contradictions
-     (`contradiction >= 0.80`), warns
+     (`contradiction >= 0.80`) on pure record cards (downgrading to `warn` tagged `partial_sources`
+     when the card also cites non-record sources or an unresolved record), warns
      on binary-backend non-entailments (`entailment < 0.50`, never blocking or mislabeling binary
      `not_entailment` as a contradiction), and runs a targeted `enum_default_check` guardrail for
      swapped enum defaults when sibling `UPPER_SNAKE` options share a source premise.
@@ -228,6 +229,7 @@ class _PendingClaimPair:
     claim_text: str
     premise: _SourcePremise
     partial_sources: bool = False
+    unverified_sources: int = 0
 
 
 @dataclass(frozen=True)
@@ -1420,6 +1422,7 @@ def verify_corpus_cards(
                             claim_text=claim,
                             premise=source.premises[prem_idx],
                             partial_sources=has_partial_sources,
+                            unverified_sources=unverified_total,
                         )
                     )
 
@@ -1490,9 +1493,9 @@ def verify_corpus_cards(
                         and best_con_score.contradiction >= CONTRADICTION_BLOCK_THRESHOLD
                         and best_ent_score.entailment < ENTAILMENT_THREE_CLASS_THRESHOLD
                     ):
-                        blocked_by_contradiction = True
-                        findings.append({
-                            "severity": "block",
+                        blocked_by_contradiction = not sample.partial_sources
+                        contradiction_finding: dict[str, Any] = {
+                            "severity": "warn" if sample.partial_sources else "block",
                             "kind": "nli_contradiction",
                             "card_id": card_id,
                             "claim_excerpt": _truncate(sample.claim_text),
@@ -1505,8 +1508,18 @@ def verify_corpus_cards(
                                 f"Card {card_id!r} contradicts cited source "
                                 f"{best_con_item.premise.record_cite} "
                                 f"(contradiction={best_con_score.contradiction:.2f})"
+                                + (
+                                    f" ({sample.unverified_sources} cited source(s) not verified)"
+                                    if sample.partial_sources and sample.unverified_sources
+                                    else " (partial sources)"
+                                    if sample.partial_sources
+                                    else ""
+                                )
                             ),
-                        })
+                        }
+                        if sample.partial_sources:
+                            contradiction_finding["partial_sources"] = True
+                        findings.append(contradiction_finding)
                 else:
                     # 2-class binary backend: NEVER emit a blocking nli_contradiction.
                     if best_ent_score.entailment < ENTAILMENT_BINARY_THRESHOLD:

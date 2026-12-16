@@ -43,6 +43,7 @@ CLASSIFY_LABELS = frozenset({"content", "decoration"})
 EMBED_BATCH_LIMIT = 256
 VERIFY_BATCH_LIMIT = 128
 BATCH_TOTAL_CHARS_LIMIT = 512_000
+TEXT_CHARS_LIMIT = 31_999
 
 
 def _batches[T](
@@ -474,7 +475,7 @@ class ReaderClient(DoclingServe):
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         """Embed `texts` via `POST /v1/text/embed` in bounded batches."""
-        items = list(texts)
+        items = [text[:TEXT_CHARS_LIMIT] for text in texts]
         if not items:
             return []
         self._require_feature("embed")
@@ -540,7 +541,10 @@ class ReaderClient(DoclingServe):
 
     def verify_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[NliScore]:
         """Score `(premise, hypothesis)` pairs via `POST /v1/text/verify` in bounded batches."""
-        items = list(pairs)
+        items = [
+            (premise[:TEXT_CHARS_LIMIT], hypothesis[:TEXT_CHARS_LIMIT])
+            for premise, hypothesis in pairs
+        ]
         if not items:
             return []
         self._require_feature("verify")
