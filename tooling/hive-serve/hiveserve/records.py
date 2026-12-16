@@ -311,7 +311,6 @@ def _diagram_entries(version: Version) -> Iterator[tuple]:
 class _Manifest(NamedTuple):
     ranked: dbobjects.Index
     exact: ExactIdentifierIndex       # element number -> identifiers of the element
-    by_record: ExactIdentifierIndex   # record id -> identifiers of its newest version
 
 
 def _build(roots: list[Root]) -> _Manifest:
@@ -322,14 +321,12 @@ def _build(roots: list[Root]) -> _Manifest:
             versions.setdefault((version.kind, version.record), []).append(version)
     index = dbobjects.Index()
     exact = ExactIdentifierIndex()
-    by_record = ExactIdentifierIndex()
     for _, held in sorted(versions.items()):
         for version in newest(held):
             for row, names, tags, text, identifiers in _version_entries(version):
                 exact.add(str(len(index.rows)), identifiers)
-                by_record.add(row[3], identifiers)
                 index.add_entry(row, names, tags, text, identifiers_in_description=True)
-    return _Manifest(index, exact, by_record)
+    return _Manifest(index, exact)
 
 
 _cache_lock = threading.Lock()
