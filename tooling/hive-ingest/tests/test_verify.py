@@ -378,6 +378,7 @@ def test_three_class_nli_blocks_high_contradiction_and_accepts_grounded(
 
     block = next(f for f in report["findings"] if f["severity"] == "block")
     assert block["kind"] == "nli_contradiction"
+    assert "partial_sources" not in block
     assert "120 seconds" in block["claim_excerpt"]
     assert block["scores"]["contradiction"] == 0.90
     assert block["backend_type"] == "3-class"
@@ -1908,3 +1909,159 @@ def test_generic_type_argument_is_not_stripped_as_template_placeholder(tmp_path:
 
     placeholder = verify_corpus_cards(root, cards=["widgets/placeholder"], verifier_mode="none")
     assert placeholder["findings"] == []
+
+
+def test_hybrid_cards_downgrade_three_class_contradiction_and_keep_enum_default_check(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+):
+    root = tmp_path / "corpus"
+    cite = _write_doc_record(
+        root / "sources" / "widgets",
+        "widgets/doc/scanner",
+        "v1",
+        "Scanner Error Mode",
+        (
+            "# Scanner Error Mode {#overview}\n\n"
+            "The default value is MODE_RESET, which clears the pending scan queue. "
+            "Only MODE_HALT disables input and requires operator acknowledgement.\n"
+        ),
+    )
+    claim_body = "By default, `MODE_HALT` disables input and requires operator acknowledgement.\n"
+    c.card(
+        root,
+        "widgets/hybrid-contradict",
+        claim_body,
+        title="Hybrid Contradict",
+        product="widgets",
+        sources=[
+            {"kind": "record", "ref": cite},
+            {"kind": "file", "ref": "guides/external-notes.pdf"},
+            "widgets/doc/missing-record@v1",
+        ],
+    )
+    c.card(
+        root,
+        "widgets/unresolved-half-contradict",
+        claim_body,
+        title="Unresolved Half Contradict",
+        product="widgets",
+        sources=[cite, "widgets/doc/missing-record@v1"],
+    )
+    c.card(
+        root,
+        "widgets/pure-contradict",
+        claim_body,
+        title="Pure Contradict",
+        product="widgets",
+        sources=[{"kind": "record", "ref": cite}],
+    )
+
+    three_class_fake = _FakeVerifier(
+        lambda _p, _h: NliScore(
+            entailment=0.03, not_entailment=0.97, neutral=0.05, contradiction=0.92
+        ),
+        label="reader:DeBERTa-v3-base",
+    )
+    report = verify_corpus_cards(
+        root,
+        resolved_verifier=ResolvedVerifier(
+            verifier=three_class_fake, label=three_class_fake.label
+        ),
+        verifier_mode="reader",
+    )
+
+    assert report["blocking_count"] == 2
+    assert report["counts_by_kind"]["nli_contradiction"] == 3
+
+    hybrid_con = next(
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/hybrid-contradict" and f["kind"] == "nli_contradiction"
+    )
+    assert hybrid_con["severity"] == "warn"
+    assert hybrid_con["partial_sources"] is True
+    assert "(2 cited source(s) not verified)" in hybrid_con["message"]
+    assert hybrid_con["backend_type"] == "3-class"
+
+    # Downgraded contradiction must not skip enum_default_check.
+    hybrid_enum = [
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/hybrid-contradict" and f["kind"] == "enum_default_check"
+    ]
+    assert len(hybrid_enum) == 1
+    assert hybrid_enum[0]["identifier"] == "MODE_HALT"
+    assert hybrid_enum[0]["sibling_identifiers"] == ["MODE_RESET"]
+
+    unresolved_con = next(
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/unresolved-half-contradict"
+        and f["kind"] == "nli_contradiction"
+    )
+    assert unresolved_con["severity"] == "block"
+    assert "partial_sources" not in unresolved_con
+
+    pure_con = next(
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/pure-contradict" and f["kind"] == "nli_contradiction"
+    )
+    assert pure_con["severity"] == "block"
+    assert "partial_sources" not in pure_con
+    assert not [
+        f
+        for f in report["findings"]
+        if f["card_id"] == "widgets/pure-contradict" and f["kind"] == "enum_default_check"
+    ]
+
+    # Binary backend still never emits nli_contradiction on hybrid or pure cards.
+    binary_fake = _FakeVerifier(
+        lambda _p, _h: NliScore(entailment=0.03, not_entailment=0.97),
+        label="local-ml:binary",
+    )
+    binary_report = verify_corpus_cards(
+        root,
+        resolved_verifier=ResolvedVerifier(verifier=binary_fake, label=binary_fake.label),
+        verifier_mode="local-ml",
+    )
+    assert binary_report["blocking_count"] == 0
+    assert binary_report["counts_by_kind"]["nli_contradiction"] == 0
+    assert binary_report["counts_by_kind"]["nli_not_entailed"] == 3
+
+    # CLI exits 0 for the hybrid card alone and prints WARN [nli_contradiction].
+    def reader_scorer(_premise: str, _hypothesis: str) -> dict[str, float]:
+        return {"entailment": 0.03, "neutral": 0.05, "contradiction": 0.92}
+
+    with _fake_verify_reader_server(verify_enabled=True, scorer=reader_scorer) as (url, _, _):
+        rc_hybrid = main([
+            "--reader-url",
+            url,
+            "verify-cards",
+            str(root),
+            "--card",
+            "widgets/hybrid-contradict",
+            "--verifier",
+            "reader",
+        ])
+        assert rc_hybrid == 0
+        out = capsys.readouterr().out
+        assert "WARN [nli_contradiction]" in out
+        assert "WARN [enum_default_check]" in out
+        assert "0 blocking" in out
+
+        rc_pure = main([
+            "--reader-url",
+            url,
+            "verify-cards",
+            str(root),
+            "--card",
+            "widgets/pure-contradict",
+            "--verifier",
+            "reader",
+        ])
+        assert rc_pure == 1
+        pure_out = capsys.readouterr().out
+        assert "BLOCK [nli_contradiction]" in pure_out
+        assert "1 blocking" in pure_out

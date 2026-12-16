@@ -536,3 +536,69 @@ def test_reader_text_endpoints_reject_malformed_payloads():
         client.embed_texts(["alpha"])
     with pytest.raises(ConversionError, match="invalid 'entailment'"):
         client.verify_pairs([("p", "h")])
+
+
+def test_reader_verify_pairs_truncate_oversized_inputs_before_posting():
+    server_char_cap = 32_000
+    verify_sent: list[dict[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(verify=True))
+        if request.url.path == "/v1/text/verify":
+            pairs = json.loads(request.content)["pairs"]
+            for pair in pairs:
+                if len(pair["premise"]) > server_char_cap or len(pair["hypothesis"]) > server_char_cap:
+                    return httpx.Response(422, json={"detail": "text length over cap"})
+            verify_sent.extend(pairs)
+            scores = []
+            for pair in pairs:
+                if pair["hypothesis"] == "exact short hypothesis":
+                    scores.append({"entailment": 0.88, "neutral": 0.08, "contradiction": 0.04})
+                else:
+                    scores.append({"entailment": 0.91, "neutral": 0.06, "contradiction": 0.03})
+            return httpx.Response(200, json={"model": "m", "scores": scores})
+        return httpx.Response(404)
+
+    client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(handler))
+
+    long_premise = "PREMISE_PREFIX:" + ("p" * 40_000) + ":PREMISE_SUFFIX"
+    exact_cap_hypothesis = "HYP_PREFIX:" + ("h" * (server_char_cap - len("HYP_PREFIX:")))
+    short_pair = ("exact short premise", "exact short hypothesis")
+
+    scores = client.verify_pairs([
+        (long_premise, "normal hypothesis"),
+        ("normal premise", exact_cap_hypothesis),
+        short_pair,
+    ])
+    assert [score.entailment for score in scores] == [0.91, 0.91, 0.88]
+    assert len(verify_sent) == 3
+    assert verify_sent[0]["premise"] == long_premise[:server_char_cap]
+    assert verify_sent[0]["hypothesis"] == "normal hypothesis"
+    assert verify_sent[1]["premise"] == "normal premise"
+    assert verify_sent[1]["hypothesis"] == exact_cap_hypothesis
+    assert (verify_sent[2]["premise"], verify_sent[2]["hypothesis"]) == short_pair
+
+
+def test_reader_embed_texts_sends_oversized_input_unchanged_and_fails_loudly():
+    server_char_cap = 32_000
+    sent_lengths: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/capabilities":
+            return httpx.Response(200, json=_caps_body(embed=True))
+        if request.url.path == "/v1/text/embed":
+            texts = json.loads(request.content)["texts"]
+            sent_lengths.extend(len(text) for text in texts)
+            if any(len(text) > server_char_cap for text in texts):
+                return httpx.Response(422, json={"detail": "text length over cap"})
+            return httpx.Response(
+                200, json={"model": "m", "dim": 2, "embeddings": [[0.6, 0.8] for _ in texts]}
+            )
+        return httpx.Response(404)
+
+    client = ReaderClient("http://reader.invalid", transport=httpx.MockTransport(handler))
+
+    with pytest.raises(ConversionError):
+        client.embed_texts(["e" * 40_000])
+    assert sent_lengths == [40_000]
