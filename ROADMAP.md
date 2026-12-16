@@ -5,7 +5,7 @@ leaves out. It is a living record, not a release schedule or a promise.
 
 ## Where Hive is
 
-The engine ships at version `0.11.0`, including local ingest, API specification parsing, specialist
+The engine ships at version `0.11.1`, including local ingest, API specification parsing, specialist
 local ML splitting, `verify-cards` card-vs-source auditing, record serving, visual assets, and
 multi-turn deep evaluation:
 
