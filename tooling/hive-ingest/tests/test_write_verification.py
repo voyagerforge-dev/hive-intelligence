@@ -13,11 +13,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from hiveingest import queues
 from hiveingest.cli import main
 from hiveingest.docling import DoclingReader, DoclingServe, LocalDocling
 from hiveingest.document.extract import extract_documents
 from hiveingest.jobs import JobStore
+from hiveingest.ladder import LadderError
 from hiveingest.local_ml import ResolvedVerifier
 from hiveingest.placement.changes import pending_changes, write_changes
 from hiveingest.placement.place import place_record
@@ -553,27 +556,43 @@ def test_partial_sources_warnings_do_not_block_and_are_returned(tmp_path):
     assert pending_changes(store, job)["count"] == 0
 
 
-def test_unreadable_saved_settings_are_named_in_the_verifier_note(tmp_path):
+def _unverifiable_write(tmp_path, damage):
     store = JobStore(tmp_path / "jobs")
     root = _corpus_citing(tmp_path / "corpus", c.DOCUMENT)
     job = c.table_record(store, tmp_path / "in", [c.VENDOR])
     place_record(store, job, str(root), "acme", [c.row(1)], _sure_vendor())
     (waiting,) = pending_changes(store, job)["changes"]
-    (store.directory / job / "placement.json").unlink()
+    damage(store, job, root)
+    corpus_before = c.snapshot(root)
+    job_before = _job_snapshot(store, job)
+    with pytest.raises(LadderError, match="no card text is checked or written"):
+        write_changes(
+            store,
+            job,
+            [{
+                "id": waiting["id"],
+                "change": EXTEND,
+                "text": "The outbound queue is PHANTOM_VENDORS_Q.",
+                "reason": "records outbound queue",
+            }],
+        )
+    assert c.snapshot(root) == corpus_before
+    assert _job_snapshot(store, job) == job_before
 
-    result = write_changes(
-        store,
-        job,
-        [{
-            "id": waiting["id"],
-            "change": EXTEND,
-            "text": "The outbound queue is PHANTOM_VENDORS_Q.",
-            "reason": "records outbound queue",
-        }],
+
+def test_write_is_refused_when_the_saved_settings_are_unreadable(tmp_path):
+    _unverifiable_write(tmp_path, lambda store, job, _root: (store.directory / job / "placement.json").unlink())
+
+
+def test_write_is_refused_when_the_target_card_is_gone(tmp_path):
+    _unverifiable_write(tmp_path, lambda _store, _job, root: (root / f"{c.VENDOR_CARD}.md").unlink())
+
+
+def test_write_is_refused_when_the_target_card_cannot_be_read(tmp_path):
+    _unverifiable_write(
+        tmp_path,
+        lambda _store, _job, root: (root / f"{c.VENDOR_CARD}.md").write_bytes(b"---\n\xff\xfe\n---\n"),
     )
-
-    assert "placement.json" in result["verifier_note"]
-    assert "not fully checked" in result["verifier_note"]
 
 
 def test_dropped_caveat_and_enum_default_check_warn_without_blocking(tmp_path):

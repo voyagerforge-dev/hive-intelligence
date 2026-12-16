@@ -32,10 +32,8 @@ from hiveingest.ladder import (
 from hiveingest.local_ml import ResolvedVerifier
 from hiveingest.masking import message
 from hiveingest.names import shown
-from hiveingest.placement import elements, split, state
+from hiveingest.placement import split, state
 from hiveingest.placement.corpus import (
-    CLIENTS,
-    CONCEPTS,
     PlacementError,
     read_card,
 )
@@ -205,51 +203,24 @@ def _checked(job: Job,
     return list(checked.values())
 
 
-def _verification_context(
-    store: JobStore, job: Job
-) -> tuple[Path | None, str | None, list[Library], frozenset[str], str]:
-    """Return `(corpus_root, client, libraries, corpus_card_ids, note)` for write-time checks.
-
-    When the saved corpus cannot be used, only the job's own records are searched and `note` says
-    why, so that a card source that does not resolve is not mistaken for a plain missing one.
-    """
+def _verification_context(store: JobStore, job: Job) -> tuple[list[Library], frozenset[str]]:
+    """Return `(libraries, corpus_card_ids)` for write-time checks, or refuse if they are unknown."""
     saved = split.saved_corpus(store, job)
     if isinstance(saved, str):
-        job_lib = elements.job_library(job.ledger_path.parent)
-        return None, None, [job_lib], frozenset(), f"card sources were not fully checked: {saved}"
-    client = saved.scope.name if saved.scope.client else None
-    return saved.root, client, saved.libraries, discover_card_ids(saved.root), ""
+        raise LadderError(f"no card text is checked or written: {saved}")
+    return saved.libraries, discover_card_ids(saved.root)
 
 
-def _existing_card_front(
-    decision: Decision,
-    card_id: str,
-    corpus_root: Path | None,
-    client: str | None,
-) -> dict[str, Any]:
-    if card_id == NEW_CONCEPT:
-        return {}
-    path: Path | None = None
+def _existing_card_front(decision: Decision, card_id: str) -> dict[str, Any]:
     card_meta = (decision.placement.get("cards") or {}).get(card_id)
-    if isinstance(card_meta, Mapping) and isinstance(card_meta.get("path"), str):
-        candidate = Path(card_meta["path"])
-        if candidate.is_file():
-            path = candidate
-    if path is None and corpus_root is not None:
-        relative = (
-            f"{card_id}.md"
-            if card_id.startswith(f"{CLIENTS}/")
-            else f"{CONCEPTS}/{card_id}.md"
-        )
-        candidate = corpus_root / relative
-        if candidate.is_file():
-            path = candidate
-    if path is None:
-        return {}
+    stored = card_meta.get("path") if isinstance(card_meta, Mapping) else None
+    if not isinstance(stored, str):
+        raise LadderError(f"decision {decision.id}: the card {card_id!r} has no stored path")
     try:
-        return dict(read_card(path, card_id, client, None).front)
-    except PlacementError:
-        return {}
+        return dict(read_card(Path(stored), card_id, None, None).front)
+    except PlacementError as error:
+        raise LadderError(
+            f"decision {decision.id}: no card text is checked or written: {error}") from error
 
 
 def _commit_target(decision: Decision, given: Mapping[str, Any]) -> str | None:
@@ -276,8 +247,7 @@ def _verify_proposed_changes(
     resolved_verifier: ResolvedVerifier | None,
     verifier_mode: str,
 ) -> dict[str, Any]:
-    corpus_root, client, libraries, corpus_card_ids, context_note = _verification_context(
-        store, job)
+    context: tuple[list[Library], frozenset[str]] | None = None
     extra_card_ids: set[str] = set()
     targets: list[VerificationTarget] = []
     for decision, given in checked:
@@ -285,11 +255,13 @@ def _verify_proposed_changes(
         if card_id is None or given.get("kind") == state.CORRECT:
             continue
         extra_card_ids.update((decision.placement.get("cards") or {}).keys())
+        if context is None:
+            context = _verification_context(store, job)
         proposed_front, proposed_body = split_frontmatter(str(given["text"]))
         if card_id == NEW_CONCEPT:
             front = proposed_front
         else:
-            front = _existing_card_front(decision, card_id, corpus_root, client)
+            front = _existing_card_front(decision, card_id)
             if not cites_sources(front):
                 continue
         targets.append(
@@ -297,21 +269,17 @@ def _verify_proposed_changes(
                 card_id=card_id,
                 body=proposed_body,
                 front=front,
-                libraries=libraries,
+                libraries=context[0],
                 extra_refs=(decision.ref,),
                 decision_id=decision.id,
             )
         )
-    report = verify_targets(
+    return verify_targets(
         targets,
-        all_card_ids=corpus_card_ids | extra_card_ids,
+        all_card_ids=(context[1] if context else frozenset()) | extra_card_ids,
         resolved_verifier=resolved_verifier,
         verifier_mode=verifier_mode,
     )
-    if context_note:
-        note = str(report.get("verifier_note") or "")
-        report["verifier_note"] = f"{note}; {context_note}" if note else context_note
-    return report
 
 
 def write_changes(
