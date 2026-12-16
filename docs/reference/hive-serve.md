@@ -130,7 +130,7 @@ Exact extracted source records live under `RECORDS_DIR/<product>/` (shared) and
     `<= 16,384` bytes (16 KB); otherwise returns the outline (`inline_full: false`) with
     `text_bytes` and a hint to request `mode="full"` or `sections=[...]`.
   - **Bulk table records (`> 10,000` rows):** Returns the `record.yaml` summary (`summary_only: true`,
-    `row_count`, `sheets`, `headers`, and `source_files`) without loading `rows.jsonl` or inlining
+    `row_count`, `sheets` with their headers, and `source_files`) without loading `rows.jsonl` or inlining
     every row.
   - **`mode="full"` / `mode="outline"`:** Forces paged full text (`offset`, up to `MAX_CHARS`) or
     outline only.

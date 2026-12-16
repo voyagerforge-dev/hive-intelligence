@@ -33,6 +33,7 @@ from hivegen.exact_index import (
     ExactIdentifierIndex,
     extract_exact_identifiers,
     extract_table_row_identifiers,
+    normalize_identifier,
 )
 from hivegen.records import (
     DIAGRAM,
@@ -420,7 +421,7 @@ def _build_cited_record_exact_ids(
     identifiers: set[str] = set()
     for version in newest(matching):
         for _, _, _, _, entry_ids in _version_entries(version):
-            identifiers.update(entry_ids)
+            identifiers.update(tok for raw in entry_ids if (tok := normalize_identifier(raw)))
     return frozenset(identifiers)
 
 
@@ -434,34 +435,51 @@ def _cited_record_exact_ids(roots: list[Root], record_id: str) -> frozenset[str]
     now = time.monotonic()
     with _cited_cache_lock:
         hit = _cited_exact_cache.get(key)
-        if hit is not None and (now - hit[0]) < DEFAULT_STAT_TTL_SECONDS:
+    if hit is not None and (now - hit[0]) < DEFAULT_STAT_TTL_SECONDS:
+        built = hit[2]
+    else:
+        locs = [loc for root in roots for loc in locations(root, kind=kind, name=name)]
+        signature = _signature_for_locations(locs)
+        if hit is not None and hit[1] == signature:
             built = hit[2]
         else:
-            locs = [loc for root in roots for loc in locations(root, kind=kind, name=name)]
-            signature = _signature_for_locations(locs)
-            if hit is not None and hit[1] == signature:
-                built = hit[2]
-            else:
-                try:
-                    built = _build_cited_record_exact_ids(locs, record_id)
-                except RecordError as error:
-                    if isinstance(error.__cause__, OSError):
-                        raise
-                    built = _Failed(str(error))
+            try:
+                built = _build_cited_record_exact_ids(locs, record_id)
+            except RecordError as error:
+                if isinstance(error.__cause__, OSError):
+                    raise
+                built = _Failed(str(error))
+        with _cited_cache_lock:
             _cited_exact_cache[key] = (now, signature, built)
     if isinstance(built, _Failed):
         raise RecordError(built.message) from None
     return built
 
 
+class _CitedIdentifiers:
+    """Lookup view over the cached normalized identifiers of a few cited records.
+
+    Holds the per-record frozensets themselves, so building one copies nothing; a lookup scans
+    only the cited records for one token."""
+
+    def __init__(self, by_record: dict[str, frozenset[str]]) -> None:
+        self._by_record = by_record
+
+    def lookup(self, identifier: str) -> frozenset[str]:
+        tok = normalize_identifier(identifier)
+        if not tok:
+            return frozenset()
+        return frozenset(rid for rid, ids in self._by_record.items() if tok in ids)
+
+
 def _cited_exact_index(
     roots: list[Root],
     record_ids: set[str],
-) -> ExactIdentifierIndex | None:
-    """Build an `ExactIdentifierIndex` covering only `record_ids` under `roots`."""
+) -> _CitedIdentifiers | None:
+    """A lookup view covering only `record_ids` under `roots`."""
     if not roots or not record_ids:
         return None
-    exact = ExactIdentifierIndex()
+    by_record: dict[str, frozenset[str]] = {}
     for record_id in sorted(record_ids):
         try:
             identifiers = _cited_record_exact_ids(roots, record_id)
@@ -469,8 +487,8 @@ def _cited_exact_index(
             logger.warning("skipping cited-record exact identifiers for %s: %s", record_id, error)
             continue
         if identifiers:
-            exact.add(record_id, identifiers)
-    return exact
+            by_record[record_id] = identifiers
+    return _CitedIdentifiers(by_record)
 
 
 def propagate_record_exact_ids(
@@ -523,7 +541,7 @@ def propagate_record_exact_ids(
             if client_cited
             else []
         )
-    except (ValueError, OSError) as error:
+    except OSError as error:
         logger.warning("skipping cited-record exact identifiers: %s", error)
         return cards
 
