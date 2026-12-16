@@ -5,8 +5,9 @@ leaves out. It is a living record, not a release schedule or a promise.
 
 ## Where Hive is
 
-The engine ships at version `0.10.0`, including local ingest, API specification parsing, record
-serving, visual assets, and multi-turn deep evaluation:
+The engine ships at version `0.11.0`, including local ingest, API specification parsing, specialist
+local ML splitting, `verify-cards` card-vs-source auditing, record serving, visual assets, and
+multi-turn deep evaluation:
 
 - **One engine, one version:** Nine PyPI packages ship together from a pushed `v*` tag
   ([What is released](docs/architecture/engine-distribution.md#what-is-released)), including
@@ -15,8 +16,9 @@ serving, visual assets, and multi-turn deep evaluation:
   `docling-serve` so GPU libraries stay out of the Python wheels.
 - **Local assistant ingest and exact records:** [`hive-ingest`](docs/reference/hive-ingest.md)
   inventories every file in a ledger, excludes credential files, masks secrets, builds exact
-  document, spreadsheet, diagram, and API records, maps gaps, proposes placements, and plans
-  hub-and-child card splits.
+  document, spreadsheet, diagram, and API records, maps gaps, proposes placements, plans
+  hub-and-child card splits with optional local ML embeddings, and audits cards against cited
+  source records with `verify-cards`.
 - **Deterministic serving:** [`hive-serve`](docs/reference/hive-serve.md) serves cards, records,
   database objects, visual assets, and the work ledger over REST and MCP with BM25F plus exact-ID
   search and zero LLM calls by default. `TOOL_PROFILE=retrieval` runs read-only without Postgres.
