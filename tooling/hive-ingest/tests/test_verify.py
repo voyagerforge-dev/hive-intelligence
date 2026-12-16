@@ -1937,6 +1937,7 @@ def test_hybrid_cards_downgrade_three_class_contradiction_and_keep_enum_default_
         sources=[
             {"kind": "record", "ref": cite},
             {"kind": "file", "ref": "guides/external-notes.pdf"},
+            "widgets/doc/missing-record@v1",
         ],
     )
     c.card(
@@ -1980,6 +1981,7 @@ def test_hybrid_cards_downgrade_three_class_contradiction_and_keep_enum_default_
     )
     assert hybrid_con["severity"] == "warn"
     assert hybrid_con["partial_sources"] is True
+    assert "(2 cited source(s) not verified)" in hybrid_con["message"]
     assert hybrid_con["backend_type"] == "3-class"
 
     # Downgraded contradiction must not skip enum_default_check.

@@ -230,6 +230,7 @@ class _PendingClaimPair:
     premise: _SourcePremise
     partial_sources: bool = False
     unverified_sources: int = 0
+    hybrid_card: bool = False
 
 
 @dataclass(frozen=True)
@@ -1422,7 +1423,8 @@ def verify_corpus_cards(
                             claim_text=claim,
                             premise=source.premises[prem_idx],
                             partial_sources=has_partial_sources,
-                            unverified_sources=unverified_source_count,
+                            unverified_sources=unverified_total,
+                            hybrid_card=unverified_source_count > 0,
                         )
                     )
 
@@ -1493,10 +1495,9 @@ def verify_corpus_cards(
                         and best_con_score.contradiction >= CONTRADICTION_BLOCK_THRESHOLD
                         and best_ent_score.entailment < ENTAILMENT_THREE_CLASS_THRESHOLD
                     ):
-                        hybrid_card = sample.unverified_sources > 0
-                        blocked_by_contradiction = not hybrid_card
+                        blocked_by_contradiction = not sample.hybrid_card
                         contradiction_finding: dict[str, Any] = {
-                            "severity": "warn" if hybrid_card else "block",
+                            "severity": "warn" if sample.hybrid_card else "block",
                             "kind": "nli_contradiction",
                             "card_id": card_id,
                             "claim_excerpt": _truncate(sample.claim_text),
@@ -1511,12 +1512,12 @@ def verify_corpus_cards(
                                 f"(contradiction={best_con_score.contradiction:.2f})"
                                 + (
                                     f" ({sample.unverified_sources} cited source(s) not verified)"
-                                    if hybrid_card
+                                    if sample.hybrid_card
                                     else ""
                                 )
                             ),
                         }
-                        if hybrid_card:
+                        if sample.hybrid_card:
                             contradiction_finding["partial_sources"] = True
                         findings.append(contradiction_finding)
                 else:
