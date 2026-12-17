@@ -578,6 +578,30 @@ def test_corrupt_sketch_cache_is_rebuilt(tmp_path, damage):
     assert json.loads(cache.read_text(encoding="utf-8")) == json.loads(good)
 
 
+def test_rewritten_rows_never_reuse_an_old_sketch(tmp_path):
+    job_dir = tmp_path / "job"
+    _two_similar_tables(job_dir)
+    assert table_guard_summary(job_dir)["duplicate_tables"]["count"] == 1
+
+    _write_synthetic_table_record(
+        job_dir, "right", "v1", source_file="right.csv", headers=["ID", "Name", "Amount"],
+        row_count=300, prefix="other", sha256="2" * 64,
+    )
+
+    assert table_guard_summary(job_dir)["duplicate_tables"]["count"] == 0
+
+
+def test_unwritable_sketch_cache_does_not_fail_the_summary(tmp_path):
+    job_dir = tmp_path / "job"
+    _two_similar_tables(job_dir)
+    (job_dir / "table-sketches").write_text("a file where the cache directory belongs")
+
+    summary = table_guard_summary(job_dir)
+
+    assert summary["duplicate_tables"]["count"] == 1
+    assert summary["duplicate_tables"]["pairs"][0]["overlap"] == 1.0
+
+
 def test_guard_summary_after_extraction_does_not_reread_rows(tmp_path, monkeypatch):
     store = JobStore(tmp_path / "jobs")
     folder = tmp_path / "in"

@@ -127,7 +127,9 @@ and the `coverage` job summary (CLI and MCP output, alongside `placements.unplac
   `table-sketches/<name>/<version>.json`. It is a derived file that never enters a record, so the
   published record is unchanged. Later `coverage`, `scan` and `extract-sheets` calls read the cached
   sketches and the `record.yaml` headers, and not `rows.jsonl`. A missing or corrupt cache file is
-  rebuilt from the rows, and writing a record again drops its cached sketch.
+  rebuilt from the rows. The cache holds the size and modification time of `rows.jsonl`, so rows that
+  were rewritten never reuse an old sketch. A cache that cannot be written is skipped and never fails
+  a summary.
 
 Neither flag blocks extraction, placement, or coverage, and neither drops any row or record.
 

@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import heapq
 import json
+import os
+import tempfile
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
@@ -187,17 +189,22 @@ def _sketch_path(job_directory: Path, version: Path) -> Path:
     return job_directory / _SKETCHES / version.parent.name / f"{version.name}.json"
 
 
-def forget_sketch(job_directory: Path, version: Path) -> None:
-    """Drop the cached sketch of a record version that was just written again."""
-    _sketch_path(job_directory, version).unlink(missing_ok=True)
+def _fingerprint(rows_path: Path) -> list[int]:
+    try:
+        stat = rows_path.stat()
+    except OSError:
+        return []
+    return [stat.st_size, stat.st_mtime_ns]
 
 
-def _cached_sketch(path: Path) -> tuple[int, ...] | None:
+def _cached_sketch(path: Path, fingerprint: list[int]) -> tuple[int, ...] | None:
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(stored, dict) or stored.get("size") != TABLE_DUP_SKETCH_SIZE:
+        return None
+    if stored.get("rows") != fingerprint:
         return None
     hashes = stored.get("hashes")
     if not isinstance(hashes, list) or len(hashes) > TABLE_DUP_SKETCH_SIZE:
@@ -209,19 +216,36 @@ def _cached_sketch(path: Path) -> tuple[int, ...] | None:
     return tuple(hashes)
 
 
+def _store_sketch(path: Path, fingerprint: list[int], sketch: tuple[int, ...]) -> None:
+    staging: str | None = None
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        handle, staging = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            json.dump(
+                {"size": TABLE_DUP_SKETCH_SIZE, "rows": fingerprint, "hashes": list(sketch)}, out
+            )
+        os.replace(staging, path)
+    except OSError:
+        if staging is not None:
+            Path(staging).unlink(missing_ok=True)
+
+
 def table_sketch(job_directory: Path, version: Path) -> tuple[int, ...]:
-    """The bottom-k sketch of one table record: the cached one, else built once from its rows."""
+    """The bottom-k sketch of one table record: the cached one, else built once from its rows.
+
+    The cache is a derived file that records the size and modification time of `rows.jsonl`, so a
+    sketch of rows that were since rewritten is never used. A cache that cannot be written is
+    skipped: it never fails the summary.
+    """
     path = _sketch_path(job_directory, version)
-    cached = _cached_sketch(path)
+    rows_path = version / ROWS
+    fingerprint = _fingerprint(rows_path)
+    cached = _cached_sketch(path, fingerprint)
     if cached is not None:
         return cached
-    sketch = sketch_rows(iter_table_rows(version / ROWS))
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    staging = path.with_name(f".{path.name}.writing")
-    staging.write_text(
-        json.dumps({"size": TABLE_DUP_SKETCH_SIZE, "hashes": list(sketch)}), encoding="utf-8"
-    )
-    staging.replace(path)
+    sketch = sketch_rows(iter_table_rows(rows_path))
+    _store_sketch(path, fingerprint, sketch)
     return sketch
 
 
