@@ -25,6 +25,16 @@ asks the same question, and they only do if the behaviour is defined once, here.
 plugin with its own `.claude-plugin/`, its own `.mcp.json` naming its own MCP endpoint, and
 its own marketplace entry, in a repository of its own.
 
+## Served over MCP
+
+An assistant that supports the MCP Skills extension gets these skills from the connector itself,
+with no plugin to install. A plugin is still how assistants without that support get them.
+
+- The Hive App connector serves `contribute/` and `review/`. Its wheel carries byte-identical
+  copies, and a test fails when the two drift apart, so a change here is a change in both places.
+- `hive-serve` serves the skills in the folder its `SKILLS_DIR` names, which a deployment keeps
+  in its corpus with its own vocabulary. See [Skills](../docs/reference/hive-serve.md#skills).
+
 **These are worked examples, not neutral templates.** They are written for the Manhattan WMOS/SCALE
 support practice Hive was first built for, except for `contribute/` and `review/`, which use the generic Notes
 connector. The other skills name that vendor's products, and `hive/` names one product's

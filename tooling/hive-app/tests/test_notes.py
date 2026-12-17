@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -137,17 +138,42 @@ def test_conversation_drafts_flow_through_mcp_to_notes(connector, database):
                             ).fetchone() == ("approved",)
 
 
+def modern_request(client, method, params=None, **caller):
+    """A stateless 2026-07-28 request, with the routing headers and `_meta` that revision requires."""
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "invented-assistant", "version": "1"},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+    headers = {"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method}
+    if method == "resources/read":
+        headers["Mcp-Name"] = params["uri"]
+    return mcp_request(client, method, (params or {}) | {"_meta": meta}, extra=headers, **caller)
+
+
 def test_initialize_serves_both_skills(connector):
-    """The skill file is a shipped text contract; assistants without skills read the same steps."""
+    """Skills over MCP (step 3 of the MCP upgrade plan): contribute and review are served as skills
+    whose bytes are the repository's skills/, and every session's instructions still carry the
+    filing and review rules for an assistant that cannot load skills."""
     client, _ = connector
     served = mcp_request(client, "initialize", {
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "invented-assistant", "version": "1"}}).json()["result"]["instructions"]
-    skills = Path(__file__).parents[3] / "skills"
-    bodies = [(skills / name / "SKILL.md").read_text().split("\n---\n", 1)[1].strip()
-              for name in ("contribute", "review")]
-    assert "\n\n".join(bodies) == served.strip()
-    assert "7. **File only after yes.**" in served
+    assert "skill://contribute/SKILL.md" in served and "skill://review/SKILL.md" in served
+    assert "Call `submit_card` only after the person says yes." in served
+    assert "Call `decide` only on the reviewer's own word" in served
+
+    discovered = modern_request(client, "server/discover").json()["result"]
+    assert discovered["capabilities"]["extensions"] == {"io.modelcontextprotocol/skills": {}}
+    assert discovered["instructions"] == served
+    listed = modern_request(client, "skills/list").json()["result"]["skills"]
+    assert [entry["uri"] for entry in listed] == ["skill://contribute/SKILL.md", "skill://review/SKILL.md"]
+    for entry in listed:
+        name = entry["frontmatter"]["name"]
+        data = (Path(__file__).parents[3] / "skills" / name / "SKILL.md").read_bytes()
+        assert entry["resources"] == [{"uri": entry["uri"], "size": len(data),
+                                       "digest": "sha256:" + hashlib.sha256(data).hexdigest()}]
+        read = modern_request(client, "resources/read", {"uri": entry["uri"]}).json()["result"]
+        assert read["contents"][0]["text"].encode() == data
+    assert modern_request(client, "skills/list", secret="invalid").status_code == 401
 
 
 def test_legacy_connector_replays_deployed_tool_contract(connector, database, monkeypatch):

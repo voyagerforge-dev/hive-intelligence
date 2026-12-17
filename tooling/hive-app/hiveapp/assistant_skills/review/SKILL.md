@@ -1,3 +1,8 @@
+---
+name: review
+description: Review Hive cards in your assistant without delegating decisions.
+---
+
 ## Review in your assistant
 
 0. **In a scheduled run, list and wait.** Call `my_review_tasks`. First show any decisions recorded under the reviewer's name. If nothing waits, say "Nothing waits for you in Hive" and stop. Otherwise call `list_review_tasks`, show the groups, name the first card you would open, then stop. Never open a card, record a change, or send or draft email in an unattended run. Continue only when the reviewer answers in this conversation.

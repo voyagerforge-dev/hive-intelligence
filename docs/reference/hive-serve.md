@@ -161,6 +161,28 @@ Guardrails in `hiveserve/assets.py`:
 - Path traversal, symlinks escaping `ASSETS_DIR`, client scope mismatches, and any asset listed in
   `held-back.txt` are refused.
 
+## Skills
+
+A corpus ships its own skills, because they name its products and vocabulary; the engine has none of
+its own. Set `SKILLS_DIR` to the corpus's skills folder and the MCP door serves them with the Skills
+extension (`io.modelcontextprotocol/skills`): `server/discover` advertises it, `skills/list` and
+`skills/get` return each skill's frontmatter and a manifest of its files with SHA-256 digests and
+sizes, and each file is a `skill://<name>/<path>` resource read with `resources/read`. An assistant
+that supports the extension, such as Claude, loads a skill only when it needs it.
+
+- One subfolder per skill, holding a `SKILL.md` whose frontmatter `name` equals the folder name and
+  which has a `description`. Files directly in `SKILLS_DIR`, such as a README, are not served, and
+  neither are names starting with a dot.
+- A folder with no skill, a skill that fails a check (name, description, frontmatter that is not
+  plain YAML, over 512 files or 16 MiB), or a symbolic link anywhere refuses at startup, naming
+  `SKILLS_DIR` and the file.
+- Skills are read once at startup and served from that snapshot, so a changed skill takes effect on
+  the next restart. Empty `SKILLS_DIR` serves no skills and advertises no extension.
+
+The retrieval skills in the repository's [`skills/`](../../skills/README.md) folder are worked
+examples of such skills. Its `contribute` and `review` skills belong to the Hive App connector,
+which serves them itself.
+
 ## Semantic layer (optional, off by default)
 
 Controlled solely by `TYPESAFE_API_KEY`. When empty, serving makes zero network calls. When set,

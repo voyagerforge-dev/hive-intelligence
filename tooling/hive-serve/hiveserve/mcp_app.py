@@ -14,7 +14,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
-from hiveserve import assets, dbobjects, ledger, records, resolver, tools
+from hiveserve import assets, dbobjects, ledger, records, resolver, skills, tools
 from hiveserve.identity import resolve_owner
 from hiveserve.metrics import track_tool
 from hiveserve.semantic import SemanticLayer
@@ -107,7 +107,7 @@ def build_mcp(settings, conn_factory, semantic=None) -> MCPServer:
     `retrieval` it is never called and may be None.
     """
     profile = tool_profile(settings)
-    mcp = MCPServer("okf")
+    mcp = MCPServer("okf", extensions=skills_extensions(settings))
     # Refuse here rather than on the first tool call, the same reason LEDGER_DSN does.
     # An unset CONCEPTS_DIR is Path("."), which exists, so the catalogue used to be built
     # out of whatever markdown sat in the working directory and served as concept cards.
@@ -140,6 +140,22 @@ def build_mcp(settings, conn_factory, semantic=None) -> MCPServer:
     if profile == FULL:
         _register_ledger(mcp, settings, conn_factory)
     return mcp
+
+
+def skills_extensions(settings) -> list[skills.SkillsExtension]:
+    """The Skills extension over SKILLS_DIR, or none when the setting is empty.
+
+    Empty is off, never the working directory: Path("") is Path("."), which exists, and would
+    publish whatever folders sat beside the process as skills.
+    """
+    if not settings.skills_dir.strip():
+        return []
+    sdir = require_dir(settings.skills_dir, setting="SKILLS_DIR",
+                       what="the skills this server serves")
+    try:
+        return [skills.SkillsExtension(skills.load_skills(sdir))]
+    except skills.SkillError as error:
+        raise SystemExit(f"SKILLS_DIR={settings.skills_dir}: {error}") from None
 
 
 def _warm_indexes(concepts_dir, clients_dir, records_dir) -> threading.Thread:
