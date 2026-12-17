@@ -18,7 +18,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
 ]
 dependencies = [
-    "prometheus-client>=0.20","pydantic>=2.9", "pydantic-settings>=2.5", "mcp==1.30.0", "fastapi>=0.135", "uvicorn>=0.30", "httpx>=0.27"]
+    "prometheus-client>=0.20","pydantic>=2.9", "pydantic-settings>=2.5", "mcp==2.3.0", "fastapi>=0.135", "uvicorn>=0.30", "httpx>=0.27"]
 
 [project.urls]
 Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"

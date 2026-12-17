@@ -4,9 +4,16 @@ from __future__ import annotations
 import warnings
 from contextlib import asynccontextmanager
 
+from mcp.server.transport_security import TransportSecuritySettings
+
 from hiveauthor import metrics
 from hiveauthor.config import get_settings
 from hiveauthor.mcp_app import build_mcp
+
+# Behind the authenticating proxy the Host header is the public name. The 2.x default would
+# refuse it, since it admits only localhost names when bound to loopback; v1 never checked Host,
+# so the proxy stays the boundary and this keeps that posture.
+PROXIED_TRANSPORT = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 CLIENTS = {"forgejo": "ForgejoIssueClient", "github": "GitHubIssueClient"}
 
@@ -84,7 +91,7 @@ def build_http_app(settings):
         body, content_type = metrics.render()
         return Response(content=body, media_type=content_type)
 
-    app.mount("/", mcp.streamable_http_app())
+    app.mount("/", mcp.streamable_http_app(stateless_http=True, transport_security=PROXIED_TRANSPORT))
     return app
 
 

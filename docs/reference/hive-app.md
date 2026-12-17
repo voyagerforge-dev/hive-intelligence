@@ -81,6 +81,10 @@ Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disa
 | `undo_decision(decision_id)` | Retract a decision or batch during its two-minute hold window |
 | `record_clarification(card_id, version, asked)` | Record which submitter IDs were asked for clarification (never sends email) |
 
+`decide` and `decide_batch` ask the reviewer to confirm the exact change in the assistant when the client supports form
+elicitation (MCP 2026-07-28 in-request, or 2025-11-25 over a stateful session). A decline or an unanswered prompt records nothing.
+A client without form elicitation records the decision under the enforced-rules path, as before.
+
 A reviewer can decide a given card at one level only. Scheduled prompts should pre-approve only
 `my_review_tasks` and `list_review_tasks`, never `get_review_card` or any write/decision tool.
 

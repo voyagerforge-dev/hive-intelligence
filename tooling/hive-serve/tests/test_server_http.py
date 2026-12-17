@@ -15,8 +15,20 @@ def test_http_app_serves_rest_and_mounts_mcp(card_client):
     assert card_client.get("/healthz").json() == {"ok": True}
     assert card_client.get("/concepts").json()[0]["id"] == "wave-replen"
     # MCP streamable-HTTP endpoint is mounted at /mcp (transport may answer
-    # 400/406 without a session, but it must NOT be 404 / shadowed by REST)
-    assert card_client.get("/mcp").status_code != 404
+    # 400/406 without a session, but it must NOT be 404 / shadowed by REST).
+    # A POST, not a GET: a GET opens the server-sent stream and never returns.
+    reply = card_client.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
+                             json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert reply.status_code != 404
+
+
+def test_mcp_accepts_the_public_host_name_a_proxy_forwards(card_client):
+    """Behind the authenticating proxy the Host header is the public name. The 421 refusal is the
+    DNS-rebinding check, which the 2.x default would apply to a loopback bind."""
+    reply = card_client.post(
+        "/mcp", headers={"Host": "okf.example.invalid", "Accept": "application/json, text/event-stream"},
+        json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert reply.status_code != 421, reply.text
 
 
 def test_metrics_endpoint_not_shadowed_by_mcp_mount(card_client):

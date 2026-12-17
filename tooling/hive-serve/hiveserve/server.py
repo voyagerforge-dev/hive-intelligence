@@ -4,12 +4,19 @@ from __future__ import annotations
 import argparse
 from contextlib import asynccontextmanager
 
+from mcp.server.transport_security import TransportSecuritySettings
+
 from hiveserve import deep_eval, ledger
 from hiveserve.app import build_rest_router
 from hiveserve.config import get_settings
 from hiveserve.mcp_app import FULL, RETRIEVAL, build_mcp, tool_profile
 from hiveserve.metrics import PrometheusHTTPMiddleware, register_content_collector
 from hiveserve.semantic import SemanticLayer
+
+# Behind the authenticating proxy the Host header is the public name. The 2.x default would
+# refuse it, since it admits only localhost names when bound to loopback; v1 never checked Host,
+# so the proxy stays the boundary and this keeps that posture.
+PROXIED_TRANSPORT = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 
 def _choose_transport(http_flag: bool, stdio_flag: bool, settings) -> str:
@@ -72,7 +79,7 @@ def build_http_app(settings):
 
     app = FastAPI(title="OKF Serving Layer", lifespan=lifespan)
     app.include_router(build_rest_router(settings, semantic=semantic))
-    app.mount("/", mcp.streamable_http_app())
+    app.mount("/", mcp.streamable_http_app(stateless_http=True, transport_security=PROXIED_TRANSPORT))
     try:
         register_content_collector(settings.concepts_dir, settings.clients_dir, conn_factory)
     except ValueError:

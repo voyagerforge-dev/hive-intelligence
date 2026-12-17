@@ -28,6 +28,7 @@ from pathlib import Path
 
 import anyio
 import httpx
+import httpx2
 import psycopg
 import pytest
 from mcp import ClientSession, StdioServerParameters
@@ -103,14 +104,14 @@ def _settings_env(**overrides: str) -> dict[str, str]:
 
 def _payload(result):
     """The JSON a tool returned. A list comes back structured, a dict as text."""
-    assert not result.isError, result.content
-    if result.structuredContent is not None:
-        return result.structuredContent.get("result", result.structuredContent)
+    assert not result.is_error, result.content
+    if result.structured_content is not None:
+        return result.structured_content.get("result", result.structured_content)
     return json.loads(result.content[0].text)
 
 
 def _refusal(result) -> str:
-    assert result.isError, f"expected a refusal, got {result.content}"
+    assert result.is_error, f"expected a refusal, got {result.content}"
     return result.content[0].text
 
 
@@ -178,8 +179,8 @@ def _over_http(base, session_fn, identity=None):
 
     async def run():
         with anyio.fail_after(60):
-            async with httpx.AsyncClient(headers=headers, timeout=30) as http, \
-                    streamable_http_client(f"{base}/mcp", http_client=http) as (read, write, _), \
+            async with httpx2.AsyncClient(headers=headers, timeout=30) as http, \
+                    streamable_http_client(f"{base}/mcp", http_client=http) as (read, write), \
                     ClientSession(read, write) as session:
                 await session.initialize()
                 return await session_fn(session)
@@ -196,8 +197,8 @@ def _ledger_rows(dsn) -> dict[str, list[dict]]:
 
 def _hints(tool) -> dict[str, bool | None]:
     a = tool.annotations
-    return {"readOnlyHint": a.readOnlyHint, "destructiveHint": a.destructiveHint,
-            "idempotentHint": a.idempotentHint, "openWorldHint": a.openWorldHint}
+    return {"readOnlyHint": a.read_only_hint, "destructiveHint": a.destructive_hint,
+            "idempotentHint": a.idempotent_hint, "openWorldHint": a.open_world_hint}
 
 
 async def _list_tools(session):
@@ -241,8 +242,8 @@ def test_find_concepts_claims_an_open_world_only_when_the_layer_can_call_out(
     env = _settings_env(LEDGER_DSN=ledger_dsn, **env_override)
     tools = {t.name: t for t in _over_stdio(tmp_path, env, _list_tools)}
 
-    assert tools["find_concepts"].annotations.openWorldHint is expected
-    assert {name for name, t in tools.items() if t.annotations.openWorldHint} == (
+    assert tools["find_concepts"].annotations.open_world_hint is expected
+    assert {name for name, t in tools.items() if t.annotations.open_world_hint} == (
         {"find_concepts"} if expected else set())
 
 
@@ -343,7 +344,7 @@ def test_retrieval_profile_serves_only_retrieval_tools_and_needs_no_ledger(tmp_p
     tools, shared, scoped = _over_stdio(tmp_path, env, session_fn)
 
     assert {t.name for t in tools} == RETRIEVAL_TOOLS
-    assert all(t.annotations.readOnlyHint is True for t in tools)
+    assert all(t.annotations.read_only_hint is True for t in tools)
     assert [h["id"] for h in shared] == ["widget/calibration-routine"]
     # Client context is still retrieval context here, exactly as in the full profile.
     assert [h["id"] for h in scoped] == ["widget/calibration-routine",

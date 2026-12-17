@@ -12,7 +12,10 @@ def test_healthz_and_mcp_mounted():
     app = build_http_app(Settings(**CONFIGURED))
     with TestClient(app) as c:
         assert c.get("/healthz").json() == {"ok": True}
-        assert c.get("/mcp").status_code != 404
+        # A POST, not a GET: a GET opens the server-sent stream and never returns.
+        reply = c.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
+                       json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        assert reply.status_code != 404
 
 
 @pytest.mark.parametrize("missing", ["forge_api", "forge_repo", "forge_token"])

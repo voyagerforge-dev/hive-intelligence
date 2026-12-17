@@ -29,7 +29,7 @@ from .config import Settings, timezone
 from .connector_http import ConnectorOAuth
 from .db import Identity, ProjectUnavailable, Store
 from .digest import MAIL_OFF, Digests, Preferences
-from .mcp_app import ConnectorGate, ReviewTransport, build_mcp
+from .mcp_app import ConnectorGate, ReviewTransport, build_mcp, connector_app
 from .oidc import OIDC_FAILURES, SignIn
 from .publication import GitHub, Outbox, Publisher, ReviewWorker
 
@@ -76,8 +76,10 @@ def build_http_app(settings: Settings) -> FastAPI:
     key = settings.connector_encryption_key
     oauth = ConnectorOAuth(settings, store, sso, key.get_secret_value()) if key else None
     mcp = build_mcp(settings, store) if secret or oauth else None
-    interactive = build_mcp(settings, store, interactive=True) if mcp else None
-    transport = ReviewTransport(mcp.streamable_http_app(), interactive.streamable_http_app()) if mcp and interactive else None
+    interactive = build_mcp(settings, store) if mcp else None
+    transport = (ReviewTransport(connector_app(mcp, settings, interactive=False),
+                                 connector_app(interactive, settings, interactive=True))
+                 if mcp and interactive else None)
     publisher: Publisher | None = None
     if settings.publication_outbox is not None:
         publisher = Outbox(settings.publication_outbox)

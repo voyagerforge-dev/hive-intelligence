@@ -4,7 +4,7 @@ import re
 import time
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
+import httpx2
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -35,22 +35,22 @@ class Provider:
 
         def with_test_transport(signin, settings):
             original(signin, settings)
-            signin.client.client_kwargs["transport"] = httpx.MockTransport(self.respond)
+            signin.client.client_kwargs["transport"] = httpx2.MockTransport(self.respond)
 
         monkeypatch.setattr(SignIn, "__init__", with_test_transport)
 
     def respond(self, request):
         issuer = self.settings.oidc_issuer
         if request.url.path.endswith("/.well-known/openid-configuration"):
-            return httpx.Response(200, json={"issuer": self.discovery_issuer,
+            return httpx2.Response(200, json={"issuer": self.discovery_issuer,
                                              "authorization_endpoint": issuer + "/authorize",
                                              "token_endpoint": issuer + "/token",
                                              "jwks_uri": issuer + "/jwks"})
         if request.url.path.endswith("/jwks"):
-            return httpx.Response(200, json={"keys": [self.key.as_dict(private=False)]})
+            return httpx2.Response(200, json={"keys": [self.key.as_dict(private=False)]})
         assert request.url.path.endswith("/token")
         if self.outage:
-            raise httpx.ConnectError("provider unreachable", request=request)
+            raise httpx2.ConnectError("provider unreachable", request=request)
         self.exchanges += 1
         form = parse_qs(request.content.decode())
         assert request.headers["authorization"].startswith("Basic ")
@@ -60,7 +60,7 @@ class Provider:
         tokens = {"access_token": "not-used", "token_type": "Bearer"}
         if form["grant_type"] == ["refresh_token"]:
             if not self.refresh_allowed or form["refresh_token"] != [self.refresh_token]:
-                return httpx.Response(400, json={"error": "invalid_grant"})
+                return httpx2.Response(400, json={"error": "invalid_grant"})
             self.refreshes += 1
             self.refresh_token = f"fixture-upstream-refresh-{self.refreshes}"
             tokens["refresh_token"] = self.refresh_token
@@ -76,7 +76,7 @@ class Provider:
             if "offline_access" in self.authorization["scope"][0].split():
                 tokens["refresh_token"] = self.refresh_token
         tokens["id_token"] = jwt.encode({"alg": "RS256", "kid": "fixture"}, claims | self.overrides, self.key)
-        return httpx.Response(200, json=tokens)
+        return httpx2.Response(200, json=tokens)
 
     def start(self, browser):
         response = browser.get("/auth/sign-in")

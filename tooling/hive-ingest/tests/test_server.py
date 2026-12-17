@@ -30,7 +30,7 @@ def drive(jobs, calls, *options):
                     arguments = arguments(results)
                 result = await session.call_tool(name, arguments)
                 text = result.content[0].text
-                results.append(text if result.isError else json.loads(text))
+                results.append(text if result.is_error else json.loads(text))
             return tools, results
 
     return anyio.run(run)

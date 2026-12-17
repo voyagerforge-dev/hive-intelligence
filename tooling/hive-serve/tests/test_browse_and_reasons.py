@@ -87,8 +87,7 @@ def test_reasons_follow_keyless_connector_order_and_scope(tmp_path, monkeypatch)
             args = {**kwargs, "as_of": day, "limit": limit}
             # Take the actual connector's text JSON reply, not a second test ranker.
             reply = anyio.run(mcp.call_tool, "find_concepts", args)
-            blocks = reply[0] if isinstance(reply, tuple) else reply
-            wire_hits = [json.loads(block.text) for block in blocks]
+            wire_hits = [json.loads(block.text) for block in reply.content]
             explanation = tools.find_concepts_with_reasons(concepts, clients_dir=clients, **args)
             assert explanation["hits"] == wire_hits
             assert list(explanation["reasons"]) == [hit["id"] for hit in wire_hits]

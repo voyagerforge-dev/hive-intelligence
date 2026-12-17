@@ -22,7 +22,7 @@ classifiers = [
 # engine at one version (tools/set-release-version.sh writes it), and an unconstrained
 # dependency would let a consumer pinning this version resolve a different hive-gen
 # behind it.
-dependencies = ["vf-hive-gen==0.11.3", "pydantic>=2.9", "pydantic-settings>=2.5", "PyYAML>=6.0", "mcp==1.30.0", "fastapi>=0.135", "uvicorn>=0.30", "prometheus_client>=0.20", "psycopg[binary]>=3.2"]
+dependencies = ["vf-hive-gen==0.11.3", "pydantic>=2.9", "pydantic-settings>=2.5", "PyYAML>=6.0", "mcp==2.3.0", "fastapi>=0.135", "uvicorn>=0.30", "prometheus_client>=0.20", "psycopg[binary]>=3.2"]
 
 [project.urls]
 Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"
