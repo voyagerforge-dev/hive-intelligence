@@ -248,6 +248,7 @@ def summarise(job: Job) -> dict[str, object]:
         "sheets": _sheets(job),
         "bulk_tables": table_guards["bulk_tables"],
         "duplicate_tables": table_guards["duplicate_tables"],
+        "duplicate_scan_skipped": table_guards["duplicate_scan_skipped"],
         "placements": _placements(job),
         "ledger": shown(job.ledger_path),
     }

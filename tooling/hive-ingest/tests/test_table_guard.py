@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -19,10 +22,12 @@ from hiveingest.sheets.guard import (
     TABLE_DUP_ROW_DELTA,
     TABLE_DUP_SKETCH_SIZE,
     inspect_table_records,
+    iter_table_rows,
     normalized_row_hash,
     row_counts_within_tolerance,
     sketch_rows,
     table_guard_summary,
+    table_sketch,
 )
 from hiveingest.sheets.record import build
 from hiveingest.summary import LIST_LIMIT, coverage
@@ -345,6 +350,12 @@ def test_row_count_tolerance_and_non_matching_guards(tmp_path):
     assert row_counts_within_tolerance(1_000, 989) is False
     assert row_counts_within_tolerance(1_000, 1_011) is False
     assert row_counts_within_tolerance(0, 0) is False
+    # Small tables: a difference of one row always counts, two rows count only from 200 rows up.
+    assert row_counts_within_tolerance(50, 51) is True
+    assert row_counts_within_tolerance(50, 52) is False
+    assert row_counts_within_tolerance(1, 2) is True
+    assert row_counts_within_tolerance(150, 152) is False
+    assert row_counts_within_tolerance(200, 202) is True
 
     job_dir = tmp_path / "job"
     # Row count differs by more than 1 percent -> not a near-duplicate.
@@ -380,9 +391,10 @@ def test_row_count_tolerance_and_non_matching_guards(tmp_path):
         headers=["Code", "Label", "Score"], row_count=5, prefix="tinybeta", sha256="7" * 64,
     )
 
-    bulk, dups = inspect_table_records(job_dir)
+    bulk, dups, skipped = inspect_table_records(job_dir)
     assert bulk == []
     assert dups == []
+    assert skipped == []
 
 
 # -- streaming memory guarantee -----------------------------------------------------------------
@@ -430,7 +442,7 @@ def test_detection_streams_rows_without_holding_full_table_in_memory(tmp_path, m
 
     tracemalloc.start()
     try:
-        bulk, dups = inspect_table_records(job_dir)
+        bulk, dups, _ = inspect_table_records(job_dir)
         _, peak_bytes = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -498,6 +510,18 @@ def test_small_table_with_one_row_added_matches(tmp_path):
     dups = _guard_pair(tmp_path, 200, 201, right_extra_first_row=extra)
     # 199 shared data rows out of 200 distinct rows: every row hash is kept, so the overlap is exact.
     assert [pair.overlap for pair in dups] == [pytest.approx(199 / 200)]
+
+
+def test_fifty_row_table_with_one_row_added_matches(tmp_path):
+    extra = {"ID": "inserted-0", "Name": "Inserted", "Amount": "99"}
+    dups = _guard_pair(tmp_path, 50, 51, right_extra_first_row=extra)
+    assert [pair.overlap for pair in dups] == [pytest.approx(49 / 50)]
+
+
+def test_fifty_row_table_with_two_rows_added_is_not_close_enough(tmp_path):
+    extra = {"ID": "inserted-0", "Name": "Inserted", "Amount": "99"}
+    # The extra rows keep the overlap at 49/51, above the threshold: only the row count rejects it.
+    assert _guard_pair(tmp_path, 50, 52, right_extra_first_row=extra) == []
 
 
 def test_small_tables_with_equal_headers_and_different_data_do_not_match(tmp_path):
@@ -576,6 +600,98 @@ def test_corrupt_sketch_cache_is_rebuilt(tmp_path, damage):
 
     assert table_guard_summary(job_dir) == first
     assert json.loads(cache.read_text(encoding="utf-8")) == json.loads(good)
+
+
+def _write_same_headers(job_dir: Path, count: int) -> None:
+    for idx in range(count):
+        _write_synthetic_table_record(
+            job_dir, f"daily-{idx:03d}", "v1", source_file=f"daily-{idx:03d}.csv",
+            headers=["ID", "Name", "Amount"], row_count=20, prefix="same", sha256=f"{idx:064x}",
+        )
+
+
+def test_header_group_of_exactly_the_cap_is_compared(tmp_path):
+    job_dir = tmp_path / "job"
+    _write_same_headers(job_dir, 100)
+
+    summary = table_guard_summary(job_dir)
+
+    # Every one of the 100 * 99 / 2 pairs of identical tables is a near-duplicate.
+    assert summary["duplicate_tables"]["count"] == 4_950
+    assert summary["duplicate_scan_skipped"] == {
+        "max_group": 100, "count": 0, "listed": [], "not_listed": 0,
+    }
+
+
+def test_header_group_over_the_cap_is_skipped_and_reported(tmp_path):
+    job_dir = tmp_path / "job"
+    _write_same_headers(job_dir, 101)
+
+    summary = table_guard_summary(job_dir)
+
+    assert summary["duplicate_tables"]["count"] == 0
+    skipped = summary["duplicate_scan_skipped"]
+    assert skipped["max_group"] == 100
+    assert skipped["count"] == 1
+    (group,) = skipped["listed"]
+    assert group["tables"] == 101
+    assert group["columns"] == ["ID", "Name", "Amount"]
+    assert "100" in group["reason"]
+
+
+def test_skipped_group_is_reported_by_extract_and_coverage(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    job_dir = tmp_path / "job"
+    _write_same_headers(job_dir, 101)
+    assert table_guard_summary(job_dir, limit=1)["duplicate_scan_skipped"]["count"] == 1
+
+    folder = tmp_path / "in"
+    b.write(folder / "one.csv", _csv_bytes(30, prefix="one"))
+    _pin_csv_as_table(folder)
+    job = scan_folder(folder, store)["job"]
+    extracted = extract_sheets(store, job, namespace="acme")
+    assert extracted["duplicate_scan_skipped"]["count"] == 0
+    assert coverage(store, job)["duplicate_scan_skipped"] == extracted["duplicate_scan_skipped"]
+
+
+def test_simultaneous_cache_writers_agree_and_leave_one_valid_file(tmp_path):
+    job_dir = tmp_path / "job"
+    version = _write_synthetic_table_record(
+        job_dir, "shared", "v1", source_file="shared.csv", headers=["ID", "Name", "Amount"],
+        row_count=300, prefix="same",
+    )
+    expected = sketch_rows(iter_table_rows(version / "rows.jsonl"))
+    barrier = threading.Barrier(8)
+
+    def build() -> tuple[int, ...]:
+        barrier.wait()
+        return table_sketch(job_dir, version, "2026-01-01T00:00:00+00:00")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = [f.result() for f in [pool.submit(build) for _ in range(8)]]
+
+    assert results == [expected] * 8
+    (cache_file,) = (job_dir / "table-sketches" / "shared").iterdir()
+    assert cache_file.name == "v1.json"
+    assert tuple(json.loads(cache_file.read_text(encoding="utf-8"))["hashes"]) == expected
+
+
+def test_changed_extracted_value_invalidates_cached_sketch(tmp_path):
+    job_dir = tmp_path / "job"
+    left, _ = _two_similar_tables(job_dir)
+    assert table_guard_summary(job_dir)["duplicate_tables"]["count"] == 1
+
+    rows = left / "rows.jsonl"
+    before = rows.stat()
+    rows.write_bytes(rows.read_bytes().replace(b"same-", b"samf-"))
+    os.utime(rows, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert rows.stat().st_size == before.st_size
+    record = left / "record.yaml"
+    record.write_text(
+        record.read_text(encoding="utf-8").replace("2026-01-01", "2026-02-02"), encoding="utf-8"
+    )
+
+    assert table_guard_summary(job_dir)["duplicate_tables"]["count"] == 0
 
 
 def test_rewritten_rows_never_reuse_an_old_sketch(tmp_path):

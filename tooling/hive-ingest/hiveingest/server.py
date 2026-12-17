@@ -152,8 +152,8 @@ def build_server(store: JobStore, reader: DoclingReader,
     async def coverage(job: str) -> dict[str, object]:
         """Counts by state, handler and deciding actor for a job, with unhandled files first.
         'bloat' counts what the records leave out, by rule and by actor. Reports non-blocking
-        'bulk_tables' and 'duplicate_tables' warnings alongside 'placements' and
-        'near_duplicates'.
+        'bulk_tables', 'duplicate_tables' and 'duplicate_scan_skipped' warnings alongside
+        'placements' and 'near_duplicates'.
 
         Fails when a file of the job has no state or the counts do not add up.
         """
@@ -238,9 +238,9 @@ def build_server(store: JobStore, reader: DoclingReader,
         10,000 rows are marked bulk in record.yaml counts; all rows stay stored. The reply holds
         ids and counts: field rows, pairs (a field with the value of one mapping column), the
         pairs whose value is 'NA' or the like, the open questions, what the check found, and
-        non-blocking 'bulk_tables' and 'duplicate_tables' warnings. It starts with the first
-        left-out elements and gaps of this run. Files that already have a record are not read
-        again, unless the answer to one of their questions changed.
+        non-blocking 'bulk_tables', 'duplicate_tables' and 'duplicate_scan_skipped' warnings. It
+        starts with the first left-out elements and gaps of this run. Files that already have a
+        record are not read again, unless the answer to one of their questions changed.
         namespace: the client or product that owns the records, such as 'acme'. It starts
         every record id, and one job keeps one namespace.
         paths: optional ledger paths. Without it, every file that waits for a record.

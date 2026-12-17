@@ -25,11 +25,15 @@ from hiveingest.records import KINDS, ROWS, Records
 # `hive-serve` uses the same value as its summary-only cap, `MAX_INDEXED_TABLE_ROWS`.
 BULK_TABLE_ROWS = 10_000
 
-# Near-duplicate table thresholds: equal sheet headers, row counts within 1 percent, and overlap
-# of the bottom-k sketches of normalized row hashes at least 0.95.
+# Near-duplicate table thresholds: equal sheet headers, row counts that differ by at most one row
+# or 1 percent of the larger count (whichever is larger), and overlap of the bottom-k sketches of
+# normalized row hashes at least 0.95. A group of more than `TABLE_DUP_MAX_GROUP` tables with equal
+# headers is not compared pairwise and is reported as skipped.
 TABLE_DUP_ROW_DELTA = 0.01
 TABLE_DUP_JACCARD_MIN = 0.95
 TABLE_DUP_SKETCH_SIZE = 1_000
+TABLE_DUP_MAX_GROUP = 100
+_SKIPPED_COLUMNS_SHOWN = 10
 
 # Derived sketches live in the job directory beside the record kinds, never inside a record:
 # `<job>/table-sketches/<name>/<version>.json`.
@@ -80,6 +84,7 @@ class _TableMeta:
     cells: int
     headers: SheetHeaders
     version: Path
+    extracted: str
 
 
 def is_bulk_row_count(row_count: int) -> bool:
@@ -107,11 +112,12 @@ def sheet_headers(header: Mapping[str, Any]) -> SheetHeaders:
 
 
 def row_counts_within_tolerance(left_rows: int, right_rows: int) -> bool:
-    """Whether two positive row counts differ by at most `TABLE_DUP_ROW_DELTA` (1 percent)."""
+    """Whether two positive row counts differ by at most `max(1, TABLE_DUP_ROW_DELTA * larger)`."""
     if left_rows <= 0 or right_rows <= 0:
         return False
     larger = max(left_rows, right_rows)
-    return Fraction(abs(left_rows - right_rows), larger) <= Fraction(str(TABLE_DUP_ROW_DELTA))
+    allowed = max(Fraction(1), Fraction(str(TABLE_DUP_ROW_DELTA)) * larger)
+    return abs(left_rows - right_rows) <= allowed
 
 
 def normalized_row_hash(row: Mapping[str, Any]) -> int | None:
@@ -173,15 +179,15 @@ def sketch_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[int, ...]:
     return tuple(sorted(held))
 
 
-def sketch_overlap(left: tuple[int, ...], right: tuple[int, ...]) -> float:
+def sketch_overlap(left: frozenset[int], right: frozenset[int]) -> float:
     """Share of the smallest hashes of the union of two sketches that both sketches hold.
 
     Returns 0.0 when both sketches are empty, so tables without data rows never false-match.
     """
-    smallest = sorted(set(left) | set(right))[:TABLE_DUP_SKETCH_SIZE]
+    smallest = sorted(left | right)[:TABLE_DUP_SKETCH_SIZE]
     if not smallest:
         return 0.0
-    shared = set(left) & set(right)
+    shared = left & right
     return sum(digest in shared for digest in smallest) / len(smallest)
 
 
@@ -189,15 +195,15 @@ def _sketch_path(job_directory: Path, version: Path) -> Path:
     return job_directory / _SKETCHES / version.parent.name / f"{version.name}.json"
 
 
-def _fingerprint(rows_path: Path) -> list[int]:
+def _fingerprint(extracted: str, rows_path: Path) -> list[int | str]:
     try:
         stat = rows_path.stat()
     except OSError:
-        return []
-    return [stat.st_size, stat.st_mtime_ns]
+        return [extracted]
+    return [extracted, stat.st_size, stat.st_mtime_ns]
 
 
-def _cached_sketch(path: Path, fingerprint: list[int]) -> tuple[int, ...] | None:
+def _cached_sketch(path: Path, fingerprint: list[int | str]) -> tuple[int, ...] | None:
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -216,7 +222,7 @@ def _cached_sketch(path: Path, fingerprint: list[int]) -> tuple[int, ...] | None
     return tuple(hashes)
 
 
-def _store_sketch(path: Path, fingerprint: list[int], sketch: tuple[int, ...]) -> None:
+def _store_sketch(path: Path, fingerprint: list[int | str], sketch: tuple[int, ...]) -> None:
     staging: str | None = None
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -231,16 +237,16 @@ def _store_sketch(path: Path, fingerprint: list[int], sketch: tuple[int, ...]) -
             Path(staging).unlink(missing_ok=True)
 
 
-def table_sketch(job_directory: Path, version: Path) -> tuple[int, ...]:
+def table_sketch(job_directory: Path, version: Path, extracted: str) -> tuple[int, ...]:
     """The bottom-k sketch of one table record: the cached one, else built once from its rows.
 
-    The cache is a derived file that records the size and modification time of `rows.jsonl`, so a
-    sketch of rows that were since rewritten is never used. A cache that cannot be written is
-    skipped: it never fails the summary.
+    The cache is a derived file that records the `extracted` value of `record.yaml` and the size
+    and modification time of `rows.jsonl`, so a sketch of rows that were since rewritten is never
+    used. A cache that cannot be written is skipped: it never fails the summary.
     """
     path = _sketch_path(job_directory, version)
     rows_path = version / ROWS
-    fingerprint = _fingerprint(rows_path)
+    fingerprint = _fingerprint(extracted, rows_path)
     cached = _cached_sketch(path, fingerprint)
     if cached is not None:
         return cached
@@ -262,15 +268,29 @@ def _load_table_metas(job_directory: Path) -> list[_TableMeta]:
                 cells=header["counts"]["cells"],
                 headers=sheet_headers(header),
                 version=version,
+                extracted=str(header["extracted"]),
             )
         )
     return metas
 
 
+def _skipped_group(group: list[_TableMeta]) -> dict[str, object]:
+    columns = next((row for sheet in group[0].headers for row in sheet), ())
+    return {
+        "tables": len(group),
+        "columns": list(columns[:_SKIPPED_COLUMNS_SHOWN]),
+        "reason": (
+            f"more than {TABLE_DUP_MAX_GROUP} tables share these headers, "
+            "so they were not compared pairwise"
+        ),
+    }
+
+
 def inspect_table_records(
     job_directory: Path,
-) -> tuple[list[BulkTable], list[DuplicateTablePair]]:
-    """Find bulk table records and near-duplicate table record pairs in one job directory."""
+) -> tuple[list[BulkTable], list[DuplicateTablePair], list[dict[str, object]]]:
+    """Find bulk table records, near-duplicate table record pairs, and header groups too large
+    to compare, in one job directory."""
     metas = _load_table_metas(job_directory)
     bulk = sorted(
         (
@@ -286,28 +306,35 @@ def inspect_table_records(
         if meta.rows > 0 and any(meta.headers):
             by_headers.setdefault(meta.headers, []).append(meta)
 
-    sketches: dict[str, tuple[int, ...]] = {}
+    hashes: dict[str, frozenset[int]] = {}
     duplicates: list[DuplicateTablePair] = []
+    skipped: list[dict[str, object]] = []
     for group in by_headers.values():
+        if len(group) > TABLE_DUP_MAX_GROUP:
+            skipped.append(_skipped_group(group))
+            continue
         ordered = sorted(group, key=lambda item: item.record)
         for i, left in enumerate(ordered):
             for right in ordered[i + 1 :]:
                 if not row_counts_within_tolerance(left.rows, right.rows):
                     continue
                 for meta in (left, right):
-                    if meta.record not in sketches:
-                        sketches[meta.record] = table_sketch(job_directory, meta.version)
-                overlap = sketch_overlap(sketches[left.record], sketches[right.record])
+                    if meta.record not in hashes:
+                        hashes[meta.record] = frozenset(
+                            table_sketch(job_directory, meta.version, meta.extracted)
+                        )
+                overlap = sketch_overlap(hashes[left.record], hashes[right.record])
                 if overlap >= TABLE_DUP_JACCARD_MIN:
                     duplicates.append(DuplicateTablePair(left.record, right.record, overlap))
 
     duplicates.sort(key=lambda pair: (-pair.overlap, pair.left, pair.right))
-    return bulk, duplicates
+    skipped.sort(key=lambda item: (-int(str(item["tables"])), str(item["columns"])))
+    return bulk, duplicates, skipped
 
 
 def table_guard_summary(job_directory: Path, *, limit: int = 10) -> dict[str, dict[str, object]]:
-    """Bounded `bulk_tables` and `duplicate_tables` warning summaries for a job directory."""
-    bulk, duplicates = inspect_table_records(job_directory)
+    """Bounded `bulk_tables`, `duplicate_tables` and `duplicate_scan_skipped` warning summaries."""
+    bulk, duplicates, skipped = inspect_table_records(job_directory)
     return {
         "bulk_tables": {
             "threshold": BULK_TABLE_ROWS,
@@ -322,5 +349,11 @@ def table_guard_summary(job_directory: Path, *, limit: int = 10) -> dict[str, di
             "count": len(duplicates),
             "pairs": [pair.to_dict() for pair in duplicates[:limit]],
             "not_listed": max(0, len(duplicates) - limit),
+        },
+        "duplicate_scan_skipped": {
+            "max_group": TABLE_DUP_MAX_GROUP,
+            "count": len(skipped),
+            "listed": skipped[:limit],
+            "not_listed": max(0, len(skipped) - limit),
         },
     }
