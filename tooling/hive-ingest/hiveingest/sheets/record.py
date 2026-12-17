@@ -28,6 +28,7 @@ from hiveingest.document.text import collapse, slug
 from hiveingest.ladder import HEADER_ROW, TITLE_ROW
 from hiveingest.ledger import GAP, LEFT_OUT, MASKED, RECORDED, Entry, verify_elements
 from hiveingest.sheets import check, questions, read
+from hiveingest.sheets.guard import is_bulk_row_count
 from hiveingest.sheets.layout import (
     A_FIELD,
     FIELD,
@@ -71,7 +72,7 @@ class Record:
     elements: list[Entry] = field(default_factory=list)
     # {what: [found in the record, counted in the source]}
     checked: dict[str, list[int]] = field(default_factory=dict)
-    counts: dict[str, int] = field(default_factory=dict)
+    counts: dict[str, int | bool] = field(default_factory=dict)
     # The questions that the record asks and no decision covers yet.
     questions: list[questions.Question] = field(default_factory=list)
     # {decision: the answer that the record was built with, None while it waits}
@@ -536,12 +537,16 @@ class _Builder:
             self.gap("header", _NO_MAPPING)
         self._check(data, fmt)
         sheets = self.record.sheets
-        self.record.counts = {
-            "sheets": len(sheets), "rows": len(self.record.rows),
+        row_count = len(self.record.rows)
+        counts: dict[str, int | bool] = {
+            "sheets": len(sheets), "rows": row_count,
             "cells": sum(s["cells"] for s in sheets),
             **{k: sum(s[k] for s in sheets)
                for k in ("field_rows", "pairs", "pairs_not_applicable", "title_rows")},
             "open_questions": self.waiting}
+        if self.record.kind == TABLE:
+            counts["bulk"] = is_bulk_row_count(row_count)
+        self.record.counts = counts
         verify_elements(self.record.elements)
         return self.record
 
