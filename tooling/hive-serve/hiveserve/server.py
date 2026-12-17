@@ -13,10 +13,16 @@ from hiveserve.mcp_app import FULL, RETRIEVAL, build_mcp, tool_profile
 from hiveserve.metrics import PrometheusHTTPMiddleware, register_content_collector
 from hiveserve.semantic import SemanticLayer
 
-# Behind the authenticating proxy the Host header is the public name. The 2.x default would
-# refuse it, since it admits only localhost names when bound to loopback; v1 never checked Host,
-# so the proxy stays the boundary and this keeps that posture.
-PROXIED_TRANSPORT = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+# The MCP door checks the Host header against localhost names when bound to loopback, as main did.
+# Any other bind sits behind the authenticating proxy, which forwards the public name, so the check is
+# off there, as main had it. None lets the SDK apply its loopback default.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def mcp_transport_security(host: str) -> TransportSecuritySettings | None:
+    if host in LOOPBACK_HOSTS:
+        return None
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 
 def _choose_transport(http_flag: bool, stdio_flag: bool, settings) -> str:
@@ -79,7 +85,8 @@ def build_http_app(settings):
 
     app = FastAPI(title="OKF Serving Layer", lifespan=lifespan)
     app.include_router(build_rest_router(settings, semantic=semantic))
-    app.mount("/", mcp.streamable_http_app(stateless_http=True, transport_security=PROXIED_TRANSPORT))
+    app.mount("/", mcp.streamable_http_app(stateless_http=True, host=settings.host,
+                                          transport_security=mcp_transport_security(settings.host)))
     try:
         register_content_collector(settings.concepts_dir, settings.clients_dir, conn_factory)
     except ValueError:

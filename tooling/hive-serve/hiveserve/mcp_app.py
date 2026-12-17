@@ -356,7 +356,7 @@ def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, seman
         loaded = await _run_sync(assets.load_asset, adir, asset_id, client=client)
         return [
             TextContent(type="text", text=loaded.metadata_json()),
-            ImageContent(type="image", data=loaded.base64_data, mime_type=loaded.mime_type),
+            ImageContent(type="image", data=loaded.base64_data, mimeType=loaded.mime_type),
         ]
 
     dbobjects.warm(cdir)   # parse the manifests now, off the request path, rather than on a user's first search

@@ -466,7 +466,10 @@ def step7_author(work: Path) -> None:
         scrape = client.get("/metrics")
         check(scrape.status_code == 200 and "hive_author_submissions_total" in scrape.text,
               f"GET /metrics -> {scrape.status_code}, the write-door counters are exported")
-        check(client.get("/mcp").status_code != 404, "the MCP door is mounted at /mcp")
+        # A POST, not a GET: under mcp 2.x a GET opens the server-sent stream and never returns.
+        mounted = client.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
+                              json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        check(mounted.status_code != 404, "the MCP door is mounted at /mcp")
 
 
 def step8_app(work: Path, expect_version: str) -> None:

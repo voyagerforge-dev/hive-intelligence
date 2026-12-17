@@ -1,4 +1,8 @@
+import pytest
+from fastapi.testclient import TestClient
+
 from hiveserve.config import Settings
+from hiveserve.server import build_http_app
 
 
 def test_choose_transport():
@@ -22,13 +26,19 @@ def test_http_app_serves_rest_and_mounts_mcp(card_client):
     assert reply.status_code != 404
 
 
-def test_mcp_accepts_the_public_host_name_a_proxy_forwards(card_client):
-    """Behind the authenticating proxy the Host header is the public name. The 421 refusal is the
-    DNS-rebinding check, which the 2.x default would apply to a loopback bind."""
-    reply = card_client.post(
-        "/mcp", headers={"Host": "okf.example.invalid", "Accept": "application/json, text/event-stream"},
-        json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
-    assert reply.status_code != 421, reply.text
+@pytest.mark.parametrize(("bind", "host_header", "refused"), [
+    ("127.0.0.1", "okf.example.invalid", True),   # loopback bind: DNS-rebinding check refuses a foreign name
+    ("127.0.0.1", "localhost:8000", False),       # ...and admits the localhost names it is bound to
+    ("0.0.0.0", "okf.example.invalid", False),    # proxied bind: the public name a proxy forwards is served
+])
+def test_mcp_host_check_follows_the_bind_address(card_settings, bind, host_header, refused):
+    """Main ran the MCP door's Host check only on loopback; a non-loopback bind sits behind the proxy."""
+    app = build_http_app(card_settings.model_copy(update={"host": bind}))
+    with TestClient(app) as client:
+        reply = client.post(
+            "/mcp", headers={"Host": host_header, "Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert (reply.status_code == 421) is refused, reply.text
 
 
 def test_metrics_endpoint_not_shadowed_by_mcp_mount(card_client):

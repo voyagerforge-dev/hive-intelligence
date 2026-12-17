@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 import anyio
+from hiveapispec.run import RunError
 from hivegen.systemone import SystemOne
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -21,12 +22,14 @@ from hiveingest import queues
 from hiveingest.apispec import run_apispec as job_apispec
 from hiveingest.diagram.extract import extract_diagrams, list_diagram_elements
 from hiveingest.diagram.transcribe import PENDING_LIMIT, pending_pictures, transcribe_pictures
-from hiveingest.docling import DoclingReader
+from hiveingest.docling import ConversionError, ConverterUnavailable, DoclingReader
 from hiveingest.document.extract import extract_documents
 from hiveingest.extraction import list_elements
 from hiveingest.jev import connect
 from hiveingest.jobs import JobStore
-from hiveingest.local_ml import resolve_embedder, resolve_verifier
+from hiveingest.ladder import LadderBug, LadderStopped
+from hiveingest.ledger import LedgerGateError
+from hiveingest.local_ml import LocalMlError, resolve_embedder, resolve_verifier
 from hiveingest.placement.changes import PENDING_LIMIT as CHANGES_LIMIT
 from hiveingest.placement.changes import pending_changes as job_changes
 from hiveingest.placement.changes import write_changes as job_write
@@ -36,6 +39,7 @@ from hiveingest.placement.place import place_record as job_place
 from hiveingest.placement.split import DEFAULT_MAX_SUBSTANTIVE_DOCS_PER_CARD, plan_corpus_splits
 from hiveingest.reader import ReaderClient
 from hiveingest.reference import ReferenceError
+from hiveingest.registry import ClaimConflictError
 from hiveingest.routing import decide as run_ladder
 from hiveingest.scan import ScanError, scan_folder
 from hiveingest.sheets.extract import extract_sheets
@@ -127,19 +131,23 @@ class Transcription(TypedDict):
     labels: NotRequired[list[str]]
 
 
-def _refusals_as_tool_errors(server: MCPServer, **options):
-    """Register a tool whose ValueError refusals reach the caller.
+# Refusals a caller must read. Most are ValueErrors (a relative path, an unknown job, a malformed
+# decision); the rest are RuntimeError subclasses the CLI also reports as refusals.
+REFUSALS = (ValueError, ConversionError, ConverterUnavailable, LadderBug, LadderStopped,
+            LedgerGateError, ClaimConflictError, LocalMlError, RunError)
 
-    Every ValueError a tool body raises names a refusal of the caller's input (a relative
-    path, an unknown job, a malformed decision). v2 shows a caller only a ToolError's words,
-    so the refusal is re-raised as one here.
+
+def _refusals_as_tool_errors(server: MCPServer, **options):
+    """Register a tool whose refusals reach the caller.
+
+    v2 shows a caller only a ToolError's words, so a refusal from a tool body is re-raised as one.
     """
     def register(fn):
         @wraps(fn)
         async def guarded(*args, **kwargs):
             try:
                 return await fn(*args, **kwargs)
-            except ValueError as error:
+            except REFUSALS as error:
                 raise ToolError(str(error)) from None
         return server.tool(**options)(guarded)
     return register

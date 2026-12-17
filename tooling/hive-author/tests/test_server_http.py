@@ -18,6 +18,20 @@ def test_healthz_and_mcp_mounted():
         assert reply.status_code != 404
 
 
+@pytest.mark.parametrize(("bind", "host_header", "refused"), [
+    ("127.0.0.1", "okf.example.invalid", True),
+    ("127.0.0.1", "localhost:8000", False),
+    ("0.0.0.0", "okf.example.invalid", False),
+])
+def test_mcp_host_check_follows_the_bind_address(bind, host_header, refused):
+    """Main ran the MCP door's Host check only on loopback; a non-loopback bind sits behind the proxy."""
+    app = build_http_app(Settings(**CONFIGURED, host=bind))
+    with TestClient(app) as c:
+        reply = c.post("/mcp", headers={"Host": host_header, "Accept": "application/json, text/event-stream"},
+                       json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert (reply.status_code == 421) is refused, reply.text
+
+
 @pytest.mark.parametrize("missing", ["forge_api", "forge_repo", "forge_token"])
 def test_refuses_to_start_when_unconfigured(missing):
     """An unset forge_repo built `/repos//issues` and 404'd every submission while the
