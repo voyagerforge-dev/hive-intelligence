@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import functools
+import logging
+import threading
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -11,10 +13,12 @@ from hivegen.records import require_shared_records
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
-from hiveserve import assets, dbobjects, ledger, records, tools
+from hiveserve import assets, dbobjects, ledger, records, resolver, tools
 from hiveserve.identity import resolve_owner
 from hiveserve.metrics import track_tool
 from hiveserve.semantic import SemanticLayer
+
+logger = logging.getLogger(__name__)
 
 # TOOL_PROFILE values. `full` registers every tool: retrieval, the per-owner work ledger and
 # personal memory. It is the default because it is what every deployment ran before the
@@ -128,6 +132,28 @@ def build_mcp(settings, conn_factory, semantic=None) -> FastMCP:
     if profile == FULL:
         _register_ledger(mcp, settings, conn_factory)
     return mcp
+
+
+def _warm_indexes(concepts_dir, clients_dir, records_dir) -> threading.Thread:
+    """Build the concept index and shared record manifests in one background daemon thread.
+
+    Failures are logged and dropped so startup and `/healthz` never block or fail; a real
+    corpus error is surfaced on the request path when a search runs. Client-scoped record
+    manifests are not warmed, so they are not held in memory for the life of the server.
+    """
+    def run() -> None:
+        try:
+            resolver.load_index(concepts_dir, clients_dir)
+        except Exception:
+            logger.exception("could not pre-build the concept index for %s", concepts_dir)
+        try:
+            records.warm_shared(records_dir)
+        except Exception:
+            logger.exception("could not pre-build the shared record index for %s", records_dir)
+
+    thread = threading.Thread(target=run, name="indexes-warm", daemon=True)
+    thread.start()
+    return thread
 
 
 def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semantic) -> None:
@@ -326,6 +352,7 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
         ]
 
     dbobjects.warm(cdir)   # parse the manifests now, off the request path, rather than on a user's first search
+    _warm_indexes(cdir, cldir, rdir)
 
 
 def _register_ledger(mcp: FastMCP, settings, conn_factory) -> None:
