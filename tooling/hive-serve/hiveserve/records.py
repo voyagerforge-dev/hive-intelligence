@@ -8,9 +8,11 @@ disk, and decides which records a client context sees.
 `find` searches a manifest of the elements of the newest version of each record, with the scorer
 of `find_db_objects` plus a boost for an exact technical identifier of the query that an element
 holds, looked up in a `hivegen.exact_index.ExactIdentifierIndex`. Table rows are indexed whole,
-every cell in full; only the wire preview is cut. `find` can be scoped to the records one concept
-card cites (`card_id`). `get` returns one element of one version by its id. No embeddings, no
-network and no model call.
+every cell in full, for tables up to `MAX_INDEXED_TABLE_ROWS` (`10_000`) rows; only the wire
+preview is cut. A table record above `MAX_INDEXED_TABLE_ROWS` rows is indexed and served by its
+`record.yaml` summary only (sheet names, headers, row count, and source files) without reading
+`rows.jsonl`. `find` can be scoped to the records one concept card cites (`card_id`). `get`
+returns one element of one version by its id. No embeddings, no network and no model call.
 
 The manifest index is built in memory, once for each context, with filesystem stat checks
 debounced by `DEFAULT_STAT_TTL_SECONDS` and immediate invalidation via `clear_cache()`.
@@ -31,14 +33,17 @@ from hivegen.exact_index import (
     ExactIdentifierIndex,
     extract_exact_identifiers,
     extract_table_row_identifiers,
+    normalize_identifier,
 )
 from hivegen.records import (
     DIAGRAM,
     DOC,
     FRONT_MATTER,
     KINDS,
+    TABLE,
     Element,
     Library,
+    Location,
     RecordError,
     Root,
     Unresolved,
@@ -61,6 +66,7 @@ from hiveserve.resolver import (
 logger = logging.getLogger(__name__)
 
 MAX_LIMIT = 100
+MAX_INDEXED_TABLE_ROWS = 10_000
 DEFAULT_AUTO_INLINE_MAX_BYTES = 16 * 1024
 DEFAULT_STAT_TTL_SECONDS = 5.0
 RecordMode = Literal["auto", "outline", "full"]
@@ -160,6 +166,105 @@ def _document_entries(version: Version) -> Iterator[tuple]:
                      _pending(figure.data))
 
 
+def _table_row_count(version: Version) -> int:
+    """Total row count declared in `record.yaml`, without reading `rows.jsonl`."""
+    counts = version.header.get("counts")
+    header_rows = counts.get("rows") if isinstance(counts, dict) else None
+    sheet_total = 0
+    for sheet in version.listed("sheets"):
+        raw = sheet.get("rows")
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            sheet_total += raw
+    if isinstance(header_rows, int) and not isinstance(header_rows, bool) and header_rows >= 0:
+        return max(header_rows, sheet_total)
+    return sheet_total
+
+
+def _is_bulk_table(version: Version) -> bool:
+    """Whether a table record exceeds `MAX_INDEXED_TABLE_ROWS` and must stay summary-only."""
+    return version.kind == TABLE and _table_row_count(version) > MAX_INDEXED_TABLE_ROWS
+
+
+def _header_names(headers: object) -> list[str]:
+    """Extract unique column header labels from a sheet's `record.yaml` headers list."""
+    names: list[str] = []
+    seen: set[str] = set()
+    if not isinstance(headers, list):
+        return names
+    for item in headers:
+        if isinstance(item, str):
+            candidates: Sequence[object] = (item,)
+        elif isinstance(item, dict):
+            cols = item.get("columns")
+            if isinstance(cols, dict):
+                candidates = list(cols.values())
+            elif isinstance(cols, list):
+                candidates = cols
+            else:
+                candidates = ()
+        else:
+            candidates = ()
+        for raw in candidates:
+            text = " ".join(_accepted(raw).split())
+            if text and text not in seen:
+                seen.add(text)
+                names.append(text)
+    return names
+
+
+def _bulk_table_entries(version: Version) -> Iterator[tuple]:
+    """Summary-only search entry for a table record above `MAX_INDEXED_TABLE_ROWS`.
+
+    Indexes only `record.yaml` metadata (sheet names, headers, row count, and source files)
+    without opening or reading `rows.jsonl`.
+    """
+    row_count = _table_row_count(version)
+    sheets = version.listed("sheets")
+    source_files = [str(f) for f in (version.header.get("source") or {}).get("files") or () if f]
+    name = version.location.name.replace("-", " ")
+
+    sheet_names: list[str] = []
+    all_headers: list[str] = []
+    seen_headers: set[str] = set()
+    preview_sheets: list[dict[str, Any]] = []
+    for sheet in sheets:
+        sheet_name = " ".join(_accepted(sheet.get("name") or sheet.get("id") or "").split())
+        if sheet_name:
+            sheet_names.append(sheet_name)
+        headers = _header_names(sheet.get("headers"))
+        for header in headers:
+            if header not in seen_headers:
+                seen_headers.add(header)
+                all_headers.append(header)
+        preview_sheets.append({
+            "name": _cut(sheet_name, _CELL),
+            "rows": sheet.get("rows"),
+            "headers": [_cut(h, _CELL) for h in headers[:50]],
+        })
+
+    names = [name, *sheet_names, *all_headers, *source_files]
+    tags = ["table", "summary", *sheet_names, *all_headers]
+    text = [*sheet_names, *all_headers, f"{row_count} rows", *source_files]
+    preview = {
+        "summary_only": True,
+        "row_count": row_count,
+        "sheets": preview_sheets[:20],
+        "source_files": source_files[:20],
+    }
+    yield _entry(version, version.element(None), "", _cut(name, _CELL), preview,
+                 names, tags, text, False)
+
+
+def _version_entries(version: Version) -> Iterator[tuple]:
+    if version.kind == DOC:
+        return _document_entries(version)
+    if version.kind == DIAGRAM:
+        return _diagram_entries(version)
+    if _is_bulk_table(version):
+        return _bulk_table_entries(version)
+    return _sheet_entries(version)
+
+
 def _sheet_entries(version: Version) -> Iterator[tuple]:
     for row in version.elements("sheet row"):
         if row.data.get("kind") == "header":
@@ -206,7 +311,6 @@ def _diagram_entries(version: Version) -> Iterator[tuple]:
 class _Manifest(NamedTuple):
     ranked: dbobjects.Index
     exact: ExactIdentifierIndex       # element number -> identifiers of the element
-    by_record: ExactIdentifierIndex   # record id -> identifiers of its newest version
 
 
 def _build(roots: list[Root]) -> _Manifest:
@@ -217,36 +321,41 @@ def _build(roots: list[Root]) -> _Manifest:
             versions.setdefault((version.kind, version.record), []).append(version)
     index = dbobjects.Index()
     exact = ExactIdentifierIndex()
-    by_record = ExactIdentifierIndex()
     for _, held in sorted(versions.items()):
         for version in newest(held):
-            entries = (_document_entries(version) if version.kind == DOC
-                       else _diagram_entries(version) if version.kind == DIAGRAM
-                       else _sheet_entries(version))
-            for row, names, tags, text, identifiers in entries:
+            for row, names, tags, text, identifiers in _version_entries(version):
                 exact.add(str(len(index.rows)), identifiers)
-                by_record.add(row[3], identifiers)
                 index.add_entry(row, names, tags, text, identifiers_in_description=True)
-    return _Manifest(index, exact, by_record)
+    return _Manifest(index, exact)
 
 
 _cache_lock = threading.Lock()
 # key -> (checked_monotonic_ts, signature, built)
 _cache: dict[tuple, tuple[float, tuple, _Manifest | _Failed]] = {}
 
+_cited_cache_lock = threading.Lock()
+# (roots_key, record_id) -> (checked_monotonic_ts, signature, identifiers | _Failed)
+_cited_exact_cache: dict[tuple, tuple[float, tuple, frozenset[str] | _Failed]] = {}
+
+
+def _signature_for_locations(locs: Sequence[Location]) -> tuple:
+    """What identifies a set of record locations on disk: each file's path, mtime and size."""
+    found = []
+    for location in locs:
+        for file in location.files():
+            try:
+                stat = file.stat()
+            except OSError:
+                continue
+            found.append((str(file), stat.st_mtime_ns, stat.st_size))
+    return tuple(found)
+
 
 def _signature(roots: list[Root]) -> tuple:
     """What identifies the record files on disk: each file's path, mtime and size."""
-    found = []
-    for root in roots:
-        for location in locations(root):
-            for file in location.files():
-                try:
-                    stat = file.stat()
-                except OSError:
-                    continue
-                found.append((str(file), stat.st_mtime_ns, stat.st_size))
-    return tuple(found)
+    return _signature_for_locations(
+        [location for root in roots for location in locations(root)]
+    )
 
 
 class _Failed(NamedTuple):
@@ -290,6 +399,95 @@ def _index_for(roots: list[Root]) -> _Manifest:
     return _cached(_cache, roots, _build)
 
 
+def _parse_record_ref(record_id: str) -> tuple[str, str] | None:
+    """Split a versionless record id (`<ns>/<kind>/<name>`) into `(kind, name)`."""
+    parsed = parse_id(f"{record_id}@_")
+    if parsed is None or parsed.record != record_id:
+        return None
+    return parsed.kind, parsed.name
+
+
+def _build_cited_record_exact_ids(
+    locs: Sequence[Location],
+    record_id: str,
+) -> frozenset[str]:
+    """Extract exact identifiers from the newest version(s) of one cited record."""
+    matching = [version for loc in locs if (version := Version(loc)).record == record_id]
+    if not matching:
+        return frozenset()
+    identifiers: set[str] = set()
+    for version in newest(matching):
+        for _, _, _, _, entry_ids in _version_entries(version):
+            identifiers.update(tok for raw in entry_ids if (tok := normalize_identifier(raw)))
+    return frozenset(identifiers)
+
+
+def _cited_record_exact_ids(roots: list[Root], record_id: str) -> frozenset[str]:
+    """Cached exact identifiers for one cited record, resolving only its locations on disk."""
+    parsed = _parse_record_ref(record_id)
+    if parsed is None:
+        return frozenset()
+    kind, name = parsed
+    key = (tuple((str(root.path), root.client) for root in roots), record_id)
+    now = time.monotonic()
+    with _cited_cache_lock:
+        hit = _cited_exact_cache.get(key)
+    if hit is not None and (now - hit[0]) < DEFAULT_STAT_TTL_SECONDS:
+        built = hit[2]
+    else:
+        locs = [loc for root in roots for loc in locations(root, kind=kind, name=name)]
+        signature = _signature_for_locations(locs)
+        if hit is not None and hit[1] == signature:
+            built = hit[2]
+        else:
+            try:
+                built = _build_cited_record_exact_ids(locs, record_id)
+            except RecordError as error:
+                if isinstance(error.__cause__, OSError):
+                    raise
+                built = _Failed(str(error))
+        with _cited_cache_lock:
+            _cited_exact_cache[key] = (now, signature, built)
+    if isinstance(built, _Failed):
+        raise RecordError(built.message) from None
+    return built
+
+
+class _CitedIdentifiers:
+    """Lookup view over the cached normalized identifiers of a few cited records.
+
+    Holds the per-record frozensets themselves, so building one copies nothing; a lookup scans
+    only the cited records for one token."""
+
+    def __init__(self, by_record: dict[str, frozenset[str]]) -> None:
+        self._by_record = by_record
+
+    def lookup(self, identifier: str) -> frozenset[str]:
+        tok = normalize_identifier(identifier)
+        if not tok:
+            return frozenset()
+        return frozenset(rid for rid, ids in self._by_record.items() if tok in ids)
+
+
+def _cited_exact_index(
+    roots: list[Root],
+    record_ids: set[str],
+) -> _CitedIdentifiers | None:
+    """A lookup view covering only `record_ids` under `roots`."""
+    if not roots or not record_ids:
+        return None
+    by_record: dict[str, frozenset[str]] = {}
+    for record_id in sorted(record_ids):
+        try:
+            identifiers = _cited_record_exact_ids(roots, record_id)
+        except (RecordError, OSError) as error:
+            logger.warning("skipping cited-record exact identifiers for %s: %s", record_id, error)
+            continue
+        if identifiers:
+            by_record[record_id] = identifiers
+    return _CitedIdentifiers(by_record)
+
+
 def propagate_record_exact_ids(
     cards: list[dict],
     records_dir: object = None,
@@ -299,6 +497,9 @@ def propagate_record_exact_ids(
 ) -> list[dict]:
     """Give each scoped candidate card that cites records (`_cited_records`) the cached
     exact-identifier indexes that own those records' identifiers (`_record_indexes`).
+
+    Indexes only the specific records cited by `cards`, without scanning uncited records or
+    every table record in the tree.
 
     Strictly enforces client isolation via `client_of_id`:
     - Shared cards (`client_of_id(id) is None`) ONLY see the index of shared records under
@@ -314,18 +515,35 @@ def propagate_record_exact_ids(
     if not cards or (not has_records and not has_client):
         return cards
 
-    shared_roots = record_roots(records_dir, "", client=None) if has_records else []
-    client_only_roots = (
-        [r for r in record_roots("", clients_dir, client=client) if r.client == client]
-        if has_client
-        else []
-    )
+    shared_cited: set[str] = set()
+    client_cited: set[str] = set()
+    for card in cards:
+        cited = card.get("_cited_records")
+        if not cited:
+            continue
+        card_client = client_of_id(str(card.get("id") or ""))
+        if card_client is not None and card_client != client:
+            continue
+        if has_records:
+            shared_cited.update(cited)
+        if has_client and card_client is not None:
+            client_cited.update(cited)
+    if not shared_cited and not client_cited:
+        return cards
+
     try:
-        shared = _index_for(shared_roots).by_record if shared_roots else None
-        own = _index_for(client_only_roots).by_record if client_only_roots else None
-    except (RecordError, OSError) as error:
+        shared_roots = record_roots(records_dir, "", client=None) if shared_cited else []
+        client_only_roots = (
+            [r for r in record_roots("", clients_dir, client=client) if r.client == client]
+            if client_cited
+            else []
+        )
+    except OSError as error:
         logger.warning("skipping cited-record exact identifiers: %s", error)
         return cards
+
+    shared = _cited_exact_index(shared_roots, shared_cited)
+    own = _cited_exact_index(client_only_roots, client_cited)
     if shared is None and own is None:
         return cards
 
@@ -348,9 +566,11 @@ def propagate_record_exact_ids(
 
 
 def clear_cache() -> None:
-    """Forget every built manifest. For tests and deliberate reload."""
+    """Forget every built manifest and cited-record index. For tests and deliberate reload."""
     with _cache_lock:
         _cache.clear()
+    with _cited_cache_lock:
+        _cited_exact_cache.clear()
 
 
 def _resolve_card_scope(
@@ -655,6 +875,23 @@ def _whole(
             offset, max_chars)
         return {"derivation": header.get("derivation"), "review": header.get("review"),
                 **paged, "mermaid": "".join(paged["mermaid"])}
+    if _is_bulk_table(version):
+        row_count = _table_row_count(version)
+        return {
+            "summary_only": True,
+            "row_count": row_count,
+            "counts": header.get("counts"),
+            **_paged_lists(
+                {"sheets": listed("sheets", "name", "state", "rows", "headers"),
+                 "notes": version.listed("notes")},
+                offset,
+                max_chars,
+            ),
+            "hint": (
+                f"Table record has {row_count} rows, above the {MAX_INDEXED_TABLE_ROWS:,}-row "
+                "cap; returning record.yaml summary only without loading rows.jsonl."
+            ),
+        }
     return {"counts": header.get("counts"),
             **_paged_lists({"sheets": listed("sheets", "name", "state", "rows", "headers"),
                             "notes": version.listed("notes")}, offset, max_chars)}
@@ -837,6 +1074,25 @@ def _content(
         case "table":
             return _table_content(version, element, offset, max_chars, table_format=table_format)
         case "sheet":
+            if _is_bulk_table(version):
+                row_count = _table_row_count(version)
+                sheet_rows = data.get("rows")
+                return {
+                    "name": data.get("name"),
+                    "state": data.get("state"),
+                    "headers": data.get("headers"),
+                    "row_count": (
+                        sheet_rows
+                        if isinstance(sheet_rows, int) and not isinstance(sheet_rows, bool)
+                        else row_count
+                    ),
+                    "summary_only": True,
+                    "hint": (
+                        f"Table record has {row_count} rows, above the "
+                        f"{MAX_INDEXED_TABLE_ROWS:,}-row cap; returning sheet summary from "
+                        "record.yaml without loading rows.jsonl."
+                    ),
+                }
             rows = [{k: v for k, v in r.items() if k != "sheet"}
                     for r in version.rows_of_sheet(str(element.anchor))]
             return {"name": data.get("name"), "state": data.get("state"),
@@ -852,6 +1108,20 @@ def _content(
             if element.type == "sheet row" and data.get("section"):
                 held["group"] = data["section"]
             return {**held, "pending_change": _pending(held)}
+
+
+def _bulk_table_element(version: Version, anchor: str | None) -> Element | None:
+    """Resolve a summary-level element of a bulk table using only `record.yaml`."""
+    if anchor is None:
+        return Element("record", None, version.header)
+    sheet = next((s for s in version.listed("sheets") if str(s["id"]) == anchor), None)
+    if sheet is not None:
+        return Element("sheet", anchor, sheet)
+    wanted = f"{version.cite}#{anchor}"
+    note = next((n for n in version.listed("notes") if n["id"] == wanted), None)
+    if note is not None:
+        return Element("note", anchor, note)
+    return None
 
 
 def get(
@@ -895,9 +1165,29 @@ def get(
         )
     library = Library(record_roots(records_dir, clients_dir, client))
     try:
-        version, element = library.resolve(wanted)
+        version = library.find(wanted)
     except Unresolved as error:
         return {"id": record_id, "found": False, "reason": str(error)}
+    if _is_bulk_table(version):
+        element = _bulk_table_element(version, wanted.anchor)
+        if element is None:
+            row_count = _table_row_count(version)
+            return {
+                "id": record_id,
+                "found": False,
+                "summary_only": True,
+                "row_count": row_count,
+                "reason": (
+                    f"table record {version.cite} has {row_count} rows, above the "
+                    f"{MAX_INDEXED_TABLE_ROWS:,}-row cap; row-level elements are not loaded "
+                    f"(fetch {version.cite} for the summary)"
+                ),
+            }
+    else:
+        try:
+            element = version.element(wanted.anchor)
+        except Unresolved as error:
+            return {"id": record_id, "found": False, "reason": str(error)}
     versions = library.versions(wanted)
     found: dict[str, Any] = {
         "id": str(wanted), "found": True, "type": element.type, "record": version.record,

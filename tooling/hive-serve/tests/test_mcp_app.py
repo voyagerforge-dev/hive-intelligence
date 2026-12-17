@@ -246,3 +246,77 @@ def test_find_concepts_tool_replays_replacement_and_retirement_by_day(tmp_path):
         ("clients/acme/issues/loading-dock", "2025-03-01", None, "approved")]
     with pytest.raises(ToolError, match="YYYY-MM-DD"):
         search(client="alpha", as_of="2025-02-30")
+
+
+def test_slow_mcp_tool_runs_off_event_loop_without_blocking_healthz_or_other_tools(
+    tmp_path, monkeypatch
+):
+    import threading
+
+    import httpx
+
+    from hiveserve import tools as hs_tools
+    from hiveserve.server import build_http_app
+
+    concepts = tmp_path / "concepts"
+    (concepts / "widgets").mkdir(parents=True)
+    (concepts / "widgets" / "a.md").write_text(
+        "---\ntitle: Alpha Widget\ndescription: widget notes\n---\n\nbody\n"
+    )
+
+    started = threading.Event()
+    release = threading.Event()
+    tool_thread_id: list[int] = []
+    real_find = hs_tools.find_concepts
+
+    def slow_find(*args, **kwargs):
+        tool_thread_id.append(threading.get_ident())
+        started.set()
+        assert release.wait(timeout=5.0), "test timed out waiting to release slow tool"
+        return real_find(*args, **kwargs)
+
+    monkeypatch.setattr(hs_tools, "find_concepts", slow_find)
+
+    settings = Settings(
+        _env_file=None,
+        tool_profile="retrieval",
+        concepts_dir=str(concepts),
+        clients_dir="",
+    )
+    mcp = build_mcp(settings, None)
+    http_app = build_http_app(settings)
+
+    async def exercise():
+        loop_thread = threading.get_ident()
+        slow_result: list = []
+        fast_tool_result: list = []
+        health_status: list[int] = []
+
+        async def run_slow():
+            _, payload = await mcp.call_tool("find_concepts", {"query": "alpha"})
+            slow_result.append(payload["result"])
+
+        async with (
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=http_app),
+                base_url="http://testserver",
+            ) as client,
+            anyio.create_task_group() as tg,
+        ):
+            tg.start_soon(run_slow)
+            # Wait off-loop until the slow tool has entered its blocking section.
+            assert await anyio.to_thread.run_sync(started.wait, 5.0)
+            # While the slow tool is blocked, both /healthz and another MCP tool answer.
+            resp = await client.get("/healthz")
+            health_status.append(resp.status_code)
+            assert resp.json() == {"ok": True}
+            _, listed = await mcp.call_tool("list_concepts", {})
+            fast_tool_result.append(listed["result"])
+            release.set()
+
+        assert tool_thread_id and tool_thread_id[0] != loop_thread
+        assert health_status == [200]
+        assert [c["id"] for c in fast_tool_result[0]] == ["widgets/a"]
+        assert [c["id"] for c in slow_result[0]] == ["widgets/a"]
+
+    anyio.run(exercise)

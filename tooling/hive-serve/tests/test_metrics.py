@@ -73,6 +73,37 @@ def test_track_tool_preserves_signature():
     assert list(inspect.signature(f).parameters) == ["a", "b"]
 
 
+def test_track_tool_supports_async_functions_and_records_ok_and_error():
+    import inspect
+
+    import anyio
+    import anyio.lowlevel
+
+    @metrics.track_tool("demo_async_ok")
+    async def ok_fn(x: int) -> int:
+        await anyio.lowlevel.checkpoint()
+        return x + 1
+
+    @metrics.track_tool("demo_async_err")
+    async def err_fn() -> None:
+        await anyio.lowlevel.checkpoint()
+        raise ValueError("async boom")
+
+    assert inspect.iscoroutinefunction(ok_fn)
+    assert list(inspect.signature(ok_fn).parameters) == ["x"]
+
+    before_ok = _sample("mcp_tool_calls_total", {"tool": "demo_async_ok", "outcome": "ok"})
+    assert anyio.run(ok_fn, 4) == 5
+    after_ok = _sample("mcp_tool_calls_total", {"tool": "demo_async_ok", "outcome": "ok"})
+    assert after_ok == before_ok + 1
+
+    before_err = _sample("mcp_tool_calls_total", {"tool": "demo_async_err", "outcome": "error"})
+    with pytest.raises(ValueError, match="async boom"):
+        anyio.run(err_fn)
+    after_err = _sample("mcp_tool_calls_total", {"tool": "demo_async_err", "outcome": "error"})
+    assert after_err == before_err + 1
+
+
 def test_content_collector_caches_within_ttl():
     calls = {"n": 0}
     clock = {"t": 0.0}

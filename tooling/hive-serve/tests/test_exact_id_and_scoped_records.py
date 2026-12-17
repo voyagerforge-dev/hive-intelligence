@@ -722,25 +722,34 @@ def test_an_unreadable_record_costs_one_parse_and_does_not_stop_concept_search(
 ):
     concepts = tmp_path / "concepts"
     shared_records = tmp_path / "records"
-    cite = _write_doc_record(
+    good_cite = _write_doc_record(
         shared_records / "core", "core", "good", "v1",
         sections=[("s1", "Codes", "Handles CLEAROBSORTLOCATION.")],
     )
-    _write_doc_record(shared_records / "core", "core", "broken", "v1")
+    broken_cite = _write_doc_record(shared_records / "core", "core", "broken", "v1")
     broken = shared_records / "core" / "documents" / "broken" / "v1" / "record.yaml"
     broken.write_text(": : not yaml [", encoding="utf-8")
-    _write_card(concepts, "core/good-card", title="Good Card", sources=[cite])
+    _write_card(concepts, "core/good-card", title="Good Card", sources=[good_cite])
+    _write_card(concepts, "core/broken-card", title="Broken Card", sources=[broken_cite])
     _write_card(concepts, "core/other", title="Other Card about CLEAROBSORTLOCATION usage")
 
-    builds = 0
+    full_builds = 0
     real_build = records._build
 
     def counting_build(roots):
-        nonlocal builds
-        builds += 1
+        nonlocal full_builds
+        full_builds += 1
         return real_build(roots)
 
+    cited_builds: list[str] = []
+    real_cited_build = records._build_cited_record_exact_ids
+
+    def counting_cited_build(locs, record_id):
+        cited_builds.append(record_id)
+        return real_cited_build(locs, record_id)
+
     monkeypatch.setattr(records, "_build", counting_build)
+    monkeypatch.setattr(records, "_build_cited_record_exact_ids", counting_cited_build)
     clock = [1000.0]
     monkeypatch.setattr(records.time, "monotonic", lambda: clock[0])
 
@@ -748,19 +757,410 @@ def test_an_unreadable_record_costs_one_parse_and_does_not_stop_concept_search(
         return [h["id"] for h in tools.find_concepts(concepts, "CLEAROBSORTLOCATION",
                                                      records_dir=shared_records)]
 
-    assert search() == ["core/other"]
-    clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 1
-    assert search() == ["core/other"]
-    assert builds == 1
-
-    with pytest.raises(RecordError):
-        records.find(shared_records, "", "CLEAROBSORTLOCATION")
-    assert builds == 1
-
-    _write_doc_record(shared_records / "core", "core", "broken", "v1")
+    # Broken cited record does not stop concept search or healthy cited cards, and costs one parse.
+    assert set(search()) == {"core/other", "core/good-card"}
     clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 1
     assert set(search()) == {"core/other", "core/good-card"}
-    assert builds == 2
+    assert full_builds == 0
+    assert cited_builds.count("core/doc/broken") == 1
+
+    # Full manifest search (`find_records`) also caches the broken record failure for one parse.
+    with pytest.raises(RecordError):
+        records.find(shared_records, "", "CLEAROBSORTLOCATION")
+    clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 1
+    with pytest.raises(RecordError):
+        records.find(shared_records, "", "CLEAROBSORTLOCATION")
+    assert full_builds == 1
+
+    # Once repaired on disk, both cited-record search and find_records recover.
+    _write_doc_record(
+        shared_records / "core", "core", "broken", "v1",
+        sections=[("s1", "Fixed", "Now handles CLEAROBSORTLOCATION.")],
+    )
+    clock[0] += records.DEFAULT_STAT_TTL_SECONDS + 1
+    assert set(search()) == {"core/other", "core/good-card", "core/broken-card"}
+    assert cited_builds.count("core/doc/broken") == 2
+    assert records.find(shared_records, "", "CLEAROBSORTLOCATION")
+    assert full_builds == 2
+
+
+# ---------------------------------------------------------------------------
+# 5. Bulk table summary cap & lazy cited-record indexing
+# ---------------------------------------------------------------------------
+
+def _write_table_record(
+    root: Path,
+    namespace: str,
+    name: str,
+    version: str,
+    *,
+    sheets: list[dict],
+    rows: list[dict],
+    total_rows: int | None = None,
+    source_files: list[str] | None = None,
+) -> tuple[str, Path]:
+    rec_id = f"{namespace}/table/{name}"
+    cite = f"{rec_id}@{version}"
+    rec_dir = root / "tables" / name / version
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    header = {
+        "type": "table-record",
+        "id": rec_id,
+        "version": version,
+        "cite": cite,
+        "source": {"files": source_files or [f"{name}.xlsx"]},
+        "counts": {
+            "sheets": len(sheets),
+            "rows": total_rows if total_rows is not None else sum(int(s.get("rows") or 0) for s in sheets),
+        },
+        "sheets": sheets,
+        "notes": [],
+    }
+    (rec_dir / "record.yaml").write_text(
+        yaml.safe_dump(header, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    rows_path = rec_dir / "rows.jsonl"
+    rows_path.write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8"
+    )
+    (rec_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+    return cite, rows_path
+
+
+def test_query_without_exact_identifier_does_not_read_rows_jsonl(tmp_path, monkeypatch):
+    from hiveserve.candidates import build_union
+    from hiveserve.resolver import load_index
+
+    concepts = tmp_path / "concepts"
+    shared_records = tmp_path / "records"
+
+    doc_cite = _write_doc_record(
+        shared_records / "core",
+        "core",
+        "scan-guide",
+        "v1",
+        table_rows=[{"Parameter": "SCAN_DEPTH_LIMIT", "Value": "12", "Notes": "Queue depth."}],
+    )
+    table_cite, table_rows_path = _write_table_record(
+        shared_records / "core",
+        "core",
+        "small-extract",
+        "v1",
+        sheets=[{
+            "id": "items",
+            "cite": "core/table/small-extract@v1#items",
+            "name": "Items",
+            "state": "visible",
+            "rows": 2,
+            "headers": [{"row": 1, "found_by": "first-row", "columns": {"A": "Code", "B": "Desc"}}],
+        }],
+        rows=[
+            {"id": "core/table/small-extract@v1#items.r2", "sheet": "Items", "row": 2,
+             "kind": "field", "fields": {"Code": "ITEM_CODE_01", "Desc": "Primary widget"}},
+        ],
+    )
+    _write_card(
+        concepts,
+        "core/scan-overview",
+        title="Inventory Scan Guide",
+        description="Overview of inventory scanning steps.",
+        body="General prose about scanning items into queues.\n",
+        shareable=True,
+        sources=[doc_cite, table_cite],
+    )
+
+    opened_rows: list[Path] = []
+    real_open = Path.open
+
+    def tracking_open(self: Path, *args, **kwargs):
+        if self.name == "rows.jsonl":
+            opened_rows.append(self)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+
+    # Plain prose query (no exact identifier): keyless find_concepts, semantic find_concepts,
+    # find_concepts_with_reasons, and build_union must not open any rows.jsonl.
+    query = "inventory scanning guide"
+    hits = tools.find_concepts(concepts, query, records_dir=shared_records)
+    assert hits and hits[0]["id"] == "core/scan-overview"
+
+    explained = tools.find_concepts_with_reasons(concepts, query, records_dir=shared_records)
+    assert explained["hits"] and explained["hits"][0]["id"] == "core/scan-overview"
+
+    idx = load_index(concepts)
+    union = build_union(idx, query, records_dir=shared_records)
+    assert union and union[0]["id"] == "core/scan-overview"
+
+    transport = FakeSystemOne(relevance(lambda _: 0.9))
+    sem = tools.find_concepts(
+        concepts, query, semantic=_layer(transport), records_dir=shared_records
+    )
+    assert sem["hits"] and sem["hits"][0]["id"] == "core/scan-overview"
+
+    assert opened_rows == [], f"expected no rows.jsonl reads, saw {opened_rows}"
+    assert table_rows_path.is_file()
+
+
+def test_exact_identifier_query_indexes_only_records_cited_by_selected_cards(tmp_path, monkeypatch):
+    concepts = tmp_path / "concepts"
+    shared_records = tmp_path / "records"
+
+    cited_doc = _write_doc_record(
+        shared_records / "core",
+        "core",
+        "alpha-spec",
+        "v1",
+        sections=[("s1", "Rules", "Uses ALPHA_ONLY_TOKEN_42 for routing.")],
+    )
+    beta_table, _ = _write_table_record(
+        shared_records / "core",
+        "core",
+        "beta-table",
+        "v1",
+        sheets=[{
+            "id": "data",
+            "cite": "core/table/beta-table@v1#data",
+            "name": "Beta Data",
+            "state": "visible",
+            "rows": 2,
+            "headers": [{"row": 1, "found_by": "first-row", "columns": {"A": "Code"}}],
+        }],
+        rows=[
+            {"id": "core/table/beta-table@v1#data.r2", "sheet": "Beta Data", "row": 2,
+             "kind": "field", "fields": {"Code": "BETA_TABLE_TOKEN_77"}},
+        ],
+    )
+    _write_table_record(
+        shared_records / "core",
+        "core",
+        "uncited-table",
+        "v1",
+        sheets=[{
+            "id": "data",
+            "cite": "core/table/uncited-table@v1#data",
+            "name": "Uncited Data",
+            "state": "visible",
+            "rows": 5,
+            "headers": [{"row": 1, "found_by": "first-row", "columns": {"A": "Code"}}],
+        }],
+        rows=[
+            {"id": "core/table/uncited-table@v1#data.r2", "sheet": "Uncited Data", "row": 2,
+             "kind": "field", "fields": {"Code": "UNCITED_TABLE_TOKEN_99"}},
+        ],
+    )
+
+    _write_card(
+        concepts,
+        "alpha/routing",
+        title="Alpha Routing",
+        product="alpha",
+        sources=[cited_doc],
+    )
+    _write_card(
+        concepts,
+        "beta/table-ref",
+        title="Beta Table Reference",
+        product="beta",
+        sources=[beta_table],
+    )
+
+    touched: list[Path] = []
+    real_open = Path.open
+    real_read_text = Path.read_text
+
+    def tracking_open(self: Path, *args, **kwargs):
+        if shared_records in self.parents:
+            touched.append(self)
+        return real_open(self, *args, **kwargs)
+
+    def tracking_read_text(self: Path, *args, **kwargs):
+        if shared_records in self.parents:
+            touched.append(self)
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", tracking_open)
+    monkeypatch.setattr(Path, "read_text", tracking_read_text)
+    monkeypatch.setattr(
+        records, "_build", lambda _roots: (_ for _ in ()).throw(AssertionError("full _build called"))
+    )
+
+    hits = tools.find_concepts(
+        concepts, "ALPHA_ONLY_TOKEN_42", product="alpha", records_dir=shared_records
+    )
+    assert [h["id"] for h in hits] == ["alpha/routing"]
+
+    # Neither the uncited table nor beta's out-of-scope table was opened or read.
+    touched_names = {p.parent.parent.name for p in touched}
+    assert touched_names == {"alpha-spec"}
+
+
+def test_bulk_table_over_cap_is_summary_only_and_never_loads_rows_jsonl(tmp_path, monkeypatch):
+    concepts = tmp_path / "concepts"
+    shared_records = tmp_path / "records"
+
+    row_count = records.MAX_INDEXED_TABLE_ROWS + 1
+    bulk_cite, bulk_rows_path = _write_table_record(
+        shared_records / "core",
+        "core",
+        "warehouse-extract",
+        "v1",
+        total_rows=row_count,
+        source_files=["exports/quarterly-stock-extract.xlsx"],
+        sheets=[{
+            "id": "stock-ledger",
+            "cite": "core/table/warehouse-extract@v1#stock-ledger",
+            "name": "Stock Ledger",
+            "state": "visible",
+            "rows": row_count,
+            "headers": [{
+                "row": 1,
+                "found_by": "first-row",
+                "columns": {"A": "SKU_CATALOG_CODE", "B": "BIN_CAPACITY_LIMIT"},
+            }],
+        }],
+        rows=[
+            {"id": "core/table/warehouse-extract@v1#stock-ledger.r2", "sheet": "Stock Ledger",
+             "row": 2, "kind": "field",
+             "fields": {"SKU_CATALOG_CODE": "ZEBRA_CELL_SENTINEL_999", "BIN_CAPACITY_LIMIT": "42"}},
+        ],
+    )
+    _write_card(
+        concepts,
+        "core/stock-extract-card",
+        title="Quarterly Stock Overview",
+        description="Summary card referencing the stock extract.",
+        sources=[bulk_cite],
+    )
+
+    real_open = Path.open
+
+    def forbid_bulk_rows_open(self: Path, *args, **kwargs):
+        if self.resolve() == bulk_rows_path.resolve():
+            raise AssertionError("bulk table rows.jsonl must never be opened")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", forbid_bulk_rows_open)
+
+    # Searchable by sheet name, header name, row count, and source file from record.yaml.
+    for query in (
+        "Stock Ledger",
+        "SKU_CATALOG_CODE",
+        "BIN_CAPACITY_LIMIT",
+        str(row_count),
+        "quarterly-stock-extract.xlsx",
+    ):
+        hits = records.find(shared_records, "", query)
+        assert hits and hits[0]["id"] == bulk_cite, f"failed to find bulk table via {query!r}"
+        assert hits[0]["preview"]["summary_only"] is True
+        assert hits[0]["preview"]["row_count"] == row_count
+
+    # Row-level values from rows.jsonl are NOT indexed.
+    assert records.find(shared_records, "", "ZEBRA_CELL_SENTINEL_999") == []
+
+    # find_concepts routes header exact IDs from record.yaml, never row-only tokens.
+    assert tools.find_concepts(
+        concepts, "SKU_CATALOG_CODE", records_dir=shared_records
+    )[0]["id"] == "core/stock-extract-card"
+    assert tools.find_concepts(
+        concepts, "ZEBRA_CELL_SENTINEL_999", records_dir=shared_records
+    ) == []
+
+    # get_record on the whole bulk table returns summary only (no inlined rows).
+    for mode in ("auto", "full", "outline"):
+        whole = records.get(shared_records, "", bulk_cite, mode=mode)
+        assert whole["found"] is True
+        assert whole["summary_only"] is True
+        assert whole["row_count"] == row_count
+        assert whole["source_files"] == ["exports/quarterly-stock-extract.xlsx"]
+        assert whole["sheets"][0]["name"] == "Stock Ledger"
+        assert "rows" not in whole
+
+    # get_record on a sheet of the bulk table returns sheet summary only (no inlined rows).
+    sheet = records.get(shared_records, "", f"{bulk_cite}#stock-ledger")
+    assert sheet["found"] is True
+    assert sheet["type"] == "sheet"
+    assert sheet["summary_only"] is True
+    assert sheet["row_count"] == row_count
+    assert sheet["name"] == "Stock Ledger"
+    assert sheet["headers"]
+    assert "rows" not in sheet
+
+    # get_record on a row anchor of the bulk table refuses cleanly without reading rows.jsonl.
+    row_res = records.get(shared_records, "", f"{bulk_cite}#stock-ledger.r2")
+    assert row_res["found"] is False
+    assert row_res["summary_only"] is True
+    assert "10,000" in row_res["reason"]
+
+
+def test_small_table_still_indexes_its_rows_and_honors_exact_cap_boundary(tmp_path):
+    concepts = tmp_path / "concepts"
+    shared_records = tmp_path / "records"
+
+    small_cite, _ = _write_table_record(
+        shared_records / "core",
+        "core",
+        "small-rates",
+        "v1",
+        sheets=[{
+            "id": "rates",
+            "cite": "core/table/small-rates@v1#rates",
+            "name": "Rates",
+            "state": "visible",
+            "rows": 2,
+            "headers": [{"row": 1, "found_by": "first-row", "columns": {"A": "Code", "B": "Rate"}}],
+        }],
+        rows=[
+            {"id": "core/table/small-rates@v1#rates.r2", "sheet": "Rates", "row": 2,
+             "kind": "field", "fields": {"Code": "SMALL_RATE_TOKEN_01", "Rate": "1.25"}},
+            {"id": "core/table/small-rates@v1#rates.r3", "sheet": "Rates", "row": 3,
+             "kind": "field", "fields": {"Code": "SMALL_RATE_TOKEN_02", "Rate": "2.50"}},
+        ],
+    )
+    # Table with declared row count equal to the exact cap (10_000) is still indexed row-by-row.
+    at_cap_cite, _ = _write_table_record(
+        shared_records / "core",
+        "core",
+        "at-cap-rates",
+        "v1",
+        total_rows=records.MAX_INDEXED_TABLE_ROWS,
+        sheets=[{
+            "id": "rates",
+            "cite": "core/table/at-cap-rates@v1#rates",
+            "name": "Rates",
+            "state": "visible",
+            "rows": records.MAX_INDEXED_TABLE_ROWS,
+            "headers": [{"row": 1, "found_by": "first-row", "columns": {"A": "Code"}}],
+        }],
+        rows=[
+            {"id": "core/table/at-cap-rates@v1#rates.r2", "sheet": "Rates", "row": 2,
+             "kind": "field", "fields": {"Code": "EXACT_CAP_ROW_TOKEN"}},
+        ],
+    )
+    _write_card(
+        concepts,
+        "core/small-rates-card",
+        title="Small Rates Card",
+        sources=[small_cite],
+    )
+
+    hits = records.find(shared_records, "", "SMALL_RATE_TOKEN_01")
+    assert hits and hits[0]["id"] == f"{small_cite}#rates.r2"
+
+    cap_hits = records.find(shared_records, "", "EXACT_CAP_ROW_TOKEN")
+    assert cap_hits and cap_hits[0]["id"] == f"{at_cap_cite}#rates.r2"
+
+    concept_hits = tools.find_concepts(concepts, "SMALL_RATE_TOKEN_02", records_dir=shared_records)
+    assert [h["id"] for h in concept_hits] == ["core/small-rates-card"]
+
+    sheet = records.get(shared_records, "", f"{small_cite}#rates")
+    assert sheet["found"] is True
+    assert "summary_only" not in sheet
+    assert len(sheet["rows"]) == 2
+
+    row = records.get(shared_records, "", f"{small_cite}#rates.r2")
+    assert row["found"] is True
+    assert row["fields"]["Code"] == "SMALL_RATE_TOKEN_01"
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file whatever its mode")

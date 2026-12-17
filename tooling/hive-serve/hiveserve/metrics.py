@@ -4,6 +4,7 @@ No `client` label anywhere (cardinality rule)."""
 from __future__ import annotations
 
 import functools
+import inspect
 import time
 from pathlib import Path
 
@@ -66,8 +67,24 @@ def render() -> tuple[bytes, str]:
 
 def track_tool(name: str):
     """Count + time an MCP tool call. outcome='error' on exception (then re-raise).
-    Signature-preserving so FastMCP still builds the tool schema from it."""
+    Signature-preserving (and async-preserving) so FastMCP still builds the tool schema
+    and dispatches async tools properly."""
     def deco(fn):
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def async_wrapper(*args, **kwargs):
+                start = time.perf_counter()
+                outcome = "ok"
+                try:
+                    return await fn(*args, **kwargs)
+                except Exception:
+                    outcome = "error"
+                    raise
+                finally:
+                    TOOL_LATENCY.labels(tool=name).observe(time.perf_counter() - start)
+                    TOOL_CALLS.labels(tool=name, outcome=outcome).inc()
+            return async_wrapper
+
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             start = time.perf_counter()
