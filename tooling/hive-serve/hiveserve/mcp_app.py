@@ -146,11 +146,10 @@ def _warm_indexes(concepts_dir, clients_dir, records_dir) -> threading.Thread:
             resolver.load_index(concepts_dir, clients_dir)
         except Exception:
             logger.exception("could not pre-build the concept index for %s", concepts_dir)
-        if records_dir and str(records_dir).strip():
-            try:
-                records.warm_shared(records_dir)
-            except Exception:
-                logger.exception("could not pre-build the shared record index for %s", records_dir)
+        try:
+            records.warm_shared(records_dir)
+        except Exception:
+            logger.exception("could not pre-build the shared record index for %s", records_dir)
 
     thread = threading.Thread(target=run, name="indexes-warm", daemon=True)
     thread.start()
