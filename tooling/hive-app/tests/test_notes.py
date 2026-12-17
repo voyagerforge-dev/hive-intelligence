@@ -159,6 +159,9 @@ def test_initialize_serves_both_skills(connector):
         "clientInfo": {"name": "invented-assistant", "version": "1"}}).json()["result"]["instructions"]
     assert "skill://contribute/SKILL.md" in served and "skill://review/SKILL.md" in served
     assert "Call `submit_card` only after the person says yes." in served
+    assert "If anything changes after the preview, show the changed card and ask again." in served
+    assert "`memory`" in served and "`issue`" in served and "`correction`" in served and "`concept`" in served
+    assert "YAML front matter" in served and "`status: draft`" in served
     assert "Call `decide` only on the reviewer's own word" in served
 
     discovered = modern_request(client, "server/discover").json()["result"]

@@ -48,8 +48,8 @@ to `skills/`.
 
 Every session also receives short MCP `instructions`
 ([`connector-instructions.md`](../../tooling/hive-app/hiveapp/connector-instructions.md)). They name
-both skills and keep the filing and review rules, so an assistant without Skills support still files
-only after a yes and decides only on the reviewer's word.
+both skills, give the card's types and front matter, and keep the filing and review rules, so an
+assistant without Skills support still files only after a yes and decides only on the reviewer's word.
 
 ### Connector authentication
 

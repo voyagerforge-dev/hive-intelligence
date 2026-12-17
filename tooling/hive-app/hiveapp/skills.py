@@ -17,8 +17,8 @@ deployed it finds out from an assistant that does not know the procedure.
 The released `mcp` 2.3.0 has no Skills class yet; its `Extension` interface is what such a class
 builds on, and `SkillsExtension` follows the shape of the one on the SDK's main branch.
 hive-serve and hive-app each carry a byte-identical copy of this module, because the two
-distributions share no dependency that could hold it; `tooling/hive-app/tests/test_skills.py`
-keeps the copies equal.
+distributions share no dependency that could hold it; a test in each package's
+`tests/test_skills.py` keeps the copies equal.
 """
 from __future__ import annotations
 
@@ -106,8 +106,16 @@ def load_skills(root: Path) -> tuple[Skill, ...]:
     A subfolder is a skill and must hold a `SKILL.md`. Files directly in `root`, such as a
     README, are not skills and are not served. Names starting with a dot are skipped at every
     level, so editor and system files are never published. A symbolic link anywhere is refused:
-    following one could publish a file from outside the folder that was configured.
+    following one could publish a file from outside the folder that was configured. A file or
+    folder that cannot be read is refused too, never left out.
     """
+    try:
+        return _load_skills(root)
+    except OSError as error:
+        raise SkillError(f"{error.filename or root} cannot be read: {error.strerror or error}.") from None
+
+
+def _load_skills(root: Path) -> tuple[Skill, ...]:
     skills: list[Skill] = []
     for entry in sorted(root.iterdir(), key=lambda p: p.name):
         if entry.name.startswith("."):
@@ -148,7 +156,7 @@ def _load_skill(folder: Path) -> Skill:
 
 def _files(folder: Path) -> list[Path]:
     found: list[Path] = []
-    for current, dirs, names in os.walk(folder):
+    for current, dirs, names in os.walk(folder, onerror=_raise):
         here = Path(current)
         for name in dirs + names:
             if not name.startswith(".") and (here / name).is_symlink():
@@ -157,6 +165,12 @@ def _files(folder: Path) -> list[Path]:
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         found.extend(here / n for n in sorted(names) if not n.startswith("."))
     return found
+
+
+def _raise(error: OSError) -> None:
+    # os.walk's default is to skip a folder it cannot list, which would serve the skill
+    # without that folder's files.
+    raise error
 
 
 def _frontmatter(skill_md: Path) -> dict[str, Any]:

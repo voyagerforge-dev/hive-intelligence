@@ -174,8 +174,8 @@ that supports the extension, such as Claude, loads a skill only when it needs it
   which has a `description`. Files directly in `SKILLS_DIR`, such as a README, are not served, and
   neither are names starting with a dot.
 - A folder with no skill, a skill that fails a check (name, description, frontmatter that is not
-  plain YAML, over 512 files or 16 MiB), or a symbolic link anywhere refuses at startup, naming
-  `SKILLS_DIR` and the file.
+  plain YAML, over 512 files or 16 MiB), a symbolic link anywhere, or a file or folder it cannot
+  read refuses at startup, naming `SKILLS_DIR` and the file.
 - Skills are read once at startup and served from that snapshot, so a changed skill takes effect on
   the next restart. Empty `SKILLS_DIR` serves no skills and advertises no extension.
 

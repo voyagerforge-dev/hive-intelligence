@@ -7,6 +7,8 @@ bytes `resources/read` returns hash to it.
 import base64
 import hashlib
 import json
+import os
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -188,3 +190,28 @@ def test_a_symbolic_link_is_refused_so_no_file_outside_skills_dir_is_published(c
     with pytest.raises(SystemExit, match="symbolic link") as refused:
         serve(corpus, str(skills))
     assert "SKILLS_DIR" in str(refused.value)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file whatever its permissions")
+@pytest.mark.parametrize("unreadable", ["ribbons", "ribbons/sizes.md"])
+def test_an_unreadable_part_of_a_skill_refuses_rather_than_serving_the_skill_without_it(
+        corpus, unreadable):
+    skills = corpus / "skills"
+    write_skill(skills, "kite-guide", {"SKILL.md": GUIDE, "ribbons/sizes.md": RIBBONS})
+    locked = skills / "kite-guide" / unreadable
+    mode = locked.stat().st_mode
+    locked.chmod(0)
+    try:
+        with pytest.raises(SystemExit, match="cannot be read") as refused:
+            serve(corpus, str(skills))
+    finally:
+        locked.chmod(mode)
+    assert "SKILLS_DIR" in str(refused.value) and unreadable in str(refused.value)
+
+
+def test_the_skills_module_is_the_same_in_hive_serve_and_hive_app():
+    """The same check as hive-app's, because CI runs only the package whose files a change
+    touches: an edit to this copy alone must fail here, before it merges."""
+    tooling = Path(__file__).parents[2]
+    served = (tooling / "hive-serve" / "hiveserve" / "skills.py").read_bytes()
+    assert (tooling / "hive-app" / "hiveapp" / "skills.py").read_bytes() == served
