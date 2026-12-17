@@ -114,22 +114,27 @@ and the `coverage` job summary (CLI and MCP output, alongside `placements.unplac
   total rows (`BULK_TABLE_ROWS`, matching `hive-serve`'s summary-only cap
   `MAX_INDEXED_TABLE_ROWS`), `record.yaml` marks `counts.bulk: true` (`false` at `10,000` rows or
   fewer). `bulk_tables` lists each flagged table's record id, `source_file`, `rows`, and `cells`.
-- **Near-duplicate table flag (`duplicate_tables`):** Two table records in the same job are flagged
-  as a pair when their sheet headers are equal, their total row counts differ by at most one row
+- **Near-duplicate flag (`duplicate_tables`):** Two table records, or two mapping records, in the
+  same job are flagged as a pair when their sheet headers are equal, their total row counts differ by at most one row
   or `1%` (`0.01`) of the larger count, whichever is larger, and the overlap of their bottom-k
   sketches of normalized row hashes is at least `0.95`. The sketch of a table is its `1,000` smallest distinct row hashes (`sketch_size`), built by streaming
   `rows.jsonl` line by line, so a full table is never held in memory. A table with at most `1,000`
   distinct rows keeps every row hash, so its comparison is exact. To compare two sketches, take the
   `1,000` smallest hashes of their union and measure the share that both sketches hold. A single
   added or removed row does not shift any other row's hash. `duplicate_tables` lists record id
-  pairs (`left`, `right`) with their `overlap`.
-- **Comparison cap (`duplicate_scan_skipped`):** Tables are compared pairwise inside a group that
-  shares equal sheet headers. A group of more than `100` tables (`max_group`) is not compared, and
-  `duplicate_scan_skipped` lists it with its table count, its first columns, and a reason, so nothing
-  is skipped in silence. A group of `100` tables or fewer is compared in full.
+  pairs (`left`, `right`) with their `overlap` and their `kind` (`table` or `mapping`). A mapping
+  record is compared only with other mapping records, never with a table record, and is never
+  flagged bulk. Records with no detected header row form one group of their own, compared under the
+  same rules. A record with no data rows has nothing to compare and is not listed.
+- **Comparison cap and unreadable records (`duplicate_scan_skipped`):** Records are compared
+  pairwise inside a group of one kind that shares equal sheet headers. A group of more than `100`
+  records (`max_group`) is not compared, and `duplicate_scan_skipped` lists it with its `kind`,
+  record count (`tables`), first columns, and a reason, so nothing is skipped in silence. A group of
+  `100` records or fewer is compared in full. A record whose `rows.jsonl` is missing or cannot be
+  read is listed the same way, with its `record` id, and never fails the summary.
 - **Sketch cache:** Each sketch is built once and kept in the job directory, at
-  `table-sketches/<name>/<version>.json`. It is a derived file that never enters a record, so the
-  published record is unchanged. Later `coverage`, `scan` and `extract-sheets` calls read the cached
+  `sketches/<kind directory>/<name>/<version>.json`. It is a derived file that never enters a
+  record, so the published record is unchanged. Later `coverage`, `scan` and `extract-sheets` calls read the cached
   sketches and the `record.yaml` headers, and not `rows.jsonl`. A missing or corrupt cache file is
   rebuilt from the rows. The cache holds the `extracted` value of `record.yaml` and the size and
   modification time of `rows.jsonl`, so rows that were rewritten never reuse an old sketch.

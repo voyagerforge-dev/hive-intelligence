@@ -59,11 +59,12 @@ def _write_synthetic_table_record(
     prefix: str,
     extra_first_row: dict[str, str] | None = None,
     sha256: str = "a" * 64,
+    kind: str = "table",
 ) -> Path:
-    """Write a synthetic table record directly to disk without holding all rows in a list."""
-    target = job_dir / "tables" / name / version
+    """Write a synthetic table or mapping record directly to disk without holding all rows."""
+    target = job_dir / f"{kind}s" / name / version
     target.mkdir(parents=True, exist_ok=True)
-    cite = f"acme/table/{name}@{version}"
+    cite = f"acme/{kind}/{name}@{version}"
     data_count = max(0, row_count - (1 if headers else 0))
     cells_per_row = max(1, len(headers))
     cell_count = row_count * cells_per_row
@@ -81,8 +82,8 @@ def _write_synthetic_table_record(
         "bulk": row_count > BULK_TABLE_ROWS,
     }
     record_yaml = {
-        "type": "table-record",
-        "id": f"acme/table/{name}",
+        "type": f"{kind}-record",
+        "id": f"acme/{kind}/{name}",
         "version": version,
         "cite": cite,
         "source": {
@@ -372,14 +373,14 @@ def test_row_count_tolerance_and_non_matching_guards(tmp_path):
         job_dir, "c-other-cols", "v1", source_file="c.csv",
         headers=["ID", "Title", "Amount"], row_count=3_001, prefix="shared", sha256="3" * 64,
     )
-    # Headerless tables -> never match on empty headers.
+    # Unrelated headerless tables -> no false positive.
     _write_synthetic_table_record(
         job_dir, "d-nohdr-1", "v1", source_file="d1.csv",
         headers=[], row_count=3_000, prefix="plain", sha256="4" * 64,
     )
     _write_synthetic_table_record(
         job_dir, "d-nohdr-2", "v1", source_file="d2.csv",
-        headers=[], row_count=3_000, prefix="plain", sha256="5" * 64,
+        headers=[], row_count=3_000, prefix="unrelated", sha256="5" * 64,
     )
     # Small tables with different data -> no false positive.
     _write_synthetic_table_record(
@@ -395,6 +396,190 @@ def test_row_count_tolerance_and_non_matching_guards(tmp_path):
     assert bulk == []
     assert dups == []
     assert skipped == []
+
+
+# -- headerless tables, mapping records and unreadable records ----------------------------------
+
+def test_headerless_copies_are_reported_and_unrelated_ones_are_not(tmp_path):
+    copies = _guard_pair(tmp_path / "copies", 500, 500, headers=[])
+    assert [(pair.kind, pair.overlap) for pair in copies] == [("table", 1.0)]
+    unrelated = _guard_pair(
+        tmp_path / "unrelated", 500, 500, headers=[], left_prefix="alpha", right_prefix="beta"
+    )
+    assert unrelated == []
+
+
+def test_headerless_group_over_the_cap_is_skipped_and_reported(tmp_path):
+    job_dir = tmp_path / "job"
+    for idx in range(101):
+        _write_synthetic_table_record(
+            job_dir, f"dump-{idx:03d}", "v1", source_file=f"dump-{idx:03d}.csv", headers=[],
+            row_count=20, prefix="same", sha256=f"{idx:064x}",
+        )
+
+    skipped = table_guard_summary(job_dir)["duplicate_scan_skipped"]
+
+    assert skipped["count"] == 1
+    (group,) = skipped["listed"]
+    assert (group["kind"], group["tables"], group["columns"]) == ("table", 101, [])
+
+
+def test_headerless_csv_copies_are_reported_end_to_end(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    folder = tmp_path / "in"
+    payload = "".join(f"{i},{i * 7},{i * 13}\n" for i in range(1, 501)).encode("utf-8")
+    b.write(folder / "readings-a.csv", payload)
+    b.write(folder / "readings-b.csv", payload.replace(b"\n", b"\r\n"))
+    _pin_csv_as_table(folder)
+
+    job = scan_folder(folder, store)["job"]
+    extracted = extract_sheets(store, job, namespace="acme")
+
+    assert extracted["extracted"] == 2
+    (pair,) = extracted["duplicate_tables"]["pairs"]
+    assert (pair["kind"], pair["overlap"]) == ("table", 1.0)
+
+
+def test_mapping_copy_is_reported_with_its_kind(tmp_path):
+    dups = _guard_pair(tmp_path, 300, 300, left_kind="mapping", right_kind="mapping")
+    assert [(pair.kind, pair.left, pair.right, pair.overlap) for pair in dups] == [
+        ("mapping", "acme/mapping/left@v1", "acme/mapping/right@v1", 1.0)
+    ]
+
+
+def test_mapping_copy_with_one_row_added_is_reported(tmp_path):
+    extra = {"ID": "inserted-0", "Name": "Inserted", "Amount": "99"}
+    dups = _guard_pair(
+        tmp_path, 50, 51, right_extra_first_row=extra, left_kind="mapping", right_kind="mapping"
+    )
+    assert [(pair.kind, pair.overlap) for pair in dups] == [("mapping", pytest.approx(49 / 50))]
+
+
+def test_mapping_record_is_never_compared_with_a_table_record(tmp_path):
+    assert _guard_pair(tmp_path, 300, 300, left_kind="mapping", right_kind="table") == []
+
+
+def test_mapping_records_are_not_flagged_bulk(tmp_path):
+    job_dir = tmp_path / "job"
+    _write_synthetic_table_record(
+        job_dir, "big-map", "v1", source_file="map.csv", headers=["ID", "Name", "Amount"],
+        row_count=BULK_TABLE_ROWS + 1, prefix="big", kind="mapping",
+    )
+    assert table_guard_summary(job_dir)["bulk_tables"]["count"] == 0
+
+
+def test_mapping_and_table_with_equal_names_keep_separate_sketches(tmp_path):
+    job_dir = tmp_path / "job"
+    for kind, prefix in (("table", "tbl"), ("mapping", "map")):
+        for name in ("one", "two"):
+            _write_synthetic_table_record(
+                job_dir, name, "v1", source_file=f"{name}.csv", headers=["ID", "Name", "Amount"],
+                row_count=40, prefix=prefix, sha256=("1" if name == "one" else "2") * 64, kind=kind,
+            )
+
+    summary = table_guard_summary(job_dir)
+
+    assert sorted(pair["kind"] for pair in summary["duplicate_tables"]["pairs"]) == [
+        "mapping", "table",
+    ]
+    assert len(list((job_dir / "sketches").rglob("*.json"))) == 4
+
+
+def test_mapping_workbooks_are_reported_end_to_end(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    folder = tmp_path / "in"
+    lines = ["Source Field,Target Field"] + [f"field_{i},target_{i}" for i in range(60)]
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    b.write(folder / "acme-mapping.csv", payload)
+    b.write(folder / "acme-mapping-final.csv", payload.replace(b"\n", b"\r\n"))
+    b.write(folder / "hive-ingest-routing.toml", '[[pin]]\npath = "*.csv"\nhandler = "mapping"\n')
+
+    job = scan_folder(folder, store)["job"]
+    extracted = extract_sheets(store, job, namespace="acme")
+
+    assert extracted["extracted"] == 2
+    (pair,) = extracted["duplicate_tables"]["pairs"]
+    assert pair["kind"] == "mapping"
+    assert pair["overlap"] == 1.0
+    assert extracted["bulk_tables"]["count"] == 0
+    assert coverage(store, job)["duplicate_tables"] == extracted["duplicate_tables"]
+
+
+def test_unreadable_records_are_listed_as_skipped_and_others_still_compared(tmp_path):
+    job_dir = tmp_path / "job"
+    headers = ["ID", "Name", "Amount"]
+    for name in ("a-copy", "b-copy"):
+        _write_synthetic_table_record(
+            job_dir, name, "v1", source_file=f"{name}.csv", headers=headers, row_count=40,
+            prefix="same", sha256=name[0] * 64,
+        )
+    corrupt = _write_synthetic_table_record(
+        job_dir, "c-corrupt", "v1", source_file="c.csv", headers=headers, row_count=40,
+        prefix="same", sha256="c" * 64,
+    )
+    (corrupt / "rows.jsonl").write_text("{not json\n", encoding="utf-8")
+    missing = _write_synthetic_table_record(
+        job_dir, "d-missing", "v1", source_file="d.csv", headers=headers, row_count=40,
+        prefix="same", sha256="d" * 64,
+    )
+    (missing / "rows.jsonl").unlink()
+
+    summary = table_guard_summary(job_dir)
+
+    assert summary["duplicate_tables"]["count"] == 1
+    (pair,) = summary["duplicate_tables"]["pairs"]
+    assert (pair["left"], pair["right"]) == ("acme/table/a-copy@v1", "acme/table/b-copy@v1")
+    skipped = summary["duplicate_scan_skipped"]
+    assert skipped["count"] == 2
+    assert {item["record"] for item in skipped["listed"]} == {
+        "acme/table/c-corrupt@v1", "acme/table/d-missing@v1",
+    }
+    assert all("could not be read" in item["reason"] for item in skipped["listed"])
+    assert table_guard_summary(job_dir) == summary
+
+
+def test_records_without_data_rows_have_nothing_to_compare(tmp_path):
+    job_dir = tmp_path / "job"
+    headers = ["ID", "Name", "Amount"]
+    for name in ("empty-a", "empty-b"):
+        _write_synthetic_table_record(
+            job_dir, name, "v1", source_file=f"{name}.csv", headers=headers, row_count=0,
+            prefix="none",
+        )
+    for name in ("header-only-a", "header-only-b"):
+        _write_synthetic_table_record(
+            job_dir, name, "v1", source_file=f"{name}.csv", headers=headers, row_count=1,
+            prefix="none",
+        )
+
+    summary = table_guard_summary(job_dir)
+
+    assert summary["duplicate_tables"]["count"] == 0
+    assert summary["duplicate_scan_skipped"]["count"] == 0
+
+
+def test_single_data_row_copies_are_compared(tmp_path):
+    dups = _guard_pair(tmp_path, 1, 1, headers=[])
+    assert [pair.overlap for pair in dups] == [1.0]
+
+
+def test_multi_sheet_workbook_copies_are_reported_end_to_end(tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    folder = tmp_path / "in"
+    sheets = {
+        "PartA": x.worksheet(x.data([["ID", "Value"], *([i, f"a-{i}"] for i in range(40))])),
+        "PartB": x.worksheet(x.data([["Code", "Label"], *([i, f"b-{i}"] for i in range(40))])),
+    }
+    b.write(folder / "book-one.xlsx", x.package(sheets))
+    b.write(folder / "book-two.xlsx", x.package(sheets))
+    b.write(folder / "hive-ingest-routing.toml", '[[pin]]\npath = "*.xlsx"\nhandler = "table"\n')
+
+    job = scan_folder(folder, store)["job"]
+    extracted = extract_sheets(store, job, namespace="acme")
+
+    assert extracted["extracted"] == 2
+    (pair,) = extracted["duplicate_tables"]["pairs"]
+    assert (pair["kind"], pair["overlap"]) == ("table", 1.0)
 
 
 # -- streaming memory guarantee -----------------------------------------------------------------
@@ -486,16 +671,20 @@ def _guard_pair(
     left_prefix: str = "same",
     right_prefix: str = "same",
     right_extra_first_row: dict[str, str] | None = None,
+    headers: list[str] | None = None,
+    left_kind: str = "table",
+    right_kind: str = "table",
 ):
     job_dir = tmp_path / "job"
-    headers = ["ID", "Name", "Amount"]
+    headers = ["ID", "Name", "Amount"] if headers is None else headers
     _write_synthetic_table_record(
         job_dir, "left", "v1", source_file="left.csv", headers=headers, row_count=left_rows,
-        prefix=left_prefix, sha256="1" * 64,
+        prefix=left_prefix, sha256="1" * 64, kind=left_kind,
     )
     _write_synthetic_table_record(
         job_dir, "right", "v1", source_file="right.csv", headers=headers, row_count=right_rows,
         prefix=right_prefix, extra_first_row=right_extra_first_row, sha256="2" * 64,
+        kind=right_kind,
     )
     return inspect_table_records(job_dir)[1]
 
@@ -579,9 +768,9 @@ def test_sketch_cache_stays_outside_the_record(tmp_path):
 
     assert {p.name for p in left.iterdir()} == before
     assert {p.name for p in right.iterdir()} == before
-    assert sorted(p.relative_to(job_dir).as_posix() for p in (job_dir / "table-sketches").rglob("*.json")) == [
-        "table-sketches/left/v1.json",
-        "table-sketches/right/v1.json",
+    assert sorted(p.relative_to(job_dir).as_posix() for p in (job_dir / "sketches").rglob("*.json")) == [
+        "sketches/tables/left/v1.json",
+        "sketches/tables/right/v1.json",
     ]
 
 
@@ -594,7 +783,7 @@ def test_corrupt_sketch_cache_is_rebuilt(tmp_path, damage):
     job_dir = tmp_path / "job"
     _two_similar_tables(job_dir)
     first = table_guard_summary(job_dir)
-    cache = job_dir / "table-sketches" / "left" / "v1.json"
+    cache = job_dir / "sketches" / "tables" / "left" / "v1.json"
     good = cache.read_text(encoding="utf-8")
     cache.write_text(damage, encoding="utf-8")
 
@@ -677,7 +866,7 @@ def test_simultaneous_cache_writers_agree_and_leave_one_valid_file(tmp_path):
         results = [f.result() for f in [pool.submit(build) for _ in range(8)]]
 
     assert results == [expected] * 8
-    (cache_file,) = (job_dir / "table-sketches" / "shared").iterdir()
+    (cache_file,) = (job_dir / "sketches" / "tables" / "shared").iterdir()
     assert cache_file.name == "v1.json"
     assert tuple(json.loads(cache_file.read_text(encoding="utf-8"))["hashes"]) == expected
 
@@ -716,7 +905,7 @@ def test_rewritten_rows_never_reuse_an_old_sketch(tmp_path):
 def test_unwritable_sketch_cache_does_not_fail_the_summary(tmp_path):
     job_dir = tmp_path / "job"
     _two_similar_tables(job_dir)
-    (job_dir / "table-sketches").write_text("a file where the cache directory belongs")
+    (job_dir / "sketches").write_text("a file where the cache directory belongs")
 
     summary = table_guard_summary(job_dir)
 

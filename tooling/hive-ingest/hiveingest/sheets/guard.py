@@ -36,8 +36,11 @@ TABLE_DUP_MAX_GROUP = 100
 _SKIPPED_COLUMNS_SHOWN = 10
 
 # Derived sketches live in the job directory beside the record kinds, never inside a record:
-# `<job>/table-sketches/<name>/<version>.json`.
-_SKETCHES = "table-sketches"
+# `<job>/sketches/<kind directory>/<name>/<version>.json`.
+_SKETCHES = "sketches"
+
+# Spreadsheet record kinds the near-duplicate check compares, each only with its own kind.
+_SHEET_KINDS = ("table", "mapping")
 
 SheetHeaders = tuple[tuple[tuple[str, ...], ...], ...]
 
@@ -62,14 +65,16 @@ class BulkTable:
 
 @dataclass(frozen=True)
 class DuplicateTablePair:
-    """Two table records flagged as near-duplicates."""
+    """Two table records, or two mapping records, flagged as near-duplicates."""
 
+    kind: str
     left: str
     right: str
     overlap: float
 
     def to_dict(self) -> dict[str, object]:
         return {
+            "kind": self.kind,
             "left": self.left,
             "right": self.right,
             "overlap": round(self.overlap, 4),
@@ -78,6 +83,7 @@ class DuplicateTablePair:
 
 @dataclass(frozen=True)
 class _TableMeta:
+    kind: str
     record: str
     source_file: str
     rows: int
@@ -146,8 +152,6 @@ def normalized_row_hash(row: Mapping[str, Any]) -> int | None:
 
 def iter_table_rows(rows_path: Path) -> Iterator[dict[str, Any]]:
     """Stream table rows one JSONL line at a time without loading the file into memory."""
-    if not rows_path.is_file():
-        return
     with rows_path.open("r", encoding="utf-8") as handle:
         for line in handle:
             stripped = line.strip()
@@ -192,7 +196,8 @@ def sketch_overlap(left: frozenset[int], right: frozenset[int]) -> float:
 
 
 def _sketch_path(job_directory: Path, version: Path) -> Path:
-    return job_directory / _SKETCHES / version.parent.name / f"{version.name}.json"
+    kind_directory = version.parent.parent.name
+    return job_directory / _SKETCHES / kind_directory / version.parent.name / f"{version.name}.json"
 
 
 def _fingerprint(extracted: str, rows_path: Path) -> list[int | str]:
@@ -256,59 +261,87 @@ def table_sketch(job_directory: Path, version: Path, extracted: str) -> tuple[in
 
 
 def _load_table_metas(job_directory: Path) -> list[_TableMeta]:
-    records = Records(job_directory, KINDS["table"])
     metas: list[_TableMeta] = []
-    for version in records.all():
-        header = records.header(version)
-        metas.append(
-            _TableMeta(
-                record=str(header["cite"]),
-                source_file=_source_file(header),
-                rows=header["counts"]["rows"],
-                cells=header["counts"]["cells"],
-                headers=sheet_headers(header),
-                version=version,
-                extracted=str(header["extracted"]),
+    for kind in _SHEET_KINDS:
+        records = Records(job_directory, KINDS[kind])
+        for version in records.all():
+            header = records.header(version)
+            metas.append(
+                _TableMeta(
+                    kind=kind,
+                    record=str(header["cite"]),
+                    source_file=_source_file(header),
+                    rows=header["counts"]["rows"],
+                    cells=header["counts"]["cells"],
+                    headers=sheet_headers(header),
+                    version=version,
+                    extracted=str(header["extracted"]),
+                )
             )
-        )
     return metas
 
 
+def _first_columns(meta: _TableMeta) -> list[str]:
+    columns = next((row for sheet in meta.headers for row in sheet), ())
+    return list(columns[:_SKIPPED_COLUMNS_SHOWN])
+
+
 def _skipped_group(group: list[_TableMeta]) -> dict[str, object]:
-    columns = next((row for sheet in group[0].headers for row in sheet), ())
     return {
+        "kind": group[0].kind,
         "tables": len(group),
-        "columns": list(columns[:_SKIPPED_COLUMNS_SHOWN]),
+        "columns": _first_columns(group[0]),
         "reason": (
-            f"more than {TABLE_DUP_MAX_GROUP} tables share these headers, "
+            f"more than {TABLE_DUP_MAX_GROUP} records share these headers, "
             "so they were not compared pairwise"
         ),
+    }
+
+
+def _unreadable(meta: _TableMeta, error: Exception) -> dict[str, object]:
+    return {
+        "kind": meta.kind,
+        "tables": 1,
+        "columns": _first_columns(meta),
+        "record": meta.record,
+        "reason": f"its rows could not be read ({type(error).__name__}), so it was not compared",
     }
 
 
 def inspect_table_records(
     job_directory: Path,
 ) -> tuple[list[BulkTable], list[DuplicateTablePair], list[dict[str, object]]]:
-    """Find bulk table records, near-duplicate table record pairs, and header groups too large
-    to compare, in one job directory."""
+    """Find bulk table records, near-duplicate record pairs (table with table, mapping with
+    mapping), and records or header groups that could not be compared, in one job directory."""
     metas = _load_table_metas(job_directory)
     bulk = sorted(
         (
             BulkTable(meta.record, meta.source_file, meta.rows, meta.cells)
             for meta in metas
-            if is_bulk_row_count(meta.rows)
+            if meta.kind == "table" and is_bulk_row_count(meta.rows)
         ),
         key=lambda item: (-item.rows, item.record),
     )
 
-    by_headers: dict[SheetHeaders, list[_TableMeta]] = {}
+    by_headers: dict[tuple[str, SheetHeaders], list[_TableMeta]] = {}
     for meta in metas:
-        if meta.rows > 0 and any(meta.headers):
-            by_headers.setdefault(meta.headers, []).append(meta)
+        if meta.rows > 0:
+            by_headers.setdefault((meta.kind, meta.headers), []).append(meta)
 
-    hashes: dict[str, frozenset[int]] = {}
+    hashes: dict[str, frozenset[int] | None] = {}
     duplicates: list[DuplicateTablePair] = []
     skipped: list[dict[str, object]] = []
+
+    def hashes_of(meta: _TableMeta) -> frozenset[int] | None:
+        key = f"{meta.kind}:{meta.record}"
+        if key not in hashes:
+            try:
+                hashes[key] = frozenset(table_sketch(job_directory, meta.version, meta.extracted))
+            except (OSError, ValueError) as error:
+                hashes[key] = None
+                skipped.append(_unreadable(meta, error))
+        return hashes[key]
+
     for group in by_headers.values():
         if len(group) > TABLE_DUP_MAX_GROUP:
             skipped.append(_skipped_group(group))
@@ -318,17 +351,19 @@ def inspect_table_records(
             for right in ordered[i + 1 :]:
                 if not row_counts_within_tolerance(left.rows, right.rows):
                     continue
-                for meta in (left, right):
-                    if meta.record not in hashes:
-                        hashes[meta.record] = frozenset(
-                            table_sketch(job_directory, meta.version, meta.extracted)
-                        )
-                overlap = sketch_overlap(hashes[left.record], hashes[right.record])
+                left_hashes, right_hashes = hashes_of(left), hashes_of(right)
+                if left_hashes is None or right_hashes is None:
+                    continue
+                overlap = sketch_overlap(left_hashes, right_hashes)
                 if overlap >= TABLE_DUP_JACCARD_MIN:
-                    duplicates.append(DuplicateTablePair(left.record, right.record, overlap))
+                    duplicates.append(
+                        DuplicateTablePair(left.kind, left.record, right.record, overlap)
+                    )
 
     duplicates.sort(key=lambda pair: (-pair.overlap, pair.left, pair.right))
-    skipped.sort(key=lambda item: (-int(str(item["tables"])), str(item["columns"])))
+    skipped.sort(
+        key=lambda item: (-int(str(item["tables"])), str(item["kind"]), str(item["columns"]))
+    )
     return bulk, duplicates, skipped
 
 
