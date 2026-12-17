@@ -26,6 +26,7 @@ from hiveingest.registry import (
     is_credential,
 )
 from hiveingest.selection import SHEET_HANDLERS, extractable, sheet_extractable
+from hiveingest.sheets.guard import table_guard_summary
 
 # How many files a group names. The counts are always complete.
 LIST_LIMIT = 10
@@ -144,7 +145,9 @@ def _sheets(job: Job) -> dict[str, object]:
         cited.update(files)
         for version in records.all():
             header = records.header(version)
-            counts.update(header["counts"])
+            for key, value in header["counts"].items():
+                if isinstance(value, int) and not isinstance(value, bool):
+                    counts[key] += value
             for what, (found, total) in header["checked"].items():
                 held = checked.setdefault(what, [0, 0])
                 held[0] += found
@@ -203,6 +206,7 @@ def summarise(job: Job) -> dict[str, object]:
     families = Counter(str(e["family"]) for e in entries)
     mismatched = [e for e in entries if e["extension_mismatch"]]
     credentials = [e for e in entries if is_credential(e)]
+    table_guards = table_guard_summary(job.ledger_path.parent, limit=LIST_LIMIT)
     return {
         "job": job.record["job"],
         "folder": shown(job.record["root"]),
@@ -242,6 +246,8 @@ def summarise(job: Job) -> dict[str, object]:
         "diagrams": _diagrams(job),
         "bloat": _bloat(job),
         "sheets": _sheets(job),
+        "bulk_tables": table_guards["bulk_tables"],
+        "duplicate_tables": table_guards["duplicate_tables"],
         "placements": _placements(job),
         "ledger": shown(job.ledger_path),
     }

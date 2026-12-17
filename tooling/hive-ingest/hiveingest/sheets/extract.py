@@ -37,6 +37,7 @@ from hiveingest.selection import (
     waiting_for_a_sheet_reader,
 )
 from hiveingest.sheets import questions
+from hiveingest.sheets.guard import table_guard_summary
 from hiveingest.sheets.read import SheetError
 from hiveingest.sheets.record import MAPPING, Record, build
 from hiveingest.summary import LIST_LIMIT
@@ -220,7 +221,9 @@ def extract_sheets(store: JobStore, job_id: str, namespace: str | None = None,
                 listed.extend([e for e in record.elements if e["state"] == state][:wanting])
             masked.update(str(e["detector"]) for e in record.elements
                           if e["kind"] == ledger.MASKED)
-            counts.update(record.counts)
+            for key, value in record.counts.items():
+                if isinstance(value, int) and not isinstance(value, bool):
+                    counts[key] += value
             _add(checked, record.checked)
             kinds[identity.kind] += 1
             rows.append({
@@ -238,6 +241,7 @@ def extract_sheets(store: JobStore, job_id: str, namespace: str | None = None,
                   for e in job.entries if waiting_for_a_sheet_reader(e)]
         undecided = [{"path": shown(e["path"])} for e in job.entries
                      if waiting_for_a_sheet_decision(e)]
+        guards = table_guard_summary(directory, limit=LIST_LIMIT)
         return {
             "job": job_id,
             "left_out": listing(ledger.LEFT_OUT),
@@ -252,6 +256,8 @@ def extract_sheets(store: JobStore, job_id: str, namespace: str | None = None,
             "elements": {state: states[state] for state in ledger.ELEMENT_STATES},
             "masked": dict(sorted(masked.items())),
             "records": extraction.short(rows, "listed"),
+            "bulk_tables": guards["bulk_tables"],
+            "duplicate_tables": guards["duplicate_tables"],
             "not_extracted_yet": extraction.short(unread, "files"),
             "waiting_for_a_decision": extraction.short(undecided, "files"),
             "job_directory": shown(directory),

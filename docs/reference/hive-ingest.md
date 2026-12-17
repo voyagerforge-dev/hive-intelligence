@@ -51,7 +51,7 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 |---|---|
 | `extract <job> [paths...] [--namespace NS]` | Build document records (DOCX, PPTX, PDF, HTML, MD, TXT) with CriticMarkup tracked changes and keep-only bloat removal |
 | `restore <job> <element> --reason TEXT` | Restore a left-out boilerplate element back into its record |
-| `extract-sheets <job> [paths...] [--namespace NS]` | Build field-mapping records and table records from `.xlsx` and `.csv` files |
+| `extract-sheets <job> [paths...] [--namespace NS]` | Build field-mapping records and table records from `.xlsx` and `.csv` files; flags bulk and near-duplicate table records as non-blocking warnings |
 | `elements <job> <document> [--state STATE] [--offset N] [--limit N]` | Page elements (`recorded`, `left out`, `gap`) of one extracted record |
 | `diagrams <job> [paths...] [--namespace NS] [--reference PATH] [--[no-]flat-diagrams]` | Read VSDX, PPTX, EMF, WMF, and raster drawings/pictures into diagram records |
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | Page extracted shapes and pictures of a job |
@@ -103,6 +103,25 @@ that standing disagreement rules cover), `build-links`, `build-reference`, and `
 Every extracted element ends in one of three states: `recorded`, `left out`, or `gap`. Nothing is
 dropped silently. Boilerplate removal is **keep-only**: grey-zone passages stay in the record
 rather than escalating to an LLM, and any removed element can be brought back with `restore`.
+
+### Bulk and near-duplicate table guards
+
+Table extraction keeps every row and every cell, and runs the same content check as always. Two
+non-blocking warnings surface oversized dumps and near-duplicate tables in both `extract-sheets`
+and the `coverage` job summary (CLI and MCP output, alongside `placements.unplaced_documents`):
+
+- **Bulk table flag (`counts.bulk`, `bulk_tables`):** When a table record has more than `10,000`
+  total rows (`BULK_TABLE_ROWS`, matching `hive-serve`'s summary-only cap
+  `MAX_INDEXED_TABLE_ROWS`), `record.yaml` marks `counts.bulk: true` (`false` at `10,000` rows or
+  fewer). `bulk_tables` lists each flagged table's record id, `source_file`, `rows`, and `cells`.
+- **Near-duplicate table flag (`duplicate_tables`):** Two table records in the same job are flagged
+  as a pair when their sheet headers are equal, their total row counts are within `1%` (`0.01`),
+  and the Jaccard overlap of their sampled normalized row hashes is at least `0.95`. Detection
+  streams `rows.jsonl` line by line and samples only rows whose normalized row hash is divisible by
+  `100`, so a single added or removed row does not shift the sample and full tables are never held
+  in memory. `duplicate_tables` lists record id pairs (`left`, `right`) with their `overlap`.
+
+Neither flag blocks extraction, placement, or coverage, and neither drops any row or record.
 
 ### The two floors of a Jev answer
 
