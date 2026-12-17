@@ -224,18 +224,6 @@ class ContentCollector:
             self._last = now
         return self._cache
 
-    def describe(self):
-        """Declare metric families without sampling, so REGISTRY.register does not block startup."""
-        yield GaugeMetricFamily(
-            "hive_corpus_cards", "Hive cards on disk by product and regime facet",
-            labels=["product", "regime"])
-        yield GaugeMetricFamily(
-            "hive_corpus_db_objects",
-            "OKF database-object cards on disk by product (the on-demand tier, "
-            "excluded from hive_corpus_cards)", labels=["product"])
-        yield GaugeMetricFamily(
-            "hive_ledger_rows", "Hive ledger row counts by table", labels=["table"])
-
     def collect(self):
         data = self._samples()
         cards = GaugeMetricFamily(
