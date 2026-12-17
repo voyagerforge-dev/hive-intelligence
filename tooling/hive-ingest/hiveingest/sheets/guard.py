@@ -1,14 +1,15 @@
 """Bulk-table and near-duplicate table guards for extracted table records.
 
-Detection streams `rows.jsonl` one row at a time so large tables are never held in memory.
-Both checks only report warnings: they never block extraction or coverage and never drop a row
-or a record.
+Detection streams `rows.jsonl` one row at a time so large tables are never held in memory, and
+keeps a bounded bottom-k sketch of each table in a derived file beside the records, so a later
+summary compares sketches and does not read the rows again. Both checks only report warnings:
+they never block extraction or coverage and never drop a row or a record.
 """
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
-from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
@@ -22,11 +23,15 @@ from hiveingest.records import KINDS, ROWS, Records
 # `hive-serve` uses the same value as its summary-only cap, `MAX_INDEXED_TABLE_ROWS`.
 BULK_TABLE_ROWS = 10_000
 
-# Near-duplicate table thresholds: equal sheet headers, row counts within 1 percent, and
-# Jaccard overlap of sampled normalized row hashes (divisible by 100) at least 0.95.
+# Near-duplicate table thresholds: equal sheet headers, row counts within 1 percent, and overlap
+# of the bottom-k sketches of normalized row hashes at least 0.95.
 TABLE_DUP_ROW_DELTA = 0.01
 TABLE_DUP_JACCARD_MIN = 0.95
-TABLE_DUP_SAMPLE_MODULUS = 100
+TABLE_DUP_SKETCH_SIZE = 1_000
+
+# Derived sketches live in the job directory beside the record kinds, never inside a record:
+# `<job>/table-sketches/<name>/<version>.json`.
+_SKETCHES = "table-sketches"
 
 SheetHeaders = tuple[tuple[tuple[str, ...], ...], ...]
 
@@ -71,9 +76,8 @@ class _TableMeta:
     source_file: str
     rows: int
     cells: int
-    bulk: bool
     headers: SheetHeaders
-    rows_path: Path
+    version: Path
 
 
 def is_bulk_row_count(row_count: int) -> bool:
@@ -81,109 +85,31 @@ def is_bulk_row_count(row_count: int) -> bool:
     return row_count > BULK_TABLE_ROWS
 
 
-def _non_bool_int(value: object) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    return None
-
-
-def _table_row_count(header: Mapping[str, Any]) -> int:
-    """Total row count declared in `record.yaml`, without reading `rows.jsonl`."""
-    counts = header.get("counts")
-    header_rows = _non_bool_int(counts.get("rows")) if isinstance(counts, Mapping) else None
-    sheet_total = 0
-    sheets = header.get("sheets")
-    if isinstance(sheets, list):
-        for sheet in sheets:
-            if isinstance(sheet, Mapping):
-                raw = _non_bool_int(sheet.get("rows"))
-                if raw is not None and raw > 0:
-                    sheet_total += raw
-    if header_rows is not None and header_rows >= 0:
-        return max(header_rows, sheet_total)
-    return sheet_total
-
-
-def _table_cell_count(header: Mapping[str, Any]) -> int:
-    """Total cell count declared in `record.yaml`, without reading `rows.jsonl`."""
-    counts = header.get("counts")
-    header_cells = _non_bool_int(counts.get("cells")) if isinstance(counts, Mapping) else None
-    sheet_total = 0
-    sheets = header.get("sheets")
-    if isinstance(sheets, list):
-        for sheet in sheets:
-            if isinstance(sheet, Mapping):
-                raw = _non_bool_int(sheet.get("cells"))
-                if raw is not None and raw > 0:
-                    sheet_total += raw
-    if header_cells is not None and header_cells >= 0:
-        return max(header_cells, sheet_total)
-    return sheet_total
-
-
 def _source_file(header: Mapping[str, Any]) -> str:
-    source = header.get("source")
-    if isinstance(source, Mapping):
-        files = source.get("files")
-        if isinstance(files, list) and files:
-            return shown(str(files[0]))
-    return ""
-
-
-def _column_order(key: str) -> tuple[int, int, str]:
-    upper = key.strip().upper()
-    if upper.isalpha() and len(upper) <= 3:
-        return (0, len(upper), upper)
-    return (1, len(key), key)
-
-
-def _header_columns(entry: object) -> tuple[str, ...]:
-    if not isinstance(entry, Mapping):
-        return ()
-    cols = entry.get("columns")
-    if isinstance(cols, Mapping):
-        ordered = sorted(cols.items(), key=lambda pair: _column_order(str(pair[0])))
-        labels = tuple(" ".join(str(v).split()) for _, v in ordered)
-        return labels if any(labels) else ()
-    if isinstance(cols, list):
-        labels = tuple(" ".join(str(v).split()) for v in cols)
-        return labels if any(labels) else ()
-    return ()
+    return shown(str(header["source"]["files"][0]))
 
 
 def sheet_headers(header: Mapping[str, Any]) -> SheetHeaders:
-    """Ordered column headers of each sheet from `record.yaml`."""
-    sheets = header.get("sheets")
-    if not isinstance(sheets, list):
-        return ()
+    """Ordered column labels of each header row of each sheet, as `record.yaml` writes them."""
     per_sheet: list[tuple[tuple[str, ...], ...]] = []
-    for sheet in sheets:
-        if not isinstance(sheet, Mapping):
-            continue
-        raw_headers = sheet.get("headers")
-        if not isinstance(raw_headers, list) or not raw_headers:
-            per_sheet.append(())
-            continue
-        if all(isinstance(item, str) for item in raw_headers):
-            labels = tuple(" ".join(item.split()) for item in raw_headers)
-            per_sheet.append((labels,) if any(labels) else ())
-        else:
-            extracted = tuple(cols for item in raw_headers if (cols := _header_columns(item)))
-            per_sheet.append(extracted)
+    for sheet in header["sheets"]:
+        rows: list[tuple[str, ...]] = []
+        for entry in sheet["headers"]:
+            columns = entry["columns"]
+            ordered = sorted(columns, key=lambda letter: (len(letter), letter))
+            labels = tuple(" ".join(str(columns[letter]).split()) for letter in ordered)
+            if any(labels):
+                rows.append(labels)
+        per_sheet.append(tuple(rows))
     return tuple(per_sheet)
 
 
-def row_counts_within_tolerance(
-    left_rows: int,
-    right_rows: int,
-    *,
-    tolerance: float = TABLE_DUP_ROW_DELTA,
-) -> bool:
-    """Whether two positive row counts differ by at most `tolerance` (default 1 percent)."""
+def row_counts_within_tolerance(left_rows: int, right_rows: int) -> bool:
+    """Whether two positive row counts differ by at most `TABLE_DUP_ROW_DELTA` (1 percent)."""
     if left_rows <= 0 or right_rows <= 0:
         return False
     larger = max(left_rows, right_rows)
-    return Fraction(abs(left_rows - right_rows), larger) <= Fraction(str(tolerance))
+    return Fraction(abs(left_rows - right_rows), larger) <= Fraction(str(TABLE_DUP_ROW_DELTA))
 
 
 def normalized_row_hash(row: Mapping[str, Any]) -> int | None:
@@ -224,42 +150,79 @@ def iter_table_rows(rows_path: Path) -> Iterator[dict[str, Any]]:
                 yield parsed
 
 
-def sample_row_hashes(
-    rows: Iterable[Mapping[str, Any]],
-    *,
-    modulus: int = TABLE_DUP_SAMPLE_MODULUS,
-) -> tuple[Counter[int], int]:
-    """Stream `rows` and return `(sampled_hashes, data_rows)`.
+def sketch_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[int, ...]:
+    """Stream `rows` and return the sorted `TABLE_DUP_SKETCH_SIZE` smallest distinct row hashes.
 
-    Retains only rows whose normalized hash is divisible by `modulus`, bounding memory to roughly
-    `1 / modulus` of distinct rows.
+    A table with at most that many distinct rows keeps every row hash. Memory stays bounded by
+    the sketch size, however large the table is.
     """
-    if modulus < 1:
-        raise ValueError(f"sample modulus must be at least 1, got {modulus}")
-    sampled: Counter[int] = Counter()
-    data_rows = 0
+    largest_first: list[int] = []
+    held: set[int] = set()
     for row in rows:
         digest = normalized_row_hash(row)
-        if digest is None:
+        if digest is None or digest in held:
             continue
-        data_rows += 1
-        if digest % modulus == 0:
-            sampled[digest] += 1
-    return sampled, data_rows
+        if len(largest_first) < TABLE_DUP_SKETCH_SIZE:
+            heapq.heappush(largest_first, -digest)
+            held.add(digest)
+        elif digest < -largest_first[0]:
+            held.discard(-heapq.heapreplace(largest_first, -digest))
+            held.add(digest)
+    return tuple(sorted(held))
 
 
-def sample_jaccard(left: Counter[int], right: Counter[int]) -> float:
-    """Multiset Jaccard overlap `|A ∩ B| / |A ∪ B|` of two sampled row-hash counters.
+def sketch_overlap(left: tuple[int, ...], right: tuple[int, ...]) -> float:
+    """Share of the smallest hashes of the union of two sketches that both sketches hold.
 
-    Returns 0.0 when either sample is empty so tables without sampled rows never false-match.
+    Returns 0.0 when both sketches are empty, so tables without data rows never false-match.
     """
-    if not left or not right:
+    smallest = sorted(set(left) | set(right))[:TABLE_DUP_SKETCH_SIZE]
+    if not smallest:
         return 0.0
-    if len(left) > len(right):
-        left, right = right, left
-    inter = sum(min(count, right[digest]) for digest, count in left.items() if digest in right)
-    union = left.total() + right.total() - inter
-    return inter / union if union else 0.0
+    shared = set(left) & set(right)
+    return sum(digest in shared for digest in smallest) / len(smallest)
+
+
+def _sketch_path(job_directory: Path, version: Path) -> Path:
+    return job_directory / _SKETCHES / version.parent.name / f"{version.name}.json"
+
+
+def forget_sketch(job_directory: Path, version: Path) -> None:
+    """Drop the cached sketch of a record version that was just written again."""
+    _sketch_path(job_directory, version).unlink(missing_ok=True)
+
+
+def _cached_sketch(path: Path) -> tuple[int, ...] | None:
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(stored, dict) or stored.get("size") != TABLE_DUP_SKETCH_SIZE:
+        return None
+    hashes = stored.get("hashes")
+    if not isinstance(hashes, list) or len(hashes) > TABLE_DUP_SKETCH_SIZE:
+        return None
+    if not all(isinstance(h, int) and not isinstance(h, bool) for h in hashes):
+        return None
+    if hashes != sorted(set(hashes)):
+        return None
+    return tuple(hashes)
+
+
+def table_sketch(job_directory: Path, version: Path) -> tuple[int, ...]:
+    """The bottom-k sketch of one table record: the cached one, else built once from its rows."""
+    path = _sketch_path(job_directory, version)
+    cached = _cached_sketch(path)
+    if cached is not None:
+        return cached
+    sketch = sketch_rows(iter_table_rows(version / ROWS))
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staging = path.with_name(f".{path.name}.writing")
+    staging.write_text(
+        json.dumps({"size": TABLE_DUP_SKETCH_SIZE, "hashes": list(sketch)}), encoding="utf-8"
+    )
+    staging.replace(path)
+    return sketch
 
 
 def _load_table_metas(job_directory: Path) -> list[_TableMeta]:
@@ -267,20 +230,14 @@ def _load_table_metas(job_directory: Path) -> list[_TableMeta]:
     metas: list[_TableMeta] = []
     for version in records.all():
         header = records.header(version)
-        cite = str(header["cite"])
-        row_count = _table_row_count(header)
-        cell_count = _table_cell_count(header)
-        counts = header.get("counts")
-        marked = isinstance(counts, Mapping) and bool(counts.get("bulk"))
         metas.append(
             _TableMeta(
-                record=cite,
+                record=str(header["cite"]),
                 source_file=_source_file(header),
-                rows=row_count,
-                cells=cell_count,
-                bulk=marked or is_bulk_row_count(row_count),
+                rows=header["counts"]["rows"],
+                cells=header["counts"]["cells"],
                 headers=sheet_headers(header),
-                rows_path=version / ROWS,
+                version=version,
             )
         )
     return metas
@@ -288,23 +245,14 @@ def _load_table_metas(job_directory: Path) -> list[_TableMeta]:
 
 def inspect_table_records(
     job_directory: Path,
-    *,
-    row_delta: float = TABLE_DUP_ROW_DELTA,
-    min_overlap: float = TABLE_DUP_JACCARD_MIN,
-    sample_modulus: int = TABLE_DUP_SAMPLE_MODULUS,
 ) -> tuple[list[BulkTable], list[DuplicateTablePair]]:
     """Find bulk table records and near-duplicate table record pairs in one job directory."""
-    if not (0.0 < min_overlap <= 1.0):
-        raise ValueError(f"near-duplicate overlap threshold must be in (0, 1], got {min_overlap}")
-    if row_delta < 0.0:
-        raise ValueError(f"row-count tolerance must be non-negative, got {row_delta}")
-
     metas = _load_table_metas(job_directory)
     bulk = sorted(
         (
             BulkTable(meta.record, meta.source_file, meta.rows, meta.cells)
             for meta in metas
-            if meta.bulk
+            if is_bulk_row_count(meta.rows)
         ),
         key=lambda item: (-item.rows, item.record),
     )
@@ -314,29 +262,20 @@ def inspect_table_records(
         if meta.rows > 0 and any(meta.headers):
             by_headers.setdefault(meta.headers, []).append(meta)
 
-    candidate_pairs: list[tuple[_TableMeta, _TableMeta]] = []
-    to_sample: dict[str, _TableMeta] = {}
+    sketches: dict[str, tuple[int, ...]] = {}
+    duplicates: list[DuplicateTablePair] = []
     for group in by_headers.values():
-        if len(group) < 2:
-            continue
         ordered = sorted(group, key=lambda item: item.record)
         for i, left in enumerate(ordered):
             for right in ordered[i + 1 :]:
-                if row_counts_within_tolerance(left.rows, right.rows, tolerance=row_delta):
-                    candidate_pairs.append((left, right))
-                    to_sample[left.record] = left
-                    to_sample[right.record] = right
-
-    samples: dict[str, Counter[int]] = {
-        record_id: sample_row_hashes(iter_table_rows(meta.rows_path), modulus=sample_modulus)[0]
-        for record_id, meta in to_sample.items()
-    }
-
-    duplicates: list[DuplicateTablePair] = []
-    for left, right in candidate_pairs:
-        overlap = sample_jaccard(samples[left.record], samples[right.record])
-        if overlap >= min_overlap:
-            duplicates.append(DuplicateTablePair(left.record, right.record, overlap))
+                if not row_counts_within_tolerance(left.rows, right.rows):
+                    continue
+                for meta in (left, right):
+                    if meta.record not in sketches:
+                        sketches[meta.record] = table_sketch(job_directory, meta.version)
+                overlap = sketch_overlap(sketches[left.record], sketches[right.record])
+                if overlap >= TABLE_DUP_JACCARD_MIN:
+                    duplicates.append(DuplicateTablePair(left.record, right.record, overlap))
 
     duplicates.sort(key=lambda pair: (-pair.overlap, pair.left, pair.right))
     return bulk, duplicates
@@ -355,7 +294,7 @@ def table_guard_summary(job_directory: Path, *, limit: int = 10) -> dict[str, di
         "duplicate_tables": {
             "threshold": TABLE_DUP_JACCARD_MIN,
             "row_count_tolerance": TABLE_DUP_ROW_DELTA,
-            "sample_modulus": TABLE_DUP_SAMPLE_MODULUS,
+            "sketch_size": TABLE_DUP_SKETCH_SIZE,
             "count": len(duplicates),
             "pairs": [pair.to_dict() for pair in duplicates[:limit]],
             "not_listed": max(0, len(duplicates) - limit),

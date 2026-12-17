@@ -37,7 +37,7 @@ from hiveingest.selection import (
     waiting_for_a_sheet_reader,
 )
 from hiveingest.sheets import questions
-from hiveingest.sheets.guard import table_guard_summary
+from hiveingest.sheets.guard import forget_sketch, table_guard_summary
 from hiveingest.sheets.read import SheetError
 from hiveingest.sheets.record import MAPPING, Record, build
 from hiveingest.summary import LIST_LIMIT
@@ -131,11 +131,13 @@ def _write(records: Records, namespace: str, identity: Identity, files: Sequence
         "decisions": record.decisions,
         "counts": record.counts, "sheets": record.sheets, "notes": record.notes,
     }
-    return records.write(namespace, identity.name, identity.version, {
+    target = records.write(namespace, identity.name, identity.version, {
         store_files.RECORD: store_files.header_text(header),
         store_files.ROWS: store_files.lines(record.rows),
         store_files.LEDGER: store_files.lines(record.elements),
     })
+    forget_sketch(records.job, target)
+    return target
 
 
 def _add(totals: dict[str, list[int]], checked: dict[str, list[int]]) -> None:

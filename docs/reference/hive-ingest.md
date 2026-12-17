@@ -116,10 +116,18 @@ and the `coverage` job summary (CLI and MCP output, alongside `placements.unplac
   fewer). `bulk_tables` lists each flagged table's record id, `source_file`, `rows`, and `cells`.
 - **Near-duplicate table flag (`duplicate_tables`):** Two table records in the same job are flagged
   as a pair when their sheet headers are equal, their total row counts are within `1%` (`0.01`),
-  and the Jaccard overlap of their sampled normalized row hashes is at least `0.95`. Detection
-  streams `rows.jsonl` line by line and samples only rows whose normalized row hash is divisible by
-  `100`, so a single added or removed row does not shift the sample and full tables are never held
-  in memory. `duplicate_tables` lists record id pairs (`left`, `right`) with their `overlap`.
+  and the overlap of their bottom-k sketches of normalized row hashes is at least `0.95`. The
+  sketch of a table is its `1,000` smallest distinct row hashes (`sketch_size`), built by streaming
+  `rows.jsonl` line by line, so a full table is never held in memory. A table with at most `1,000`
+  distinct rows keeps every row hash, so its comparison is exact. To compare two sketches, take the
+  `1,000` smallest hashes of their union and measure the share that both sketches hold. A single
+  added or removed row does not shift any other row's hash. `duplicate_tables` lists record id
+  pairs (`left`, `right`) with their `overlap`.
+- **Sketch cache:** Each sketch is built once and kept in the job directory, at
+  `table-sketches/<name>/<version>.json`. It is a derived file that never enters a record, so the
+  published record is unchanged. Later `coverage`, `scan` and `extract-sheets` calls read the cached
+  sketches and the `record.yaml` headers, and not `rows.jsonl`. A missing or corrupt cache file is
+  rebuilt from the rows, and writing a record again drops its cached sketch.
 
 Neither flag blocks extraction, placement, or coverage, and neither drops any row or record.
 

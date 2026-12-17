@@ -5,6 +5,7 @@ import json
 import tracemalloc
 from pathlib import Path
 
+import pytest
 import yaml
 
 from hiveingest import records as store_files
@@ -16,15 +17,15 @@ from hiveingest.sheets.guard import (
     BULK_TABLE_ROWS,
     TABLE_DUP_JACCARD_MIN,
     TABLE_DUP_ROW_DELTA,
-    TABLE_DUP_SAMPLE_MODULUS,
+    TABLE_DUP_SKETCH_SIZE,
     inspect_table_records,
     normalized_row_hash,
     row_counts_within_tolerance,
-    sample_row_hashes,
+    sketch_rows,
     table_guard_summary,
 )
 from hiveingest.sheets.record import build
-from hiveingest.summary import coverage
+from hiveingest.summary import LIST_LIMIT, coverage
 from tests import builders as b
 from tests import xlsxbuild as x
 from tests.test_server import drive
@@ -53,7 +54,6 @@ def _write_synthetic_table_record(
     prefix: str,
     extra_first_row: dict[str, str] | None = None,
     sha256: str = "a" * 64,
-    bulk: bool | None = None,
 ) -> Path:
     """Write a synthetic table record directly to disk without holding all rows in a list."""
     target = job_dir / "tables" / name / version
@@ -73,7 +73,7 @@ def _write_synthetic_table_record(
         "pairs_not_applicable": 0,
         "title_rows": 0,
         "open_questions": 0,
-        "bulk": (row_count > BULK_TABLE_ROWS) if bulk is None else bulk,
+        "bulk": row_count > BULK_TABLE_ROWS,
     }
     record_yaml = {
         "type": "table-record",
@@ -161,20 +161,6 @@ def _write_synthetic_table_record(
         encoding="utf-8",
     )
     return target
-
-
-def _find_divisible_extra_row() -> dict[str, str]:
-    """Deterministically find a synthetic row whose normalized hash is divisible by 100."""
-    for idx in range(10_000):
-        candidate = {
-            "Code": f"extra-{idx:05d}",
-            "Name": f"Added Row {idx}",
-            "Amount": str(idx),
-        }
-        digest = normalized_row_hash({"kind": "row", "fields": candidate})
-        if digest is not None and digest % TABLE_DUP_SAMPLE_MODULUS == 0:
-            return candidate
-    raise AssertionError("expected a synthetic row divisible by 100")
 
 
 # -- bulk flag boundary -------------------------------------------------------------------------
@@ -283,7 +269,7 @@ def test_near_duplicate_exact_copy_matches(tmp_path):
     dups = extracted["duplicate_tables"]
     assert dups["threshold"] == TABLE_DUP_JACCARD_MIN
     assert dups["row_count_tolerance"] == TABLE_DUP_ROW_DELTA
-    assert dups["sample_modulus"] == TABLE_DUP_SAMPLE_MODULUS
+    assert dups["sketch_size"] == TABLE_DUP_SKETCH_SIZE
     assert dups["count"] == 1
     assert dups["not_listed"] == 0
     (pair,) = dups["pairs"]
@@ -296,11 +282,9 @@ def test_near_duplicate_exact_copy_matches(tmp_path):
 def test_near_duplicate_copy_with_one_row_added_matches(tmp_path):
     store = JobStore(tmp_path / "jobs")
     folder = tmp_path / "in"
-    extra = _find_divisible_extra_row()
-    extra_line = f"{extra['Code']},{extra['Name']},{extra['Amount']}"
+    extra_line = "extra-00000,Added Row 0,0"
 
-    # Insert the extra row at the top so every existing row shifts its row number by +1, and
-    # pick an added row whose hash is itself divisible by 100 so the sample changes by 1.
+    # Insert the extra row at the top so every existing row shifts its row number by +1.
     b.write(folder / "ledger-base.csv", _csv_bytes(3_000, prefix="entry"))
     b.write(folder / "ledger-plus-one.csv", _csv_bytes(3_000, prefix="entry", extra_top=extra_line))
     _pin_csv_as_table(folder)
@@ -314,7 +298,7 @@ def test_near_duplicate_copy_with_one_row_added_matches(tmp_path):
     (pair,) = dups["pairs"]
     assert pair["left"].startswith("acme/table/ledger-base@")
     assert pair["right"].startswith("acme/table/ledger-plus-one@")
-    assert TABLE_DUP_JACCARD_MIN <= pair["overlap"] < 1.0
+    assert TABLE_DUP_JACCARD_MIN <= pair["overlap"] <= 1.0
     assert coverage(store, job)["duplicate_tables"] == dups
 
 
@@ -386,7 +370,7 @@ def test_row_count_tolerance_and_non_matching_guards(tmp_path):
         job_dir, "d-nohdr-2", "v1", source_file="d2.csv",
         headers=[], row_count=3_000, prefix="plain", sha256="5" * 64,
     )
-    # Small tables with different data and empty samples -> no false positive.
+    # Small tables with different data -> no false positive.
     _write_synthetic_table_record(
         job_dir, "e-tiny-1", "v1", source_file="e1.csv",
         headers=["Code", "Label", "Score"], row_count=5, prefix="tinyalpha", sha256="6" * 64,
@@ -458,7 +442,7 @@ def test_detection_streams_rows_without_holding_full_table_in_memory(tmp_path, m
     assert peak_bytes < total_jsonl_bytes // 4
 
 
-def test_sample_row_hashes_streams_generator_and_bounds_sample():
+def test_sketch_rows_streams_generator_and_keeps_the_smallest_distinct_hashes():
     def stream_rows():
         yield {"kind": "header", "fields": {"A": "ID", "B": "Name", "C": "Amount"}}
         for idx in range(10_000):
@@ -466,11 +450,152 @@ def test_sample_row_hashes_streams_generator_and_bounds_sample():
                 "kind": "row",
                 "fields": {"ID": f"id-{idx:06d}", "Name": f"Row {idx}", "Amount": str(idx)},
             }
+        yield {"kind": "row", "fields": {"ID": "id-000007", "Name": "Row 7", "Amount": "7"}}
 
-    sampled, data_rows = sample_row_hashes(stream_rows())
-    assert data_rows == 10_000
-    assert 40 <= sampled.total() <= 200
-    assert all(digest % TABLE_DUP_SAMPLE_MODULUS == 0 for digest in sampled)
+    expected = sorted(
+        {digest for row in stream_rows() if (digest := normalized_row_hash(row)) is not None}
+    )[:TABLE_DUP_SKETCH_SIZE]
+    assert len(expected) == TABLE_DUP_SKETCH_SIZE
+    assert sketch_rows(stream_rows()) == tuple(expected)
+
+
+def test_sketch_rows_keeps_every_row_of_a_small_table():
+    rows = [{"kind": "row", "fields": {"ID": f"id-{idx}"}} for idx in range(20)]
+    assert len(sketch_rows(rows)) == 20
+
+
+# -- small and large near-duplicates ------------------------------------------------------------
+
+def _guard_pair(
+    tmp_path: Path,
+    left_rows: int,
+    right_rows: int,
+    *,
+    left_prefix: str = "same",
+    right_prefix: str = "same",
+    right_extra_first_row: dict[str, str] | None = None,
+):
+    job_dir = tmp_path / "job"
+    headers = ["ID", "Name", "Amount"]
+    _write_synthetic_table_record(
+        job_dir, "left", "v1", source_file="left.csv", headers=headers, row_count=left_rows,
+        prefix=left_prefix, sha256="1" * 64,
+    )
+    _write_synthetic_table_record(
+        job_dir, "right", "v1", source_file="right.csv", headers=headers, row_count=right_rows,
+        prefix=right_prefix, extra_first_row=right_extra_first_row, sha256="2" * 64,
+    )
+    return inspect_table_records(job_dir)[1]
+
+
+def test_identical_small_tables_match(tmp_path):
+    dups = _guard_pair(tmp_path, 20, 20)
+    assert [pair.overlap for pair in dups] == [1.0]
+
+
+def test_small_table_with_one_row_added_matches(tmp_path):
+    extra = {"ID": "inserted-0", "Name": "Inserted", "Amount": "99"}
+    dups = _guard_pair(tmp_path, 200, 201, right_extra_first_row=extra)
+    # 199 shared data rows out of 200 distinct rows: every row hash is kept, so the overlap is exact.
+    assert [pair.overlap for pair in dups] == [pytest.approx(199 / 200)]
+
+
+def test_small_tables_with_equal_headers_and_different_data_do_not_match(tmp_path):
+    assert _guard_pair(tmp_path, 50, 50, left_prefix="alpha", right_prefix="beta") == []
+
+
+def test_large_identical_tables_match(tmp_path):
+    dups = _guard_pair(tmp_path, 5_000, 5_000)
+    assert [pair.overlap for pair in dups] == [1.0]
+
+
+# -- sketch cache -------------------------------------------------------------------------------
+
+def _forbid_opening(monkeypatch, *rows_paths: Path) -> None:
+    forbidden = {p.resolve() for p in rows_paths}
+    original_open = Path.open
+
+    def guarded_open(self: Path, *args, **kwargs):
+        if self.resolve() in forbidden:
+            raise AssertionError(f"{self} must not be opened: its sketch is cached")
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guarded_open)
+
+
+def _two_similar_tables(job_dir: Path) -> tuple[Path, Path]:
+    left = _write_synthetic_table_record(
+        job_dir, "left", "v1", source_file="left.csv", headers=["ID", "Name", "Amount"],
+        row_count=300, prefix="same", sha256="1" * 64,
+    )
+    right = _write_synthetic_table_record(
+        job_dir, "right", "v1", source_file="right.csv", headers=["ID", "Name", "Amount"],
+        row_count=300, prefix="same", sha256="2" * 64,
+    )
+    return left, right
+
+
+def test_second_summary_reads_cached_sketches_and_not_rows(tmp_path, monkeypatch):
+    job_dir = tmp_path / "job"
+    left, right = _two_similar_tables(job_dir)
+
+    first = table_guard_summary(job_dir)
+    assert first["duplicate_tables"]["count"] == 1
+
+    _forbid_opening(monkeypatch, left / "rows.jsonl", right / "rows.jsonl")
+    assert table_guard_summary(job_dir) == first
+
+
+def test_sketch_cache_stays_outside_the_record(tmp_path):
+    job_dir = tmp_path / "job"
+    left, right = _two_similar_tables(job_dir)
+    before = {p.name for p in left.iterdir()}
+
+    table_guard_summary(job_dir)
+
+    assert {p.name for p in left.iterdir()} == before
+    assert {p.name for p in right.iterdir()} == before
+    assert sorted(p.relative_to(job_dir).as_posix() for p in (job_dir / "table-sketches").rglob("*.json")) == [
+        "table-sketches/left/v1.json",
+        "table-sketches/right/v1.json",
+    ]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["not json", "[]", '{"size": 1000, "hashes": ["x"]}', '{"size": 1000, "hashes": [3, 1]}',
+     '{"size": 7, "hashes": [1]}'],
+)
+def test_corrupt_sketch_cache_is_rebuilt(tmp_path, damage):
+    job_dir = tmp_path / "job"
+    _two_similar_tables(job_dir)
+    first = table_guard_summary(job_dir)
+    cache = job_dir / "table-sketches" / "left" / "v1.json"
+    good = cache.read_text(encoding="utf-8")
+    cache.write_text(damage, encoding="utf-8")
+
+    assert table_guard_summary(job_dir) == first
+    assert json.loads(cache.read_text(encoding="utf-8")) == json.loads(good)
+
+
+def test_guard_summary_after_extraction_does_not_reread_rows(tmp_path, monkeypatch):
+    store = JobStore(tmp_path / "jobs")
+    folder = tmp_path / "in"
+    payload = _csv_bytes(3_000, prefix="cached")
+    b.write(folder / "first.csv", payload)
+    b.write(folder / "second.csv", payload.replace(b"\n", b"\r\n"))
+    _pin_csv_as_table(folder)
+
+    job = scan_folder(folder, store)["job"]
+    extracted = extract_sheets(store, job, namespace="acme")
+    assert extracted["duplicate_tables"]["count"] == 1
+
+    rows_files = list((store.directory / job / "tables").rglob("rows.jsonl"))
+    assert len(rows_files) == 2
+    _forbid_opening(monkeypatch, *rows_files)
+    summary = table_guard_summary(store.directory / job, limit=LIST_LIMIT)
+    assert summary["duplicate_tables"] == extracted["duplicate_tables"]
+    assert summary["bulk_tables"] == extracted["bulk_tables"]
 
 
 def test_solo_table_never_opens_rows_jsonl(tmp_path, monkeypatch):
