@@ -29,7 +29,7 @@ See [Configuration](../reference/configuration.md#hive-serve) for all settings.
 
 A deployment lives in your own repository beside your corpus. Copy `tooling/hive-serve/deploy/compose.example.yml` and
 `tooling/hive-serve/.env.example` into it, mount your corpus read-only, and build from source or
-pin `vf-hive-serve==0.11.2` from PyPI. See [Configuration](../reference/configuration.md#hive-serve)
+pin `vf-hive-serve==0.11.3` from PyPI. See [Configuration](../reference/configuration.md#hive-serve)
 for each setting.
 
 ```mermaid

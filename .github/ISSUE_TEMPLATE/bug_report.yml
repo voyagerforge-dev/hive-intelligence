@@ -38,7 +38,7 @@ body:
     attributes:
       label: Version
       description: The engine version, or the commit if you are running from source.
-      placeholder: "0.11.2"
+      placeholder: "0.11.3"
     validations:
       required: true
 
