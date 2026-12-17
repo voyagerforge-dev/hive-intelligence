@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 from secrets import compare_digest
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 
 import psycopg
@@ -19,16 +19,17 @@ from mcp.server.mcpserver import (
     MCPServer,
     Resolve,
 )
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ClientCapabilities, InitializeRequest, ToolAnnotations
-from pydantic import BaseModel, StrictBool, ValidationError
+from pydantic import BaseModel, StrictBool, ValidationError, WithJsonSchema
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .cards import parse_draft
+from .cards import Draft, parse_draft
 from .config import Settings
 from .db import Identity, ProjectUnavailable, Store
 from .legacy import LegacyNotes
@@ -50,6 +51,24 @@ class ConfirmReview(BaseModel):
 class PreflightRefusal(BaseModel):
     """A decision the store refuses before any prompt; the tool returns its words as the reply."""
     error: str
+
+
+class ConfirmSubmit(BaseModel):
+    confirm: StrictBool
+
+
+# The words reviewers read in the decline-reason picker, in the order the review skill names
+# them. Indexing by every Reason makes a reason added in review.py fail at import, not render
+# as a bare identifier.
+DECLINE_LABELS = {"already_known": "Already known", "not_correct": "Not correct",
+                  "too_vague": "Too vague", "not_for_the_hive": "Not for the Hive"}
+
+
+class DeclineReason(BaseModel):
+    reason: Annotated[Reason, WithJsonSchema({
+        "type": "string", "title": "Decline reason",
+        "oneOf": [{"const": reason, "title": DECLINE_LABELS[reason]} for reason in get_args(Reason)],
+    })]
 
 
 class ReviewTransport:
@@ -195,15 +214,41 @@ def build_mcp(settings: Settings, store: Store) -> MCPServer:
     )
     legacy = LegacyNotes(store, settings)
 
+    def fileable(user: Identity, card: str, original_words: str) -> Draft:
+        if not original_words.strip() or len(original_words) > 64_000 or "\x00" in original_words:
+            raise ValueError("Provide the person's own words (at most 64000 characters).")
+        draft = parse_draft(card, subject=user.subject)
+        store.require_project(user, draft.project)
+        return draft
+
+    def confirm_submit(card: str, original_words: str, ctx: Context) -> Elicit[ConfirmSubmit] | ConfirmSubmit:
+        """Ask the person to confirm filing before a draft is created.
+
+        A draft that cannot be filed is not offered for confirmation; the tool body reports why.
+        The answer here is then never read, because the body runs the same checks first.
+        """
+        if not _supports_form(ctx.client_capabilities):
+            return ConfirmSubmit(confirm=True)
+        try:
+            draft = fileable(_caller(ctx)[0], card, original_words)
+        except (ValueError, psycopg.Error):
+            return ConfirmSubmit(confirm=False)
+        # The parser holds each of these to one printable line. The card body and the
+        # person's own words never go into this prompt.
+        return Elicit(f"File this card in Hive Notes for review?\nProject: {draft.project}\n"
+                      f"Type: {draft.proposed_type}\nTitle: {draft.title}", ConfirmSubmit)
+
     @mcp.tool(title="Submit Card", annotations=_annotations("Submit Card", read=False))
-    def submit_card(card: str, original_words: str, ctx: Context) -> dict:
+    def submit_card(card: str, original_words: str, ctx: Context,
+                    answer: Annotated[ElicitationResult[ConfirmSubmit], Resolve(confirm_submit)]) -> dict:
         """File the confirmed draft in Hive card format and keep the person's own words locally.
         Files one new draft per call. Nothing is approved, checked or published."""
         user, author = _caller(ctx)
         try:
-            if not original_words.strip() or len(original_words) > 64_000 or "\x00" in original_words:
-                raise ValueError("Provide the person's own words (at most 64000 characters).")
-            draft = parse_draft(card, subject=user.subject)
+            draft = fileable(user, card, original_words)
+            if _supports_form(ctx.client_capabilities) and not (
+                    isinstance(answer, AcceptedElicitation) and answer.data.confirm):
+                return {"error": "Card not confirmed. Nothing was filed."}
             card_id = store.file_draft(user, draft, original_words, display_author=author)
         except ValueError as error:
             return {"error": str(error)}
@@ -316,20 +361,53 @@ def build_mcp(settings: Settings, store: Store) -> MCPServer:
         if "error" in preflight:
             return PreflightRefusal(error=preflight["error"])
         # Only fixed tool values go into this prompt. Never include card text in it.
-        lines = [f"{e.action}: {e.card_id}" + (f" ({e.reason})" if e.reason else "")
+        lines = [f"{e.action}: {e.card_id}" + (f" ({DECLINE_LABELS[e.reason]})" if e.reason else "")
                  + (f", replace {e.replaces}" if e.replaces else "")
                  + (f", project {e.project}" if e.project else "") + (f", type {e.type}" if e.type else "")
                  + (f", product {e.product}" if e.product else "")
                  + (", clear private data finding" if e.wrong_findings else "") for e in entries]
         return Elicit("Confirm these exact Hive changes:\n" + "\n".join(lines), ConfirmReview)
 
-    async def confirm_decide(card_id: Id, version: Version, action: Action, ctx: Context,
-                             reason: Reason | None = None, project: Project | None = None,
-                             type: Type | None = None, product: Project | None = None,
-                             replaces: Target | Literal[""] | None = None,
-                             wrong_findings: Wrong | None = None) -> Elicit[ConfirmReview] | ConfirmReview | PreflightRefusal:
-        return await confirm_decisions(ctx, [Decision(card_id=card_id, version=version, action=action, reason=reason,
-            project=project, type=type, product=product, replaces=replaces, wrong_findings=wrong_findings)], batch=False)
+    async def requested(card_id: Id, version: Version, action: Action,
+                        reason: Reason | None = None, project: Project | None = None,
+                        type: Type | None = None, product: Project | None = None,
+                        replaces: Target | Literal[""] | None = None,
+                        wrong_findings: Wrong | None = None) -> Decision:
+        return Decision(card_id=card_id, version=version, action=action, reason=reason, project=project,
+                        type=type, product=product, replaces=replaces, wrong_findings=wrong_findings)
+
+    async def choose_reason(entry: Annotated[Decision, Resolve(requested)],
+                            ctx: Context) -> Elicit[DeclineReason] | None:
+        """Ask for the reason of a decline that names none. None means there is nothing to ask.
+
+        A client without form elicitation is not asked, so the store refuses the decline as before.
+        """
+        if entry.action != "decline" or entry.reason is not None or not _supports_form(ctx.client_capabilities):
+            return None
+        # For one card the store does not read which reason a decline gives, so a stand-in
+        # reason checks that this decline can be recorded before the reviewer picks one. The
+        # confirmation checks again with the reason actually picked.
+        stand_in = entry.model_copy(update={"reason": get_args(Reason)[0]})
+        preflight = await run(review.decisions, _caller(ctx)[0], [stand_in], None)
+        if "error" in preflight:
+            raise ToolError(preflight["error"])
+        # Only the card ID goes into this prompt. Never include card text in it.
+        return Elicit(f"Choose why to decline card {entry.card_id}.", DeclineReason)
+
+    async def reasoned(entry: Annotated[Decision, Resolve(requested)],
+                       chosen: Annotated[ElicitationResult[DeclineReason], Resolve(choose_reason)]) -> Decision | None:
+        """The decision to record, with any picked reason. None when the reviewer picked none."""
+        if not isinstance(chosen, AcceptedElicitation):
+            return None
+        if isinstance(chosen.data, DeclineReason):
+            return entry.model_copy(update={"reason": chosen.data.reason})
+        return entry
+
+    async def confirm_decide(entry: Annotated[Decision | None, Resolve(reasoned)],
+                             ctx: Context) -> Elicit[ConfirmReview] | ConfirmReview | PreflightRefusal:
+        if entry is None:
+            return ConfirmReview(confirm=False)
+        return await confirm_decisions(ctx, [entry], batch=False)
 
     async def confirm_batch(decisions: list[Decision], ctx: Context) -> Elicit[ConfirmReview] | ConfirmReview | PreflightRefusal:
         return await confirm_decisions(ctx, decisions, batch=True)
@@ -348,14 +426,16 @@ def build_mcp(settings: Settings, store: Store) -> MCPServer:
 
     @mcp.tool(annotations=_annotations("Decide", read=False, destructive=True))
     async def decide(card_id: Id, version: Version, action: Action, ctx: Context,
+                     entry: Annotated[Decision | None, Resolve(reasoned)],
                      answer: Annotated[ElicitationResult[ConfirmReview], Resolve(confirm_decide)],
                      reason: Reason | None = None, project: Project | None = None,
                      type: Type | None = None, product: Project | None = None,
                      replaces: Target | Literal[""] | None = None, wrong_findings: Wrong | None = None) -> dict:
-        """Record the reviewer's named decision. Use change without approval to edit defaults."""
-        return await decide_exact(ctx, [Decision(card_id=card_id, version=version, action=action, reason=reason,
-            project=project, type=type, product=product, replaces=replaces, wrong_findings=wrong_findings)],
-            answer, batch=False)
+        """Record the reviewer's named decision. Use change without approval to edit defaults.
+        A decline without a reason asks the reviewer to pick one where the assistant can show a form."""
+        if entry is None:
+            return {"error": "Decision not confirmed. Nothing changed."}
+        return await decide_exact(ctx, [entry], answer, batch=False)
 
     @mcp.tool(annotations=_annotations("Decide Batch", read=False, destructive=True))
     async def decide_batch(decisions: list[Decision], ctx: Context,

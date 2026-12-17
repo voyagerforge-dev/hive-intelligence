@@ -63,7 +63,7 @@ Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disa
 | Tool | Purpose |
 |---|---|
 | `get_project_state(project?)` | List accessible projects, or list current notes and reusable topics for one project |
-| `submit_card(card, original_words)` | File a confirmed OKF draft Markdown card while storing original words separately |
+| `submit_card(card, original_words)` | File a confirmed OKF draft Markdown card while storing original words separately; asks to confirm project, type and title in a form where the assistant can show one |
 | `list_my_cards(project?, limit?)` | List the signed-in caller's own cards, states, and any decline reasons |
 | `submit_memory_promotion(...)` | Legacy connector contract: file a project-scoped memory draft into Notes |
 | `submit_correction(...)` | Legacy connector contract: file a shared-knowledge correction via `HIVE_APP_LEGACY_CORRECTION_PROJECTS` |
@@ -76,14 +76,18 @@ Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disa
 | `my_review_tasks()` | Count waiting tasks, clarifications, and recent decisions (returns no card text or tokens) |
 | `list_review_tasks(project?, level?, limit?)` | List exact review tasks in reviewer scope by rule check and age |
 | `get_review_card(card_id)` | Open one eligible card with defaults, evidence, approval trail, and 24-hour reviewer-bound version token |
-| `decide(...)` | Record a named decision (`approve`, `approve_and_replace`, `change`, `decline`) against an exact version token |
+| `decide(...)` | Record a named decision (`approve`, `approve_and_replace`, `change`, `decline`) against an exact version token; a decline without a reason asks for one in a form |
 | `decide_batch(decisions)` | Record a batch of at most 25 exact cards at one level (never by filter) |
 | `undo_decision(decision_id)` | Retract a decision or batch during its two-minute hold window |
 | `record_clarification(card_id, version, asked)` | Record which submitter IDs were asked for clarification (never sends email) |
 
-`decide` and `decide_batch` ask the reviewer to confirm the exact change in the assistant when the client supports form
-elicitation (MCP 2026-07-28 in-request, or 2025-11-25 over a stateful session). A decline or an unanswered prompt records nothing.
-A client without form elicitation records the decision under the enforced-rules path, as before.
+**In-chat forms.** Where the assistant declares form elicitation, on the 2026-07-28 protocol or
+the 2025-11-25 one, the person answers in a form before anything is written: `decide` and
+`decide_batch` read back the exact changes to confirm, a `decline` without a reason first offers
+the four reasons, and `submit_card` shows the project, type and title to confirm. A form carries
+only those fixed values and card IDs, never card text or the person's own words. Declining a
+form changes nothing. An assistant without forms is not asked, and the server enforces the same
+rules, so a decline without a reason is refused there.
 
 A reviewer can decide a given card at one level only. Scheduled prompts should pre-approve only
 `my_review_tasks` and `list_review_tasks`, never `get_review_card` or any write/decision tool.

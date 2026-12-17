@@ -160,6 +160,10 @@ class Store:
                 "VALUES (%s, %s, %s, %s)", (slug, name, hive_name, sign_in_group)
             )
 
+    def require_project(self, identity: Identity, project: str) -> None:
+        with self.scope(identity) as conn:
+            self._require_project(conn, project)
+
     @staticmethod
     def _require_project(conn: Connection[DictRow], project: str) -> None:
         if conn.execute("SELECT 1 FROM hive_app.projects WHERE slug = %s", (project,)
