@@ -60,6 +60,61 @@ removal waits until `hive-ingest` both extracts legacy `.doc`, `.xls`, and `.ppt
 replaces `hive-prep` in a scripted run without an assistant session. Removal is complete when
 each package and its release entries are deleted in a future release.
 
+## Watched, not planned
+
+Hive tracks these Model Context Protocol (MCP) features but does not build them. Each item names
+the condition that would make it worth building. A met condition reopens the question in a pull
+request; it does not approve the work. Hive keeps working for MCP clients that support none of them.
+
+### MCP Tasks extension
+
+The [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview)
+(`io.modelcontextprotocol/tasks`) lets a tool call return at once and finish later, while the
+client polls for the result. No release of the official Python SDK, `mcp`, which every Hive
+package uses, implements it ([python-sdk#2806](https://github.com/modelcontextprotocol/python-sdk/issues/2806)).
+Hive does not need it yet. `hive-serve` and the Hive App connector answer within one request. The
+slow `hive-ingest` tools run locally, and its document and spreadsheet extraction tools skip files
+that already have a record, so repeating an interrupted call continues the job.
+
+Revisit when both hold:
+
+- A Hive MCP tool cannot finish within one request and cannot be repeated safely after an
+  interruption.
+- A released `mcp` version implements the extension, and Hive's packages can depend on it.
+
+### URL-mode elicitation
+
+[URL-mode elicitation](https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation)
+sends a person to a web page outside the chat to finish a step, where form mode asks inside the
+chat. The Hive App connector already uses form mode to confirm review decisions. Hive has no use
+for URL mode today: the Hive App's web pages record no review decision, and Hive never acts on
+another service under a person's own account. The specification forbids URL mode for a server's
+own sign-in, so it is not a route for connector authorization.
+
+Revisit when either holds:
+
+- Hive adds a signed-in web page where a person confirms an action outside the chat, such as
+  inspecting a sensitive card before approving it.
+- Hive needs a person to link an account on another service, such as filing a change there under
+  that person's own sign-in.
+
+### File uploads and downloads
+
+The [file uploads and downloads extension](https://github.com/modelcontextprotocol/experimental-ext-file-uploads)
+(`io.modelcontextprotocol/files`) moves file bytes between a client and a tool outside the model's
+context. It is an experimental draft with breaking changes expected, proposed as
+[SEP-3635](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/3635) but not
+accepted, and no `mcp` release implements it. Hive has two later uses for it: attaching source
+files to a note filed through the Hive App connector without passing them through the model, and
+delivering a record too large for a tool result as a download. An upload route also needs a
+custody rule first: where uploaded source files are kept and who can read them.
+
+Revisit when all hold:
+
+- The extension's specification enhancement proposal (SEP) is accepted.
+- A released `mcp` version implements it.
+- At least two widely used MCP clients support it outside a beta.
+
 ## Deliberately not planned
 
 - **No vector index or embedding model at serving time:** Deterministic recall is the core design.
