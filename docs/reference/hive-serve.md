@@ -17,6 +17,9 @@ python -m hiveserve.calibrate <qa-set> [--records FILE | --replay FILE]
 
 `hiveserve serve` selects transport from `--http`, `--stdio`, or `TRANSPORT` (default `stdio`).
 `--http` serves both REST routes and Streamable HTTP MCP at `/mcp`.
+At startup, the server warms the database-object index, the concept index, and shared
+(`RECORDS_DIR`) record manifests in background daemon threads without delaying startup or
+`/healthz`; client-scoped record manifests are built on demand rather than warmed.
 
 ## REST
 

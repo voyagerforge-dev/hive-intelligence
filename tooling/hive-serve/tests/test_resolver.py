@@ -460,3 +460,186 @@ def test_a_configured_clients_dir_still_resolves_client_memory(tmp_path, monkeyp
     idx = load_index(concepts, tmp_path / "clients")
     assert "clients/acme/memory/note" in {c["id"] for c in idx}
     assert get_card(concepts, "clients/acme/memory/note", tmp_path / "clients") == CLIENT_DECOY
+
+
+def test_pruned_walk_matches_old_rglob_and_never_opens_concepts_db(tmp_path, monkeypatch):
+    """Pruning concepts/**/db during os.walk produces the exact same index and order as the
+    old rglob walk, never opens or descends into concepts/**/db, and keeps reading client db/."""
+    import builtins
+    import os
+    from pathlib import Path
+
+    from hiveserve import resolver
+
+    concepts = tmp_path / "concepts"
+    clients = tmp_path / "clients"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text(
+        "---\ntitle: Secret\ndescription: outside root\n---\n\nERR_OUTSIDE_999\n"
+    )
+
+    # Top-level cards (including a file literally named db.md, not a db/ folder) and reserved files.
+    concepts.mkdir()
+    (concepts / "top.md").write_text(
+        "---\ntitle: Top\ndescription: top level card\nproduct: core\n---\n\nERR_TOP_100\n"
+    )
+    (concepts / "db.md").write_text(
+        "---\ntitle: DB Overview\ndescription: file named db.md\nproduct: core\n---\n\nERR_DB_FILE_101\n"
+    )
+    (concepts / "index.md").write_text("---\ntitle: Root Index\n---\n\nskip\n")
+    (concepts / "log.md").write_text("---\ntitle: Root Log\n---\n\nskip\n")
+
+    # Product subfolders, nested subfolders, reserved files, and a record text.md.
+    (concepts / "prod-a" / "sub").mkdir(parents=True)
+    (concepts / "prod-a" / "alpha.md").write_text(
+        "---\ntitle: Alpha\ndescription: alpha concept\nproduct: prod-a\ntags: [t1]\n---\n\nERR_ALPHA_102\n"
+    )
+    (concepts / "prod-a" / "sub" / "beta.md").write_text(
+        "---\ntitle: Beta\ndescription: beta concept\nproduct: prod-a\n---\n\nERR_BETA_103\n"
+    )
+    (concepts / "prod-a" / "index.md").write_text("---\ntitle: Skip Index\n---\n\nskip\n")
+    (concepts / "prod-a" / "log.md").write_text("---\ntitle: Skip Log\n---\n\nskip\n")
+    (concepts / "prod-a" / "rec").mkdir()
+    (concepts / "prod-a" / "rec" / "record.yaml").write_text("type: document-record\n")
+    (concepts / "prod-a" / "rec" / "text.md").write_text("---\ntitle: Record Text\n---\n\nskip\n")
+
+    (concepts / "prod-b").mkdir()
+    (concepts / "prod-b" / "gamma.md").write_text(
+        "---\ntitle: Gamma\ndescription: gamma concept\nproduct: prod-b\n---\n\nERR_GAMMA_104\n"
+    )
+
+    # Symlinks: in-root file (kept), out-of-root file (skipped), directory symlink (not followed).
+    os.symlink(concepts / "prod-a" / "alpha.md", concepts / "prod-a" / "alias.md")
+    os.symlink(outside / "secret.md", concepts / "prod-a" / "escape.md")
+    os.symlink(concepts / "prod-a", concepts / "linked-prod")
+
+    # Database-object tiers under concepts that must be pruned and never opened.
+    db_files = [
+        concepts / "db" / "root-db.md",
+        concepts / "prod-a" / "db" / "tables" / "T_ORDERS.md",
+        concepts / "prod-a" / "db" / "plsql" / "PKG_ALLOC.md",
+        concepts / "prod-b" / "nested" / "db" / "deep.md",
+    ]
+    for db_file in db_files:
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        db_file.write_text(
+            "---\ntype: dbobject\ntitle: DB Obj\ndescription: db tier\n---\n\nERR_DB_SKIP_999\n"
+        )
+
+    # Client tree, including a db/ folder inside client memory (must still be read and indexed).
+    (clients / "alpha" / "memory" / "db").mkdir(parents=True)
+    (clients / "alpha" / "issues").mkdir(parents=True)
+    (clients / "alpha" / "scratch").mkdir(parents=True)
+    (clients / "alpha" / "memory" / "note.md").write_text(
+        "---\ntitle: Alpha Note\ndescription: client note\n---\n\nERR_CLIENT_201\n"
+    )
+    client_db_card = clients / "alpha" / "memory" / "db" / "client-db-note.md"
+    client_db_card.write_text(
+        "---\ntitle: Client DB Note\ndescription: client db memory\n---\n\nERR_CLIENT_DB_202\n"
+    )
+    (clients / "alpha" / "memory" / "index.md").write_text("---\ntitle: Skip\n---\n\nskip\n")
+    (clients / "alpha" / "issues" / "inc-1.md").write_text(
+        "---\ntitle: Incident 1\ndescription: client issue\n---\n\nERR_ISSUE_203\n"
+    )
+    (clients / "alpha" / "scratch" / "ignored.md").write_text("---\ntitle: Ignored\n---\n\nskip\n")
+    os.symlink(outside / "secret.md", clients / "alpha" / "memory" / "escape.md")
+
+    def _old_rglob_paths(base: Path) -> list[Path]:
+        return [
+            p for p in sorted(base.rglob("*.md"))
+            if "db" not in p.relative_to(base).parts[:-1]
+        ]
+
+    # Build reference index using the old rglob walk.
+    with monkeypatch.context() as mp:
+        mp.setattr(resolver, "_concept_md_paths", _old_rglob_paths)
+        expected = resolver._load_index_uncached(concepts, clients)
+
+    # Now run the real pruned os.walk implementation while spying on opens and scandir calls.
+    opened: list[str] = []
+    scanned: list[str] = []
+    real_builtin_open = builtins.open
+    real_path_open = Path.open
+    real_scandir = os.scandir
+
+    def spy_builtin_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)):
+            opened.append(os.fspath(file))
+        return real_builtin_open(file, *args, **kwargs)
+
+    def spy_path_open(self, *args, **kwargs):
+        opened.append(os.fspath(self))
+        return real_path_open(self, *args, **kwargs)
+
+    def spy_scandir(path="."):
+        scanned.append(os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr(builtins, "open", spy_builtin_open)
+    monkeypatch.setattr(Path, "open", spy_path_open)
+    monkeypatch.setattr(os, "scandir", spy_scandir)
+
+    actual = resolver._load_index_uncached(concepts, clients)
+
+    # Exact same entries in exact same sorted order.
+    assert [c["id"] for c in actual] == [c["id"] for c in expected]
+
+    def _strip_exact(rows):
+        return [{k: v for k, v in row.items() if k != "_exact_index"} for row in rows]
+
+    assert _strip_exact(actual) == _strip_exact(expected)
+
+    # Exact-identifier index matches across all tokens, including skipped db/ and kept client db/.
+    actual_exact = actual[0]["_exact_index"]
+    expected_exact = expected[0]["_exact_index"]
+    for token in (
+        "ERR_TOP_100",
+        "ERR_DB_FILE_101",
+        "ERR_ALPHA_102",
+        "ERR_BETA_103",
+        "ERR_GAMMA_104",
+        "ERR_CLIENT_201",
+        "ERR_CLIENT_DB_202",
+        "ERR_ISSUE_203",
+        "ERR_DB_SKIP_999",
+        "ERR_OUTSIDE_999",
+    ):
+        assert actual_exact.lookup(token) == expected_exact.lookup(token)
+    assert actual_exact.lookup("ERR_DB_SKIP_999") == frozenset()
+    assert actual_exact.lookup("ERR_CLIENT_DB_202") == frozenset({"clients/alpha/memory/db/client-db-note"})
+
+    # Expected inclusions and exclusions.
+    ids = [c["id"] for c in actual]
+    assert "db" in ids
+    assert "prod-a/alias" in ids
+    assert "clients/alpha/memory/db/client-db-note" in ids
+    assert not any(cid.startswith("db/") or "/db/" in cid for cid in ids if not cid.startswith("clients/"))
+    assert "prod-a/escape" not in ids
+    assert "linked-prod/alpha" not in ids
+    assert "prod-a/rec/text" not in ids
+
+    # No file under concepts/**/db/ was ever opened, and no concepts/**/db dir was scanned.
+    concepts_root = concepts.resolve()
+    opened_concepts_db = []
+    for raw in opened:
+        p = Path(raw)
+        try:
+            rel = p.relative_to(concepts)
+        except ValueError:
+            try:
+                rel = p.resolve().relative_to(concepts_root)
+            except ValueError:
+                continue
+        if "db" in rel.parts[:-1]:
+            opened_concepts_db.append(raw)
+    assert not opened_concepts_db, f"opened files under concepts/**/db/: {opened_concepts_db}"
+
+    scanned_concepts_db = [
+        p for p in scanned
+        if Path(p).name == "db" and (
+            Path(p) == concepts / "db" or concepts in Path(p).parents
+        )
+    ]
+    assert not scanned_concepts_db, f"descended into concepts/**/db dirs: {scanned_concepts_db}"
+    assert os.fspath(client_db_card) in opened

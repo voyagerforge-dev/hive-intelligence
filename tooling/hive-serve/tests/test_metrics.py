@@ -287,3 +287,21 @@ def test_empty_corpus_yields_a_zero_sum_not_a_missing_series(tmp_path, clean_led
 
     assert sum(s.value for s in families["hive_corpus_cards"].samples) == 0
     assert sum(s.value for s in families["hive_corpus_db_objects"].samples) == 0
+
+
+def test_content_collector_registration_does_not_sample_at_startup():
+    from prometheus_client import CollectorRegistry
+
+    calls = 0
+
+    def sample():
+        nonlocal calls
+        calls += 1
+        return {"cards": {}, "db_objects": {}, "ledger": {}}
+
+    reg = CollectorRegistry()
+    reg.register(metrics.ContentCollector(sample, ttl_s=30.0))
+    assert calls == 0
+    with pytest.raises(ValueError):
+        reg.register(metrics.ContentCollector(sample, ttl_s=30.0))
+    assert calls == 0

@@ -320,3 +320,303 @@ def test_slow_mcp_tool_runs_off_event_loop_without_blocking_healthz_or_other_too
         assert [c["id"] for c in slow_result[0]] == ["widgets/a"]
 
     anyio.run(exercise)
+
+
+def _write_minimal_doc_record(root, namespace: str, name: str, version: str, body: str) -> str:
+    import yaml
+
+    rec_id = f"{namespace}/doc/{name}"
+    cite = f"{rec_id}@{version}"
+    rec_dir = root / "documents" / name / version
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    header = {
+        "type": "document-record",
+        "id": rec_id,
+        "version": version,
+        "cite": cite,
+        "source": {"files": [f"{name}.md"]},
+        "sections": [
+            {"id": "overview", "cite": f"{cite}#overview", "number": "1",
+             "title": "Overview", "level": 1, "parent": None},
+        ],
+        "tables": [],
+        "figures": [],
+    }
+    (rec_dir / "record.yaml").write_text(yaml.safe_dump(header, sort_keys=False), encoding="utf-8")
+    (rec_dir / "text.md").write_text(
+        f"---\ntype: document\nid: {rec_id}\nversion: {version}\n---\n\n"
+        f"## 1 Overview {{#overview}}\n\n{body}\n",
+        encoding="utf-8",
+    )
+    (rec_dir / "rows.jsonl").write_text("", encoding="utf-8")
+    (rec_dir / "ledger.jsonl").write_text("", encoding="utf-8")
+    return cite
+
+
+def test_startup_does_not_wait_for_warm_thread_and_healthz_responds(tmp_path, monkeypatch):
+    import threading
+
+    import httpx
+    from prometheus_client import CollectorRegistry
+
+    from hiveserve import dbobjects, mcp_app, metrics, records, resolver
+    from hiveserve.server import build_http_app
+
+    resolver._INDEX_CACHE.clear()
+    records.clear_cache()
+
+    concepts = tmp_path / "concepts"
+    clients = tmp_path / "clients"
+    records_root = tmp_path / "records"
+    (concepts / "widgets").mkdir(parents=True)
+    (concepts / "widgets" / "a.md").write_text(
+        "---\ntitle: Alpha Widget\ndescription: widget notes\n---\n\nbody\n"
+    )
+    (clients / "alpha" / "memory").mkdir(parents=True)
+    (clients / "alpha" / "memory" / "note.md").write_text(
+        "---\ntitle: Alpha Note\ndescription: client note\n---\n\nbody\n"
+    )
+    _write_minimal_doc_record(
+        records_root / "widgets", "widgets", "guide", "v1", "Shared guide text."
+    )
+
+    warm_entered = threading.Event()
+    release_warm = threading.Event()
+    real_load_uncached = resolver._load_index_uncached
+
+    def blocked_load(*args, **kwargs):
+        warm_entered.set()
+        assert release_warm.wait(timeout=10.0), "test timed out waiting to release warm thread"
+        return real_load_uncached(*args, **kwargs)
+
+    spawned: list[threading.Thread] = []
+    real_warm_indexes = mcp_app._warm_indexes
+    real_db_warm = dbobjects.warm
+
+    def track_warm_indexes(*args, **kwargs):
+        t = real_warm_indexes(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    def track_db_warm(*args, **kwargs):
+        t = real_db_warm(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    # Use a fresh Prometheus registry so build_http_app genuinely registers ContentCollector.
+    monkeypatch.setattr(metrics, "REGISTRY", CollectorRegistry())
+    monkeypatch.setattr(resolver, "_load_index_uncached", blocked_load)
+    monkeypatch.setattr(mcp_app, "_warm_indexes", track_warm_indexes)
+    monkeypatch.setattr(dbobjects, "warm", track_db_warm)
+
+    settings = Settings(
+        _env_file=None,
+        tool_profile="retrieval",
+        typesafe_api_key="",
+        concepts_dir=str(concepts),
+        clients_dir=str(clients),
+        records_dir=str(records_root),
+    )
+
+    try:
+        http_app = build_http_app(settings)
+        assert not release_warm.is_set()
+        assert warm_entered.wait(timeout=5.0), "warm thread did not start"
+        index_threads = [t for t in spawned if t.name == "indexes-warm"]
+        assert len(index_threads) == 1
+        assert index_threads[0].daemon is True
+        assert index_threads[0].is_alive()
+
+        async def probe_healthz():
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=http_app),
+                base_url="http://testserver",
+            ) as client:
+                return await client.get("/healthz")
+
+        resp = anyio.run(probe_healthz)
+        assert resp.status_code == 200
+        assert resp.json() == {"ok": True}
+        assert index_threads[0].is_alive()
+    finally:
+        release_warm.set()
+        for t in spawned:
+            t.join(timeout=10.0)
+
+
+def test_failing_startup_warm_logs_and_does_not_raise(tmp_path, monkeypatch, caplog):
+    import logging
+    import threading
+
+    from hiveserve import dbobjects, mcp_app, records, resolver
+
+    concepts = tmp_path / "concepts"
+    records_root = tmp_path / "records"
+    (concepts / "widgets").mkdir(parents=True)
+    (concepts / "widgets" / "a.md").write_text("---\ntitle: A\ndescription: d\n---\n\nbody\n")
+    _write_minimal_doc_record(
+        records_root / "widgets", "widgets", "guide", "v1", "Shared guide text."
+    )
+
+    records_warm_attempts: list[object] = []
+
+    def fail_concept_index(*args, **kwargs):
+        raise RuntimeError("concept index boom")
+
+    def fail_shared_records(rdir):
+        records_warm_attempts.append(rdir)
+        raise RuntimeError("shared records boom")
+
+    spawned: list[threading.Thread] = []
+    real_warm_indexes = mcp_app._warm_indexes
+    real_db_warm = dbobjects.warm
+
+    def track_warm_indexes(*args, **kwargs):
+        t = real_warm_indexes(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    def track_db_warm(*args, **kwargs):
+        t = real_db_warm(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    thread_exceptions: list[threading.ExceptHookArgs] = []
+    monkeypatch.setattr(threading, "excepthook", thread_exceptions.append)
+    monkeypatch.setattr(resolver, "load_index", fail_concept_index)
+    monkeypatch.setattr(records, "warm_shared", fail_shared_records)
+    monkeypatch.setattr(mcp_app, "_warm_indexes", track_warm_indexes)
+    monkeypatch.setattr(dbobjects, "warm", track_db_warm)
+
+    settings = Settings(
+        _env_file=None,
+        tool_profile="retrieval",
+        typesafe_api_key="",
+        concepts_dir=str(concepts),
+        clients_dir="",
+        records_dir=str(records_root),
+    )
+
+    with caplog.at_level(logging.ERROR, logger="hiveserve.mcp_app"):
+        mcp = build_mcp(settings, None)
+        assert mcp is not None
+        for t in spawned:
+            t.join(timeout=10.0)
+
+    assert not thread_exceptions
+    assert records_warm_attempts == [str(records_root)]
+    assert "could not pre-build the concept index" in caplog.text
+    assert "could not pre-build the shared record index" in caplog.text
+
+
+def test_search_after_startup_warm_reuses_cached_index_and_shared_records(tmp_path, monkeypatch):
+    import threading
+
+    from hiveserve import dbobjects, mcp_app, records, resolver
+
+    resolver._INDEX_CACHE.clear()
+    records.clear_cache()
+
+    concepts = tmp_path / "concepts"
+    clients = tmp_path / "clients"
+    records_root = tmp_path / "records"
+    (concepts / "widgets").mkdir(parents=True)
+    (concepts / "widgets" / "replen.md").write_text(
+        "---\ntitle: Replenishment\ndescription: wave replenishment rules\nproduct: widgets\n---\n\nbody\n"
+    )
+    (clients / "alpha" / "memory").mkdir(parents=True)
+    (clients / "alpha" / "memory" / "note.md").write_text(
+        "---\ntitle: Alpha Custom Rule\ndescription: alpha bespoke replenishment override\n"
+        "type: memory\nstatus: approved\nproduct: widgets\n---\n\nalpha note body\n"
+    )
+    shared_cite = _write_minimal_doc_record(
+        records_root / "widgets", "widgets", "guide", "v1",
+        "SharedGuideTerm describes shared warehouse workflow."
+    )
+    client_cite = _write_minimal_doc_record(
+        clients / "alpha", "alpha", "client-guide", "v1",
+        "ClientOnlyGuideTerm describes client bespoke workflow."
+    )
+
+    concept_builds = 0
+    record_builds = 0
+    real_load_uncached = resolver._load_index_uncached
+    real_records_build = records._build
+
+    def count_concept_builds(*args, **kwargs):
+        nonlocal concept_builds
+        concept_builds += 1
+        return real_load_uncached(*args, **kwargs)
+
+    def count_record_builds(*args, **kwargs):
+        nonlocal record_builds
+        record_builds += 1
+        return real_records_build(*args, **kwargs)
+
+    spawned: list[threading.Thread] = []
+    real_warm_indexes = mcp_app._warm_indexes
+    real_db_warm = dbobjects.warm
+
+    def track_warm_indexes(*args, **kwargs):
+        t = real_warm_indexes(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    def track_db_warm(*args, **kwargs):
+        t = real_db_warm(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    monkeypatch.setattr(resolver, "_load_index_uncached", count_concept_builds)
+    monkeypatch.setattr(records, "_build", count_record_builds)
+    monkeypatch.setattr(mcp_app, "_warm_indexes", track_warm_indexes)
+    monkeypatch.setattr(dbobjects, "warm", track_db_warm)
+
+    settings = Settings(
+        _env_file=None,
+        tool_profile="retrieval",
+        typesafe_api_key="",
+        concepts_dir=str(concepts),
+        clients_dir=str(clients),
+        records_dir=str(records_root),
+    )
+    mcp = build_mcp(settings, None)
+    for t in spawned:
+        t.join(timeout=10.0)
+
+    # Warm built the concept index once and the shared record manifest once, and never warmed
+    # any client-scoped record manifest.
+    assert concept_builds == 1
+    assert record_builds == 1
+    assert records._cache
+    for cache_key in records._cache:
+        assert all(root_client is None for _, root_client in cache_key), (
+            f"client-scoped record manifest must not be warmed: {cache_key}"
+        )
+
+    # Searches after the warm reuse the cached concept index (both no-client and client-scoped).
+    _, shared_concepts = anyio.run(
+        lambda: mcp.call_tool("find_concepts", {"query": "wave replenishment"})
+    )
+    assert any(h["id"] == "widgets/replen" for h in shared_concepts["result"])
+    assert concept_builds == 1
+
+    _, client_concepts = anyio.run(
+        lambda: mcp.call_tool("find_concepts", {"query": "alpha bespoke override", "client": "alpha"})
+    )
+    assert any(h["id"] == "clients/alpha/memory/note" for h in client_concepts["result"])
+    assert concept_builds == 1
+
+    # Shared record search reuses the warmed shared manifest without rebuilding.
+    _, shared_records = anyio.run(
+        lambda: mcp.call_tool("find_records", {"query": "SharedGuideTerm"})
+    )
+    assert any(h["id"].startswith(shared_cite) for h in shared_records["result"])
+    assert record_builds == 1
+
+    # Client-scoped record search builds on demand because client manifests are not warmed.
+    _, client_records = anyio.run(
+        lambda: mcp.call_tool("find_records", {"query": "ClientOnlyGuideTerm", "client": "alpha"})
+    )
+    assert any(h["id"].startswith(client_cite) for h in client_records["result"])
+    assert record_builds == 2

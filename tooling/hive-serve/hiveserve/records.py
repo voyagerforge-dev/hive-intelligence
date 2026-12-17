@@ -399,6 +399,17 @@ def _index_for(roots: list[Root]) -> _Manifest:
     return _cached(_cache, roots, _build)
 
 
+def warm_shared(records_dir: object) -> None:
+    """Build the shared (non-client) record manifest into the process cache.
+
+    Client-scoped record manifests are deliberately excluded so warming does not hold
+    client record memory for the life of the server.
+    """
+    roots = record_roots(records_dir, "", client=None)
+    if roots:
+        _index_for(roots)
+
+
 def _parse_record_ref(record_id: str) -> tuple[str, str] | None:
     """Split a versionless record id (`<ns>/<kind>/<name>`) into `(kind, name)`."""
     parsed = parse_id(f"{record_id}@_")

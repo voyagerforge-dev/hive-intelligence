@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 from collections import Counter
 from pathlib import Path
 from types import MappingProxyType
@@ -117,13 +118,15 @@ def card_path(concepts_dir, card_id, clients_dir=None):
     return p if p.exists() and not _is_record_text(p) else None
 
 
-# A per-tree index cache. load_index `rglob`s the whole corpus and `yaml.safe_load`s every
-# card's frontmatter on every call, and a single serving turn pays for it more than once
+# A per-tree index cache. load_index walks the corpus and `yaml.safe_load`s every card's
+# frontmatter on a cache miss, and a single serving turn pays for it more than once
 # (find_concepts, then resolve for corrections), which is slow on a large corpus. The cache
 # keeps the parsed index and re-parses only when the tree actually changes. The whole point
 # is to skip the parse, so freshness is decided by a stat-only fingerprint (see
-# `_tree_fingerprint`), never by re-reading. This is mechanical memoization - the kind of
-# thing that stays in code and never becomes a model call.
+# `_tree_fingerprint`), never by re-reading. Building is single-flight via `_INDEX_CACHE_LOCK`,
+# so concurrent cold readers (including the startup warm thread) parse once. This is mechanical
+# memoization - the kind of thing that stays in code and never becomes a model call.
+_INDEX_CACHE_LOCK = threading.Lock()
 _INDEX_CACHE: dict[tuple[str, str], tuple[str, list[dict]]] = {}
 
 
@@ -185,13 +188,17 @@ def load_index(concepts_dir, clients_dir=None) -> list[dict]:
     read-only. Body search terms are immutable sets, not full texts or output fields.
     `_load_index_uncached` is the same builder without the cache, for callers
     that need a guaranteed fresh read."""
-    key = (str(concepts_dir), str(clients_dir))
+    key = (str(Path(concepts_dir)), str(clients_base(clients_dir)))
     fingerprint = _tree_fingerprint(concepts_dir, clients_dir)
     cached = _INDEX_CACHE.get(key)
     if cached is not None and cached[0] == fingerprint:
         return [dict(row) for row in cached[1]]
-    index = _load_index_uncached(concepts_dir, clients_dir)
-    _INDEX_CACHE[key] = (fingerprint, index)
+    with _INDEX_CACHE_LOCK:
+        cached = _INDEX_CACHE.get(key)
+        if cached is not None and cached[0] == fingerprint:
+            return [dict(row) for row in cached[1]]
+        index = _load_index_uncached(concepts_dir, clients_dir)
+        _INDEX_CACHE[key] = (fingerprint, index)
     return [dict(row) for row in index]
 
 
@@ -258,19 +265,35 @@ def _card_exact_ids(fm: dict, body: str) -> frozenset[str]:
     return extract_exact_identifiers("\n".join(parts))
 
 
+def _concept_md_paths(concepts_dir: Path) -> list[Path]:
+    """Walk ``concepts_dir`` for ``*.md`` files, pruning ``db`` directories in place.
+
+    Matches ``sorted(concepts_dir.rglob("*.md"))`` without descending into the on-demand
+    ``concepts/<product>/db/**`` tier (or any nested ``db`` directory).
+    """
+    paths: list[Path] = []
+    if not concepts_dir.exists():
+        return paths
+    for dirpath, dirnames, filenames in os.walk(concepts_dir, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d != "db"]
+        for name in filenames:
+            if name.endswith(".md"):
+                paths.append(Path(dirpath, name))
+    paths.sort()
+    return paths
+
+
 def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
     concepts_dir = Path(concepts_dir)
     concepts_root = concepts_dir.resolve()
     out: list[dict] = []
     exact = ExactIdentifierIndex()
-    for p in sorted(concepts_dir.rglob("*.md")):
+    for p in _concept_md_paths(concepts_dir):
         if p.name in ("index.md", "log.md") or _outside(concepts_root, p):
-            continue
-        rel = p.relative_to(concepts_dir)
-        if "db" in rel.parts[:-1]:   # concepts/<product>/db/** is the on-demand db-object tier
             continue
         if _is_record_text(p):
             continue
+        rel = p.relative_to(concepts_dir)
         cid = rel.with_suffix("").as_posix()
         fm, body = _split_card(p.read_text())
         body_tokens = tokenize(body)
