@@ -641,17 +641,23 @@ def test_header_group_over_the_cap_is_skipped_and_reported(tmp_path):
 
 def test_skipped_group_is_reported_by_extract_and_coverage(tmp_path):
     store = JobStore(tmp_path / "jobs")
-    job_dir = tmp_path / "job"
-    _write_same_headers(job_dir, 101)
-    assert table_guard_summary(job_dir, limit=1)["duplicate_scan_skipped"]["count"] == 1
-
     folder = tmp_path / "in"
     b.write(folder / "one.csv", _csv_bytes(30, prefix="one"))
     _pin_csv_as_table(folder)
     job = scan_folder(folder, store)["job"]
+    _write_same_headers(store.directory / job, 101)
+
     extracted = extract_sheets(store, job, namespace="acme")
-    assert extracted["duplicate_scan_skipped"]["count"] == 0
-    assert coverage(store, job)["duplicate_scan_skipped"] == extracted["duplicate_scan_skipped"]
+    covered = coverage(store, job)
+
+    for reported in (extracted, covered):
+        skipped = reported["duplicate_scan_skipped"]
+        assert skipped["max_group"] == 100
+        assert skipped["count"] == 1
+        (group,) = skipped["listed"]
+        assert group["tables"] == 101
+        assert group["columns"] == ["ID", "Name", "Amount"]
+        assert reported["duplicate_tables"]["count"] == 0
 
 
 def test_simultaneous_cache_writers_agree_and_leave_one_valid_file(tmp_path):
