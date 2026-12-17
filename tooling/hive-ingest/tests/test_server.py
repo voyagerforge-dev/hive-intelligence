@@ -30,7 +30,7 @@ def drive(jobs, calls, *options):
                     arguments = arguments(results)
                 result = await session.call_tool(name, arguments)
                 text = result.content[0].text
-                results.append(text if result.isError else json.loads(text))
+                results.append(text if result.is_error else json.loads(text))
             return tools, results
 
     return anyio.run(run)
@@ -47,6 +47,30 @@ def test_scan_folder_and_coverage_over_stdio(tmp_path):
     assert scanned["files"] == 2
     assert scanned["states"] == {"claimed": 1, "ambiguous": 0, "unhandled": 1, "excluded": 0}
     assert covered == scanned
+
+
+def test_runtime_refusals_reach_the_caller_as_tool_errors():
+    """A RuntimeError-based refusal, LadderStopped here, keeps its words for an MCP caller."""
+    from functools import partial
+
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+
+    from hiveingest.ladder import LadderStopped
+    from hiveingest.server import _refusals_as_tool_errors
+
+    server = MCPServer("refusals")
+
+    @partial(_refusals_as_tool_errors, server)()
+    async def stop() -> dict:
+        raise LadderStopped("the ladder stopped at the person queue")
+
+    async def call():
+        async with Client(server) as client:
+            return await client.call_tool("stop", {})
+
+    result = anyio.run(call)
+    assert result.is_error and "stopped at the person queue" in result.content[0].text
 
 
 def test_refusals_come_back_as_tool_errors(tmp_path):

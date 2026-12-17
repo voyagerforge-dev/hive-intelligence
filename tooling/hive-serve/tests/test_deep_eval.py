@@ -1971,7 +1971,7 @@ def test_tool_definitions_align_with_mcp_app_and_default_max_tokens_answer_is_81
         ),
         None,
     )
-    served = {t.name: t.inputSchema for t in anyio.run(mcp.list_tools)}
+    served = {t.name: t.input_schema for t in anyio.run(mcp.list_tools)}
 
     for name, schema in served.items():
         assert name in defs, name

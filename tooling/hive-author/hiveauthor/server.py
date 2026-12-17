@@ -4,9 +4,22 @@ from __future__ import annotations
 import warnings
 from contextlib import asynccontextmanager
 
+from mcp.server.transport_security import TransportSecuritySettings
+
 from hiveauthor import metrics
 from hiveauthor.config import get_settings
 from hiveauthor.mcp_app import build_mcp
+
+# The MCP door checks the Host header against localhost names when bound to loopback, as main did.
+# Any other bind sits behind the authenticating proxy, which forwards the public name, so the check is
+# off there, as main had it. None lets the SDK apply its loopback default.
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def mcp_transport_security(host: str) -> TransportSecuritySettings | None:
+    if host in LOOPBACK_HOSTS:
+        return None
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 CLIENTS = {"forgejo": "ForgejoIssueClient", "github": "GitHubIssueClient"}
 
@@ -84,7 +97,8 @@ def build_http_app(settings):
         body, content_type = metrics.render()
         return Response(content=body, media_type=content_type)
 
-    app.mount("/", mcp.streamable_http_app())
+    app.mount("/", mcp.streamable_http_app(stateless_http=True, host=settings.host,
+                                          transport_security=mcp_transport_security(settings.host)))
     return app
 
 

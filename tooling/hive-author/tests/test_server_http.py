@@ -12,7 +12,24 @@ def test_healthz_and_mcp_mounted():
     app = build_http_app(Settings(**CONFIGURED))
     with TestClient(app) as c:
         assert c.get("/healthz").json() == {"ok": True}
-        assert c.get("/mcp").status_code != 404
+        # A POST, not a GET: a GET opens the server-sent stream and never returns.
+        reply = c.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
+                       json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        assert reply.status_code != 404
+
+
+@pytest.mark.parametrize(("bind", "host_header", "refused"), [
+    ("127.0.0.1", "okf.example.invalid", True),
+    ("127.0.0.1", "localhost:8000", False),
+    ("0.0.0.0", "okf.example.invalid", False),
+])
+def test_mcp_host_check_follows_the_bind_address(bind, host_header, refused):
+    """Main ran the MCP door's Host check only on loopback; a non-loopback bind sits behind the proxy."""
+    app = build_http_app(Settings(**CONFIGURED, host=bind))
+    with TestClient(app) as c:
+        reply = c.post("/mcp", headers={"Host": host_header, "Accept": "application/json, text/event-stream"},
+                       json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
+    assert (reply.status_code == 421) is refused, reply.text
 
 
 @pytest.mark.parametrize("missing", ["forge_api", "forge_repo", "forge_token"])

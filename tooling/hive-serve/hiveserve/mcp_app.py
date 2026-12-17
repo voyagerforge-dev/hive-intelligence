@@ -10,7 +10,8 @@ from typing import Any, Literal
 import anyio
 from hivegen.corpus import require_dir
 from hivegen.records import require_shared_records
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from hiveserve import assets, dbobjects, ledger, records, resolver, tools
@@ -75,15 +76,22 @@ def _writes(title: str, *, destructive: bool, idempotent: bool) -> dict[str, Any
 def _labels(title: str, *, read_only: bool, destructive: bool, idempotent: bool,
             open_world: bool) -> dict[str, Any]:
     return {"title": title,
-            "annotations": ToolAnnotations(title=title, readOnlyHint=read_only,
-                                           destructiveHint=destructive,
-                                           idempotentHint=idempotent,
-                                           openWorldHint=open_world)}
+            "annotations": ToolAnnotations(title=title, read_only_hint=read_only,
+                                           destructive_hint=destructive,
+                                           idempotent_hint=idempotent,
+                                           open_world_hint=open_world)}
 
 
 async def _run_sync[**P, R](fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
-    """Run a synchronous tool body on AnyIO's worker thread pool so it cannot block the loop."""
-    return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+    """Run a synchronous tool body on AnyIO's worker thread pool so it cannot block the loop.
+
+    A ValueError from the body is a refusal of the caller's input (a bad date, an oversized
+    asset). v2 shows a caller only a ToolError's words, so it is re-raised as one here.
+    """
+    try:
+        return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+    except ValueError as error:
+        raise ToolError(str(error)) from None
 
 
 def owner_from_ctx(ctx: Context, settings) -> str:
@@ -92,14 +100,14 @@ def owner_from_ctx(ctx: Context, settings) -> str:
     return resolve_owner(headers, settings)
 
 
-def build_mcp(settings, conn_factory, semantic=None) -> FastMCP:
+def build_mcp(settings, conn_factory, semantic=None) -> MCPServer:
     """The MCP server for the configured TOOL_PROFILE.
 
     `conn_factory` opens a ledger connection. Only the full profile's tools use it, so under
     `retrieval` it is never called and may be None.
     """
     profile = tool_profile(settings)
-    mcp = FastMCP("okf", stateless_http=True, host=settings.host, port=settings.port)
+    mcp = MCPServer("okf")
     # Refuse here rather than on the first tool call, the same reason LEDGER_DSN does.
     # An unset CONCEPTS_DIR is Path("."), which exists, so the catalogue used to be built
     # out of whatever markdown sat in the working directory and served as concept cards.
@@ -156,7 +164,7 @@ def _warm_indexes(concepts_dir, clients_dir, records_dir) -> threading.Thread:
     return thread
 
 
-def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semantic) -> None:
+def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, semantic) -> None:
     """The corpus retrieval tools, registered in every profile. None touches the ledger."""
     # An open-world claim is a claim that a search can egress. The layer must be on (a key is
     # configured) AND its model must have a declared calibration posture: an un-postured model
@@ -355,7 +363,7 @@ def _register_retrieval(mcp: FastMCP, settings, cdir, cldir, rdir, adir, semanti
     _warm_indexes(cdir, cldir, rdir)
 
 
-def _register_ledger(mcp: FastMCP, settings, conn_factory) -> None:
+def _register_ledger(mcp: MCPServer, settings, conn_factory) -> None:
     """The work-ledger and personal-memory tools, registered only in the full profile.
 
     Every one is owner-scoped: the owner comes from the trusted identity header, never from a

@@ -34,6 +34,7 @@ from typing import Self
 
 import anyio
 import httpx
+import httpx2
 import pytest
 from mcp import ClientSession
 from mcp.client.stdio import get_default_environment
@@ -203,8 +204,8 @@ def _over_http(base, session_fn, identity=None):
 
     async def run():
         with anyio.fail_after(60):
-            async with httpx.AsyncClient(headers=headers, timeout=30) as http, \
-                    streamable_http_client(f"{base}/mcp", http_client=http) as (read, write, _), \
+            async with httpx2.AsyncClient(headers=headers, timeout=30) as http, \
+                    streamable_http_client(f"{base}/mcp", http_client=http) as (read, write), \
                     ClientSession(read, write) as session:
                 await session.initialize()
                 return await session_fn(session)
@@ -214,16 +215,16 @@ def _over_http(base, session_fn, identity=None):
 
 def _payload(result):
     """The JSON a tool returned. A list comes back structured, a dict as text."""
-    assert not result.isError, result.content
-    if result.structuredContent is not None:
-        return result.structuredContent.get("result", result.structuredContent)
+    assert not result.is_error, result.content
+    if result.structured_content is not None:
+        return result.structured_content.get("result", result.structured_content)
     return json.loads(result.content[0].text)
 
 
 def _hints(tool) -> dict[str, bool | None]:
     a = tool.annotations
-    return {"readOnlyHint": a.readOnlyHint, "destructiveHint": a.destructiveHint,
-            "idempotentHint": a.idempotentHint, "openWorldHint": a.openWorldHint}
+    return {"readOnlyHint": a.read_only_hint, "destructiveHint": a.destructive_hint,
+            "idempotentHint": a.idempotent_hint, "openWorldHint": a.open_world_hint}
 
 
 async def _list_tools(session):

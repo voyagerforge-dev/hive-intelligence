@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 
 from hiveauthor import metrics, submissions
@@ -34,10 +34,10 @@ from hiveauthor.identity import resolve_owner
 def _files_issue(title: str) -> dict[str, Any]:
     """The truthful label of one issue-filing tool, identical for both."""
     return {"title": title,
-            "annotations": ToolAnnotations(title=title, readOnlyHint=False,
-                                           destructiveHint=False,
-                                           idempotentHint=False,
-                                           openWorldHint=True)}
+            "annotations": ToolAnnotations(title=title, read_only_hint=False,
+                                           destructive_hint=False,
+                                           idempotent_hint=False,
+                                           open_world_hint=True)}
 
 
 def owner_from_ctx(ctx: Context, settings) -> str:
@@ -46,8 +46,8 @@ def owner_from_ctx(ctx: Context, settings) -> str:
     return resolve_owner(headers, settings)
 
 
-def build_mcp(settings, gh_factory) -> FastMCP:
-    mcp = FastMCP("hive-author", stateless_http=True, host=settings.host, port=settings.port)
+def build_mcp(settings, gh_factory) -> MCPServer:
+    mcp = MCPServer("hive-author")
 
     @mcp.tool(**_files_issue("Submit Memory Promotion"))
     def submit_memory_promotion(client: str, product: str, title: str, lesson: str, ctx: Context,

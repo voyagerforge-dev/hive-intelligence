@@ -67,7 +67,7 @@ def render() -> tuple[bytes, str]:
 
 def track_tool(name: str):
     """Count + time an MCP tool call. outcome='error' on exception (then re-raise).
-    Signature-preserving (and async-preserving) so FastMCP still builds the tool schema
+    Signature-preserving (and async-preserving) so MCPServer still builds the tool schema
     and dispatches async tools properly."""
     def deco(fn):
         if inspect.iscoroutinefunction(fn):

@@ -539,24 +539,24 @@ def test_mcp_find_records_card_id_and_get_card_notice_hint(tmp_path):
     )
 
     tools_by_name = {t.name: t for t in anyio.run(mcp.list_tools)}
-    assert "card_id" in tools_by_name["find_records"].inputSchema["properties"]
+    assert "card_id" in tools_by_name["find_records"].input_schema["properties"]
 
     # get_card overflow notice names card_id for scoped follow-up search.
-    _, card_payload = anyio.run(lambda: mcp.call_tool("get_card", {"card_id": "core/mega"}))
+    card_payload = anyio.run(lambda: mcp.call_tool("get_card", {"card_id": "core/mega"})).structured_content
     assert 'card_id="core/mega"' in card_payload["result"]
 
     # find_records via MCP scopes strictly to core/mega's cited records (excludes uncited).
-    _, scoped_payload = anyio.run(
+    scoped_payload = anyio.run(
         lambda: mcp.call_tool("find_records", {"query": "SPEC_TOKEN_03", "card_id": "core/mega"})
-    )
+    ).structured_content
     scoped_records = [h["record"] for h in scoped_payload["result"]]
     assert scoped_records[0] == "core/doc/spec-03"
     assert "core/doc/uncited" not in scoped_records
 
     # find_concepts via MCP propagates exact IDs from cited records.
-    _, concept_payload = anyio.run(
+    concept_payload = anyio.run(
         lambda: mcp.call_tool("find_concepts", {"query": "SPEC_TOKEN_03"})
-    )
+    ).structured_content
     assert concept_payload["result"][0]["id"] == "core/mega"
 
 

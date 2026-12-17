@@ -1180,7 +1180,7 @@ def test_mcp_decide_and_extract_diagrams_accept_reference_and_refuse_relative(tm
             return [rel_err, decided, diagrams]
 
     rel_err, decided, diagrams = anyio.run(run_mcp)
-    assert rel_err.isError and "absolute" in rel_err.content[0].text
+    assert rel_err.is_error and "absolute" in rel_err.content[0].text
     assert decided["run"]["reused"] == 1
     assert decided["ladder"]["waiting_for_claude"] == 0
     assert diagrams["reused_from_reference"] == 1

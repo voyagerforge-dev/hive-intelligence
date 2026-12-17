@@ -1,5 +1,5 @@
 import anyio
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from hiveserve import ledger
 from hiveserve.config import Settings
@@ -22,7 +22,7 @@ def test_tools_registered_and_no_prompts(tmp_path, ledger_dsn):
 
 
 def test_tool_dispatch_increments_metric(tmp_path, ledger_dsn):
-    # End-to-end: dispatching a tool through FastMCP's real call_tool path must run
+    # End-to-end: dispatching a tool through MCPServer's real call_tool path must run
     # the @track_tool wrapper (not just the standalone-decorator tests), so the
     # mcp_tool_calls_total counter moves for the dispatched tool name.
     from hiveserve import metrics
@@ -192,7 +192,7 @@ def _two_client_world(tmp_path):
 
 
 def test_find_concepts_tool_searches_only_selected_client_notes(tmp_path):
-    """Dispatch through FastMCP's real call_tool path."""
+    """Dispatch through MCPServer's real call_tool path."""
     concepts, clients = _two_client_world(tmp_path)
     s = Settings(concepts_dir=str(concepts), clients_dir=str(clients))
 
@@ -202,8 +202,8 @@ def test_find_concepts_tool_searches_only_selected_client_notes(tmp_path):
     mcp = build_mcp(s, no_ledger)
 
     def search(**kwargs):
-        _, structured = anyio.run(
-            lambda: mcp.call_tool("find_concepts", {"query": "allocation scan", **kwargs}))
+        structured = anyio.run(
+            lambda: mcp.call_tool("find_concepts", {"query": "allocation scan", **kwargs})).structured_content
         return {h["id"] for h in structured["result"]}
 
     assert search(client="alpha") == {"widgets/allocation-process", "clients/alpha/memory/second-scan",
@@ -227,7 +227,7 @@ def test_find_concepts_tool_replays_replacement_and_retirement_by_day(tmp_path):
                              concepts_dir=str(concepts), clients_dir=str(clients)), lambda: None)
 
     def search(**kwargs):
-        _, structured = anyio.run(lambda: mcp.call_tool("find_concepts", {"query": "sextant", **kwargs}))
+        structured = anyio.run(lambda: mcp.call_tool("find_concepts", {"query": "sextant", **kwargs})).structured_content
         return [(hit["id"], hit["since"], hit["until"], hit["status"])
                 for hit in structured["result"]]
 
@@ -293,7 +293,7 @@ def test_slow_mcp_tool_runs_off_event_loop_without_blocking_healthz_or_other_too
         health_status: list[int] = []
 
         async def run_slow():
-            _, payload = await mcp.call_tool("find_concepts", {"query": "alpha"})
+            payload = (await mcp.call_tool("find_concepts", {"query": "alpha"})).structured_content
             slow_result.append(payload["result"])
 
         async with (
@@ -310,7 +310,7 @@ def test_slow_mcp_tool_runs_off_event_loop_without_blocking_healthz_or_other_too
             resp = await client.get("/healthz")
             health_status.append(resp.status_code)
             assert resp.json() == {"ok": True}
-            _, listed = await mcp.call_tool("list_concepts", {})
+            listed = (await mcp.call_tool("list_concepts", {})).structured_content
             fast_tool_result.append(listed["result"])
             release.set()
 
@@ -595,28 +595,28 @@ def test_search_after_startup_warm_reuses_cached_index_and_shared_records(tmp_pa
         )
 
     # Searches after the warm reuse the cached concept index (both no-client and client-scoped).
-    _, shared_concepts = anyio.run(
+    shared_concepts = anyio.run(
         lambda: mcp.call_tool("find_concepts", {"query": "wave replenishment"})
-    )
+    ).structured_content
     assert any(h["id"] == "widgets/replen" for h in shared_concepts["result"])
     assert concept_builds == 1
 
-    _, client_concepts = anyio.run(
+    client_concepts = anyio.run(
         lambda: mcp.call_tool("find_concepts", {"query": "alpha bespoke override", "client": "alpha"})
-    )
+    ).structured_content
     assert any(h["id"] == "clients/alpha/memory/note" for h in client_concepts["result"])
     assert concept_builds == 1
 
     # Shared record search reuses the warmed shared manifest without rebuilding.
-    _, shared_records = anyio.run(
+    shared_records = anyio.run(
         lambda: mcp.call_tool("find_records", {"query": "SharedGuideTerm"})
-    )
+    ).structured_content
     assert any(h["id"].startswith(shared_cite) for h in shared_records["result"])
     assert record_builds == 1
 
     # Client-scoped record search builds on demand because client manifests are not warmed.
-    _, client_records = anyio.run(
+    client_records = anyio.run(
         lambda: mcp.call_tool("find_records", {"query": "ClientOnlyGuideTerm", "client": "alpha"})
-    )
+    ).structured_content
     assert any(h["id"].startswith(client_cite) for h in client_records["result"])
     assert record_builds == 2

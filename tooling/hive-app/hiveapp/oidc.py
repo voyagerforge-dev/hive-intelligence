@@ -3,7 +3,7 @@
 import time
 from dataclasses import dataclass
 
-import httpx
+import httpx2
 from authlib.integrations.base_client import OAuthError
 from authlib.integrations.starlette_client import OAuth
 from joserfc.errors import JoseError
@@ -13,7 +13,7 @@ from starlette.responses import RedirectResponse
 from .config import Settings, https_url
 from .db import Identity
 
-OIDC_FAILURES = (OAuthError, JoseError, httpx.HTTPError, KeyError, ValueError, TypeError, RuntimeError)
+OIDC_FAILURES = (OAuthError, JoseError, httpx2.HTTPError, KeyError, ValueError, TypeError, RuntimeError)
 
 
 class ProviderUnavailable(Exception):
@@ -51,7 +51,7 @@ class SignIn:
 
     async def authorization_origin(self) -> str:
         metadata = await self._check_discovery()
-        url = httpx.URL(metadata["authorization_endpoint"])
+        url = httpx2.URL(metadata["authorization_endpoint"])
         return f"{url.scheme}://{url.netloc.decode('ascii')}"
 
     async def begin(self, request: Request) -> RedirectResponse:
@@ -115,7 +115,7 @@ class SignIn:
                 grant_type="refresh_token", refresh_token=refresh_token,
             )
             claims = await self.client.parse_id_token(token, nonce=None, leeway=30)
-        except httpx.HTTPError as error:
+        except httpx2.HTTPError as error:
             raise ProviderUnavailable from error
         identity = self._identity(claims)
         if identity.subject != subject:

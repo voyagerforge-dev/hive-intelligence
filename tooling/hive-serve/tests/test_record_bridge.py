@@ -370,7 +370,7 @@ def test_the_search_hint_of_a_client_card_names_its_client_and_a_shared_card_doe
 
 
 # --------------------------------------------------------------------------
-# MCP contract tests (in-process FastMCP + real stdio server)
+# MCP contract tests (in-process MCPServer + real stdio server)
 # --------------------------------------------------------------------------
 
 def test_mcp_tool_descriptions_and_wiring_for_bridge_and_get_record(tmp_path):
@@ -394,20 +394,20 @@ def test_mcp_tool_descriptions_and_wiring_for_bridge_and_get_record(tmp_path):
     assert "Available source records" in (tools_by_name["get_card"].description or "")
     gr_desc = tools_by_name["get_record"].description or ""
     assert "mode" in gr_desc and "sections" in gr_desc and "table_format" in gr_desc
-    gr_props = tools_by_name["get_record"].inputSchema["properties"]
+    gr_props = tools_by_name["get_record"].input_schema["properties"]
     assert {"record_id", "client", "offset", "mode", "sections", "table_format"} <= set(gr_props)
 
     # get_card over MCP includes Available source records notice.
-    _, card_structured = anyio.run(lambda: mcp.call_tool("get_card", {"card_id": "widget/hb"}))
+    card_structured = anyio.run(lambda: mcp.call_tool("get_card", {"card_id": "widget/hb"})).structured_content
     assert "Available source records" in card_structured["result"]
     assert "widget/doc/handbook@v1" in card_structured["result"]
 
     # get_record over MCP: auto-inlines small doc, supports sections=[...] and table_format.
     def call_json(name: str, args: dict) -> dict:
         res = anyio.run(lambda: mcp.call_tool(name, args))
-        if isinstance(res, tuple):
-            return res[1]
-        return json.loads(res[0].text)
+        if res.structured_content is not None:
+            return res.structured_content
+        return json.loads(res.content[0].text)
 
     whole = call_json("get_record", {"record_id": "alpha/doc/widget-design@v1.10", "client": "alpha"})
     assert whole["inline_full"] is True and "WID_SPROCKET_QUEUE" in whole["text"]

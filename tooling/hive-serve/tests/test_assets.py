@@ -16,7 +16,7 @@ import anyio
 import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent
 
 from hiveserve import metrics, tools
@@ -228,7 +228,7 @@ def test_size_cap_keeps_the_base64_image_within_5_mib(tmp_path, size, served):
     card = tools.get_card_text(concepts, "widget/large", assets_dir=assets_dir)
     assert ("Available visual assets" in card) is served
     if served:
-        assert len(get_asset()[1].data) <= 5_242_880
+        assert len(get_asset().content[1].data) <= 5_242_880
     else:
         with pytest.raises(ToolError, match="maximum allowed size"):
             get_asset()
@@ -767,7 +767,7 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
             "get_asset", {"asset_id": "clients/alpha/floor.webp"}
         )
 
-        templates = (await session.list_resource_templates()).resourceTemplates
+        templates = (await session.list_resource_templates()).resource_templates
         resources = (await session.list_resources()).resources
 
         return (
@@ -786,7 +786,7 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
 
     # Tier 1 must never emit ImageContent
     for res in (find_res, card_res, resolve_res, client_card_res):
-        assert not res.isError
+        assert not res.is_error
         assert all(isinstance(block, TextContent) for block in res.content)
         assert not any(isinstance(block, ImageContent) for block in res.content)
 
@@ -800,8 +800,8 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
     assert client_notice == "- clients/alpha/floor.webp\n"
 
     # Tier 2 get_asset emits genuine TextContent + ImageContent (NOT JSON-stringified list)
-    assert not shared_asset_res.isError
-    assert shared_asset_res.structuredContent is None
+    assert not shared_asset_res.is_error
+    assert shared_asset_res.structured_content is None
     assert len(shared_asset_res.content) == 2
     assert isinstance(shared_asset_res.content[0], TextContent)
     assert isinstance(shared_asset_res.content[1], ImageContent)
@@ -812,23 +812,23 @@ def test_mcp_two_tier_flow_over_real_stdio_session(tmp_path):
         "size_bytes": len(PNG_A),
         "sha256": hashlib.sha256(PNG_A).hexdigest(),
     }
-    assert shared_asset_res.content[1].mimeType == "image/png"
+    assert shared_asset_res.content[1].mime_type == "image/png"
     assert base64.b64decode(shared_asset_res.content[1].data) == PNG_A
 
     # Client-scoped get_asset succeeds with matching client
-    assert not client_asset_res.isError
+    assert not client_asset_res.is_error
     assert len(client_asset_res.content) == 2
     assert isinstance(client_asset_res.content[1], ImageContent)
     client_meta = json.loads(client_asset_res.content[0].text)
     assert client_meta["client"] == "alpha"
     assert client_meta["mime_type"] == "image/webp"
-    assert client_asset_res.content[1].mimeType == "image/webp"
+    assert client_asset_res.content[1].mime_type == "image/webp"
     assert base64.b64decode(client_asset_res.content[1].data) == WEBP_BYTES
 
     # Refusals
-    assert held_refusal.isError and "held back" in held_refusal.content[0].text
-    assert scope_refusal.isError and "scoped to client" in scope_refusal.content[0].text
-    assert unscoped_refusal.isError and "scoped to client" in unscoped_refusal.content[0].text
+    assert held_refusal.is_error and "held back" in held_refusal.content[0].text
+    assert scope_refusal.is_error and "scoped to client" in scope_refusal.content[0].text
+    assert unscoped_refusal.is_error and "scoped to client" in unscoped_refusal.content[0].text
 
     assert templates == [] and resources == []
 
@@ -859,7 +859,7 @@ def test_get_card_returns_the_text_when_the_asset_notice_cannot_be_computed(tmp_
         return {cid: await session.call_tool("get_card", {"card_id": cid}) for cid in cards}
 
     for card_id, res in _over_stdio(tmp_path, env, session_fn).items():
-        assert not res.isError, (card_id, res.content[0].text)
+        assert not res.is_error, (card_id, res.content[0].text)
         assert res.content[0].text == cards[card_id]
 
 
@@ -876,7 +876,7 @@ def test_mcp_get_asset_refuses_when_assets_dir_unset(tmp_path):
         return await session.call_tool("get_asset", {"asset_id": "shared/diagrams/bench.png"})
 
     tool_res = _over_stdio(tmp_path, env, session_fn)
-    assert tool_res.isError and "ASSETS_DIR" in tool_res.content[0].text
+    assert tool_res.is_error and "ASSETS_DIR" in tool_res.content[0].text
 
 
 def test_get_asset_increments_prometheus_metrics_on_ok_and_error(tmp_path):
@@ -896,8 +896,8 @@ def test_get_asset_increments_prometheus_metrics_on_ok_and_error(tmp_path):
     before_err = metrics.REGISTRY.get_sample_value("mcp_tool_calls_total", err_labels) or 0.0
 
     result = anyio.run(lambda: mcp.call_tool("get_asset", {"asset_id": "shared/ok.png"}))
-    assert len(result) == 2
-    assert isinstance(result[0], TextContent) and isinstance(result[1], ImageContent)
+    assert len(result.content) == 2
+    assert isinstance(result.content[0], TextContent) and isinstance(result.content[1], ImageContent)
     assert (metrics.REGISTRY.get_sample_value("mcp_tool_calls_total", ok_labels) or 0.0) == before_ok + 1
 
     with pytest.raises(ToolError, match="not found"):
