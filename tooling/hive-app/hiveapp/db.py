@@ -205,22 +205,30 @@ class Store:
         self._check_roles(conn, roles)
         return Jsonb([{"name": name} for name in roles])
 
+    def check_draft(self, identity: Identity, draft: Draft) -> None:
+        """Refuse a draft file_draft would refuse, without filing it."""
+        with self.scope(identity) as conn:
+            self._check_draft(conn, draft, legacy=False)
+
+    def _check_draft(self, conn: Connection[DictRow], draft: Draft, *, legacy: bool) -> Jsonb:
+        self._require_project(conn, draft.project)
+        if not legacy and draft.replaces and draft.proposed_type in (CardType.MEMORY, CardType.ISSUE):
+            current = conn.execute(
+                """SELECT 1 FROM hive_app.cards WHERE project_slug = %s AND (id = %s OR published_id = %s)
+                      AND status = 'approved'
+                      AND (since IS NULL OR since <= (now() AT TIME ZONE 'UTC')::date)
+                      AND (until IS NULL OR until > (now() AT TIME ZONE 'UTC')::date)""",
+                (draft.project, draft.replaces, draft.replaces),
+            ).fetchone()
+            if current is None:
+                raise ValueError("supersedes must name a current card in this project.")
+        return self._approval_route(conn, draft.project)
+
     def file_draft(self, identity: Identity, draft: Draft, words: str, *,
                    display_author: str | None = None, legacy_content: str | None = None) -> str:
         card_id = uuid4().hex
         with self.scope(identity) as conn:
-            self._require_project(conn, draft.project)
-            if (legacy_content is None and draft.replaces
-                    and draft.proposed_type in (CardType.MEMORY, CardType.ISSUE)):
-                current = conn.execute(
-                    """SELECT 1 FROM hive_app.cards WHERE project_slug = %s AND (id = %s OR published_id = %s)
-                          AND status = 'approved'
-                          AND (since IS NULL OR since <= (now() AT TIME ZONE 'UTC')::date)
-                          AND (until IS NULL OR until > (now() AT TIME ZONE 'UTC')::date)""",
-                    (draft.project, draft.replaces, draft.replaces),
-                ).fetchone()
-                if current is None:
-                    raise ValueError("supersedes must name a current card in this project.")
+            route = self._check_draft(conn, draft, legacy=legacy_content is not None)
             conn.execute(
                 """INSERT INTO hive_app.cards
                    (project_slug, id, title, body, proposed_type, summary, topics,
@@ -230,7 +238,7 @@ class Store:
                 (draft.project, card_id, draft.title, draft.card, draft.proposed_type, draft.summary,
                  list(draft.topics), draft.since, list(draft.related), draft.replaces,
                  identity.subject, display_author or identity.subject, legacy_content,
-                 self._approval_route(conn, draft.project), identity.verified_email),
+                 route, identity.verified_email),
             )
             conn.execute("INSERT INTO hive_app.card_words VALUES (%s, %s, %s)",
                          (draft.project, card_id, words))
