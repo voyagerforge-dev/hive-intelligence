@@ -81,13 +81,15 @@ Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disa
 | `undo_decision(decision_id)` | Retract a decision or batch during its two-minute hold window |
 | `record_clarification(card_id, version, asked)` | Record which submitter IDs were asked for clarification (never sends email) |
 
-**In-chat forms.** Where the assistant declares form elicitation, on the 2026-07-28 protocol or
-the 2025-11-25 one, the person answers in a form before anything is written: `decide` and
-`decide_batch` read back the exact changes to confirm, a `decline` without a reason first offers
-the four reasons, and `submit_card` shows the project, type and title to confirm. A form carries
-only those fixed values and card IDs, never card text or the person's own words. Declining a
-form changes nothing. An assistant without forms is not asked, and the server enforces the same
-rules, so a decline without a reason is refused there.
+**In-chat forms.** Where the assistant declares form elicitation, in the request on the
+2026-07-28 protocol or over a stateful session on the 2025-11-25 one, the person answers in a
+form before anything is written. `decide` and `decide_batch` read back the exact changes to
+confirm. Only `decide` asks for a missing decline reason, by first offering the four reasons;
+`decide_batch` refuses a decline without one. `submit_card` shows the project, type and the
+contributor's one-line title to confirm. The review forms carry only tool values and card IDs,
+and no form carries the card body or the person's own words. Declining a form changes nothing.
+An assistant without forms is not asked and keeps its earlier behavior: decisions are recorded
+under the enforced rules, so a decline without a reason is refused, and cards are filed directly.
 
 A reviewer can decide a given card at one level only. Scheduled prompts should pre-approve only
 `my_review_tasks` and `list_review_tasks`, never `get_review_card` or any write/decision tool.

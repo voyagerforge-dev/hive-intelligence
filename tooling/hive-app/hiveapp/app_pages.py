@@ -9,15 +9,9 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 
 from .db import Identity, Store
-from .review import Review, age, clock
+from .review import DECLINE_LABELS, Review, age, clock
 
 HISTORY_PAGE = 50
-DECLINE_LABELS = {
-    "already_known": "Already known",
-    "not_correct": "Not correct",
-    "too_vague": "Too vague",
-    "not_for_the_hive": "Not for the Hive",
-}
 
 
 def decline_label(reason: str) -> str:

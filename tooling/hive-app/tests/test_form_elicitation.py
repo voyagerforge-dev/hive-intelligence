@@ -163,6 +163,24 @@ def test_decline_without_reason_asks_for_one(hive, database, mode):
 
 
 @pytest.mark.parametrize("mode", MODES)
+def test_decline_with_a_reason_only_confirms(hive, database, mode):
+    settings, store = hive
+    card_id = filed_card(store)
+    outcome = {}
+
+    async def steps(client):
+        arguments = await decline_args(client, card_id) | {"reason": "not_correct"}
+        outcome["result"] = reply(await client.call_tool("decide", arguments))
+
+    shown, _ = run_client(settings, mode, [accept(confirm=True)], steps)
+
+    assert [params.message for params in shown] == [
+        f"Confirm these exact Hive changes:\ndecline: {card_id} (Not correct)"]
+    assert outcome["result"]["decisions"] == [{"card_id": card_id, "action": "decline", "reason": "not_correct"}]
+    assert rows(database, "SELECT reason FROM hive_app.approval_decisions") == [("not_correct",)]
+
+
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("answers", [
     [types.ElicitResult(action="decline")],
     [types.ElicitResult(action="cancel")],
@@ -184,7 +202,10 @@ def test_unanswered_decline_records_nothing(hive, database, mode, answers):
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_submit_card_asks_to_confirm_project_type_and_title(hive, database, mode):
+@pytest.mark.parametrize("refusal", [
+    accept(confirm=False), types.ElicitResult(action="decline"), types.ElicitResult(action="cancel"),
+], ids=["unconfirmed", "declined", "cancelled"])
+def test_submit_card_asks_to_confirm_project_type_and_title(hive, database, mode, refusal):
     settings, _ = hive
     outcome = {}
 
@@ -193,7 +214,7 @@ def test_submit_card_asks_to_confirm_project_type_and_title(hive, database, mode
         outcome["refused"] = reply(await client.call_tool("submit_card", arguments))
         outcome["filed"] = reply(await client.call_tool("submit_card", arguments))
 
-    shown, _ = run_client(settings, mode, [accept(confirm=False), accept(confirm=True)], steps,
+    shown, _ = run_client(settings, mode, [refusal, accept(confirm=True)], steps,
                           subject=CONTRIBUTOR.subject, groups=list(CONTRIBUTOR.groups))
 
     expected = ("File this card in Hive Notes for review?\nProject: sample-kites\nType: memory\n"
@@ -239,11 +260,16 @@ def test_changes_that_cannot_happen_are_not_offered(hive, database, mode):
         no_header = reply(await client.call_tool("submit_card", {"card": BODY, "original_words": WORDS}))
         elsewhere = reply(await client.call_tool("submit_card", {
             "card": CARD.replace("client: sample-kites", "client: sample-robots"), "original_words": WORDS}))
-        outcome["submit"] = [no_header, elsewhere]
+        stale = reply(await client.call_tool("submit_card", {
+            "card": CARD.replace("client: sample-kites", f"client: sample-kites\nsupersedes: [{'a' * 32}]"),
+            "original_words": WORDS}))
+        outcome["submit"] = [no_header, elsewhere, stale]
 
     async def review(client):
-        outcome["decide"] = await client.call_tool("decide", {"card_id": "0" * 32, "version": "1." + "0" * 64,
-                                                              "action": "decline"})
+        missing = {"card_id": "0" * 32, "version": "1." + "0" * 64, "action": "decline"}
+        outcome["decide"] = reply(await client.call_tool("decide", missing))
+        outcome["batch"] = reply(await client.call_tool("decide_batch", {
+            "decisions": [missing | {"reason": "too_vague"}]}))
 
     shown, _ = run_client(settings, mode, [], contribute, subject=CONTRIBUTOR.subject,
                           groups=list(CONTRIBUTOR.groups))
@@ -251,6 +277,8 @@ def test_changes_that_cannot_happen_are_not_offered(hive, database, mode):
 
     assert shown == [] and shown_review == []
     assert outcome["submit"] == [{"error": "Start the card with a YAML header between two --- lines."},
-                                 {"error": "Project not available to this account."}]
-    assert outcome["decide"].is_error and "Card not available to this reviewer." in outcome["decide"].content[0].text
+                                 {"error": "Project not available to this account."},
+                                 {"error": "supersedes must name a current card in this project."}]
+    # The same JSON error a client without forms gets, not a failed tool call.
+    assert outcome["decide"] == outcome["batch"] == {"error": "Card not available to this reviewer."}
     assert rows(database, "SELECT 1 FROM hive_app.cards") == []

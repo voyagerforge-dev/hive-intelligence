@@ -37,6 +37,9 @@ Project = Annotated[str, StringConstraints(strict=True, max_length=64, pattern=r
 Target = Annotated[str, StringConstraints(strict=True, min_length=1, max_length=512, pattern=r"^[\w./-]+$")]
 Action = Literal["approve", "decline", "approve_and_replace", "change"]
 Reason = Literal["already_known", "not_correct", "too_vague", "not_for_the_hive"]
+# The words people read for each decline reason, on the pages and in chat forms.
+DECLINE_LABELS: dict[str, str] = {"already_known": "Already known", "not_correct": "Not correct",
+                                  "too_vague": "Too vague", "not_for_the_hive": "Not for the Hive"}
 Type = Literal["memory", "issue", "concept", "correction"]
 Path = Literal["elicitation", "enforced rules"]
 Wrong = list[Literal["private_data"]]
