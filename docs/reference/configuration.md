@@ -25,6 +25,7 @@ Several env vars keep historical names so upgrades do not silently start with de
 | `CLIENTS_DIR` | empty | Optional client cards and client records; empty disables client scope cleanly |
 | `RECORDS_DIR` | empty | Optional shared records (`<product>/` folders); invalid or empty tree refuses at startup |
 | `ASSETS_DIR` | empty | Optional external image dir; must be disjoint from corpus/records dirs |
+| `SKILLS_DIR` | empty | Optional corpus skills served over MCP ([Skills](hive-serve.md#skills)); empty is off, a missing dir or a skill that fails a check refuses at startup |
 | `EVAL_DIR` | empty | Labelled eval sets for `run_eval`, `eval-deep`, and `hiveserve.calibrate` |
 | `LEDGER_DSN` | empty | **Required** under `TOOL_PROFILE=full`; ignored under `TOOL_PROFILE=retrieval` |
 | `OKF_DATA_DIR` | `./.data` | Scratch output for `run_eval` and `eval-deep` reports |
@@ -132,7 +133,7 @@ command line; see [API specifications](hive-ingest.md#api-specifications) and
 
 ## Where the corpus is
 
-The corpus (`CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `EVAL_DIR`,
+The corpus (`CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`, `EVAL_DIR`,
 `CARD_CORPUS_ROOT`) lives in a separate repository from this engine. Nothing derives a corpus path
 by walking up from `__file__`, and no `.env.example` may hold a personal home-directory path.
 
@@ -143,6 +144,6 @@ nothing validates, and it must be exported to have any effect. It is not `CARD_C
 Every consumer validates its corpus path at the point of use and refuses an unset, empty, or
 missing directory naming the setting. `Path("")` resolves to `Path(".")` (the working directory),
 so empty values are checked explicitly before touching `pathlib`. Where a setting is optional
-(`CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`), empty means **off** at the shared boundary, never
+(`CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`), empty means **off** at the shared boundary, never
 the working directory. Emptiness checks count real items (for example loaded cards via
 `load_index`, not raw `*.md` files that could be `index.md` alone).
