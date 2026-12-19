@@ -179,6 +179,21 @@ def test_initialize_serves_both_skills(connector):
     assert modern_request(client, "skills/list", secret="invalid").status_code == 401
 
 
+def without_generated_titles(schema):
+    """The schema minus its string "title" annotations, which validate nothing.
+
+    mcp 2.3.0 generated a title for every argument and for the arguments object; 2.4.0 omits
+    them. The deployed contract is which arguments a client may send, so it holds on both.
+    A "title" whose value is a schema is an argument named title and stays.
+    """
+    if isinstance(schema, dict):
+        return {key: without_generated_titles(value) for key, value in schema.items()
+                if not (key == "title" and isinstance(value, str))}
+    if isinstance(schema, list):
+        return [without_generated_titles(item) for item in schema]
+    return schema
+
+
 def test_legacy_connector_replays_deployed_tool_contract(connector, database, monkeypatch):
     """The oracle is the deployed connector run with FakeMemos and invented calls."""
     client, _ = connector
@@ -190,7 +205,8 @@ def test_legacy_connector_replays_deployed_tool_contract(connector, database, mo
     }
     for entry in description:
         if entry["name"] in fixture["schemas"]:
-            assert entry["inputSchema"] == fixture["schemas"][entry["name"]]
+            assert without_generated_titles(entry["inputSchema"]) == \
+                without_generated_titles(fixture["schemas"][entry["name"]])
 
     tokens = {"<memory-created>": "2026-10-09T00:00:01Z",
               "<correction-created>": "2026-10-09T00:00:02Z"}
