@@ -40,7 +40,16 @@ claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
 
 Connect assistants to the Streamable HTTP MCP endpoint at `/mcp`. The connector serves the
 [contribute skill](../../skills/contribute/SKILL.md) and
-[review skill](../../skills/review/SKILL.md) as MCP `instructions`.
+[review skill](../../skills/review/SKILL.md) over MCP as `skill://contribute/SKILL.md` and
+`skill://review/SKILL.md`, with the Skills extension (`io.modelcontextprotocol/skills`). An
+assistant that supports it, such as Claude, loads a skill only when a person drafts or reviews.
+The wheel carries its own copies in `hiveapp/assistant_skills/`, and a test keeps them byte-identical
+to `skills/`.
+
+Every session also receives short MCP `instructions`
+([`connector-instructions.md`](../../tooling/hive-app/hiveapp/connector-instructions.md)). They name
+both skills, give the card's types and front matter, and keep the filing and review rules, so an
+assistant without Skills support still files only after a yes and decides only on the reviewer's word.
 
 ### Connector authentication
 

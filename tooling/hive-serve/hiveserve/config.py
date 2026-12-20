@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     # `get_card`. Empty disables visual asset serving cleanly; a value that does not name an
     # existing directory, or that overlaps a corpus directory, refuses at startup.
     assets_dir: str = ""
+    # The deployment's own skills folder, served over MCP with the Skills extension
+    # (io.modelcontextprotocol/skills): one subfolder per skill, each with a SKILL.md. Skills
+    # name a corpus's products and vocabulary, so they ship with the corpus and the engine has
+    # none of its own. Empty means no skills and no extension; a value that is not a directory
+    # of valid skills refuses at startup.
+    skills_dir: str = ""
     # Labelled eval sets, for the evaluation harness only. No default, deliberately: sets
     # name real card ids, so they ship with a corpus and there is nowhere here they could
     # plausibly be. A bare qa-set name used to resolve inside this package, a directory

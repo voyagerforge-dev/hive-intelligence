@@ -1,3 +1,8 @@
+---
+name: contribute
+description: Use when someone wants to capture a project fact, issue, or correction for Hive Notes. Draft a Hive card from the conversation and file it only after the person confirms. Not for answering questions or publishing knowledge.
+---
+
 # Draft and file a Hive card
 
 1. **Name the project.** Use the project the person named; ask if missing or ambiguous. Use `get_project_state()` without a project to discover the projects the person may file to. A shared proposal still starts in one project in Notes.
