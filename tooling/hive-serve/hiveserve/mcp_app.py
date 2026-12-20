@@ -10,6 +10,7 @@ from typing import Any, Literal
 import anyio
 from hivegen.corpus import require_dir
 from hivegen.records import require_shared_records
+from mcp.extensions.skills.server import Skills
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ImageContent, TextContent, ToolAnnotations
@@ -142,7 +143,7 @@ def build_mcp(settings, conn_factory, semantic=None) -> MCPServer:
     return mcp
 
 
-def skills_extensions(settings) -> list[skills.SkillsExtension]:
+def skills_extensions(settings) -> list[Skills]:
     """The Skills extension over SKILLS_DIR, or none when the setting is empty.
 
     Empty is off, never the working directory: Path("") is Path("."), which exists, and would
@@ -153,7 +154,7 @@ def skills_extensions(settings) -> list[skills.SkillsExtension]:
     sdir = require_dir(settings.skills_dir, setting="SKILLS_DIR",
                        what="the skills this server serves")
     try:
-        return [skills.SkillsExtension(skills.load_skills(sdir))]
+        return [Skills(skills.load_skills(sdir))]
     except skills.SkillError as error:
         raise SystemExit(f"SKILLS_DIR={settings.skills_dir}: {error}") from None
 

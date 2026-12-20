@@ -165,7 +165,7 @@ def test_initialize_serves_both_skills(connector):
     assert "Call `decide` only on the reviewer's own word" in served
 
     discovered = modern_request(client, "server/discover").json()["result"]
-    assert discovered["capabilities"]["extensions"] == {"io.modelcontextprotocol/skills": {}}
+    assert discovered["capabilities"]["extensions"] == {"io.modelcontextprotocol/skills": {"directoryRead": True}}
     assert discovered["instructions"] == served
     listed = modern_request(client, "skills/list").json()["result"]["skills"]
     assert [entry["uri"] for entry in listed] == ["skill://contribute/SKILL.md", "skill://review/SKILL.md"]

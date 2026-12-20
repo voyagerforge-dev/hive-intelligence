@@ -9,6 +9,8 @@ from typing import Annotated, Literal, get_args
 from urllib.parse import urlsplit
 
 import psycopg
+from mcp.extensions.skills.catalog import SkillCatalog
+from mcp.extensions.skills.server import Skills
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from mcp.server.auth.provider import AccessToken
 from mcp.server.mcpserver import (
@@ -45,13 +47,12 @@ from .review import (
     Version,
     Wrong,
 )
-from .skills import SkillsExtension, load_skills
 
 # The full contribute and review procedures are served as skills, which a client loads only when
 # a person drafts or reviews. The instructions every session receives are the rules a client
 # without Skills support still needs to draft and review safely, and point at both skills.
 CONNECTOR_INSTRUCTIONS = Path(__file__).with_name("connector-instructions.md").read_text(encoding="utf-8")
-SKILLS = load_skills(Path(__file__).with_name("assistant_skills"))
+SKILLS = SkillCatalog(Path(__file__).with_name("assistant_skills"))
 
 
 def _supports_form(capabilities: ClientCapabilities | None) -> bool:
@@ -215,7 +216,7 @@ def connector_app(mcp: MCPServer, settings: Settings, *, interactive: bool):
 
 def build_mcp(settings: Settings, store: Store) -> MCPServer:
     mcp = MCPServer("hive-notes", instructions=CONNECTOR_INSTRUCTIONS,
-                    extensions=[SkillsExtension(SKILLS)])
+                    extensions=[Skills(SKILLS)])
     legacy = LegacyNotes(store, settings)
 
     def submission(card: str, original_words: str, ctx: Context) -> Draft | dict:
