@@ -1189,7 +1189,7 @@ wheels = [
 
 [[package]]
 name = "vf-hive-gen"
-version = "0.11.3"
+version = "0.12.0"
 source = { editable = "../hive-gen" }
 dependencies = [
     { name = "boto3" },
@@ -1216,7 +1216,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "vf-hive-serve"
-version = "0.11.3"
+version = "0.12.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

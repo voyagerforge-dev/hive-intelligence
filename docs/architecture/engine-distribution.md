@@ -126,10 +126,10 @@ Pin every engine distribution you use to the same green release version in `pypr
 
 ```toml
 dependencies = [
-  "vf-hive-serve==0.11.3",
-  "vf-hive-app==0.11.3",
-  "vf-hive-gen==0.11.3",
-  "vf-hive-dbparse==0.11.3",
+  "vf-hive-serve==0.12.0",
+  "vf-hive-app==0.12.0",
+  "vf-hive-gen==0.12.0",
+  "vf-hive-dbparse==0.12.0",
 ]
 ```
 
