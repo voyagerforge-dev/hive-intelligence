@@ -62,7 +62,7 @@ def get_code(browser, provider, client_id, redirect=REDIRECT, **extra):
     assert "offline_access" in provider.authorization["scope"][0].split()
     response = browser.get("/oauth/callback", params={"state": provider.authorization["state"][0],
                                                       "code": "sample-code"})
-    assert response.status_code == 302, response.text
+    assert response.status_code == 303, response.text
     target = urlsplit(response.headers["location"])
     assert target.netloc == urlsplit(redirect).netloc and target.path == urlsplit(redirect).path
     args = parse_qs(target.query)
