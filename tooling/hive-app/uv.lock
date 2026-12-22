@@ -1183,7 +1183,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4,<5" },
-    { name = "authlib", specifier = ">=1.9,<2" },
+    { name = "authlib", specifier = ">=1.9,<1.10" },
     { name = "cryptography", specifier = ">=44" },
     { name = "fastapi", specifier = ">=0.135" },
     { name = "httpx", specifier = ">=0.27" },
