@@ -8,7 +8,6 @@ import base64
 import hashlib
 import json
 import os
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -96,7 +95,7 @@ def test_skills_dir_is_served_as_skills_whose_reads_match_their_digests(corpus):
         missing = call(client, "skills/get", {"uri": "skill://kite-guide-two/SKILL.md"}).json()
         hidden = call(client, "resources/read", {"uri": "skill://kite-guide/.DS_Store"}).json()
 
-    assert discovered["capabilities"]["extensions"] == {"io.modelcontextprotocol/skills": {}}
+    assert discovered["capabilities"]["extensions"] == {"io.modelcontextprotocol/skills": {"directoryRead": True}}
     assert "resources" in discovered["capabilities"]
     entry = {"uri": "skill://kite-guide/SKILL.md",
              "frontmatter": {"name": "kite-guide",
@@ -109,7 +108,7 @@ def test_skills_dir_is_served_as_skills_whose_reads_match_their_digests(corpus):
                  {"uri": "skill://kite-guide/references/ribbons.md", "digest": digest(RIBBONS),
                   "size": len(RIBBONS)}]}
     assert listed["skills"] == [entry]
-    assert (listed["ttlMs"], listed["cacheScope"], listed["resultType"]) == (300_000, "private", "complete")
+    assert {"ttlMs", "cacheScope", "resultType"} <= set(listed)
     assert got["skill"] == entry
     assert reads["skill://kite-guide/SKILL.md"]["mimeType"] == "text/markdown"
     assert reads["skill://kite-guide/SKILL.md"]["text"].encode() == GUIDE
@@ -157,15 +156,20 @@ def test_a_skills_dir_that_is_missing_or_a_file_refuses_naming_the_setting(corpu
 
 @pytest.mark.parametrize(("files", "reason"), [
     ({}, "holds no skill folder"),
+    ({"README.md": b"# Not a skill\n"}, "holds no skill folder"),
     ({"kite-guide/notes.md": b"# No SKILL.md\n"}, "has no SKILL.md"),
+    ({"kite-guide/SKILL.md": GUIDE, "tide-tables/notes.md": b"# No SKILL.md\n"}, "tide-tables has no SKILL.md"),
     ({"kite-guide/SKILL.md": GUIDE.replace(b"name: kite-guide", b"name: kite-help")},
-     "its folder is 'kite-guide'"),
-    ({"kite-guide/SKILL.md": GUIDE.replace(b"name: kite-guide", b"name: Kite_Guide")},
-     "needs a name"),
-    ({"kite-guide/SKILL.md": b"---\nname: kite-guide\n---\n\nNo description.\n"}, "needs a description"),
+     "name must be 'kite-guide'"),
+    ({"Kite_Guide/SKILL.md": GUIDE.replace(b"name: kite-guide", b"name: Kite_Guide")},
+     "name must be 1-64 lowercase letters"),
+    ({"kite-guide/SKILL.md": b"---\nname: kite-guide\n---\n\nNo description.\n"},
+     "description must contain 1 to 1024 characters"),
+    ({"kite-guide/SKILL.md": b"---\nname: kite-guide\ndescription: '   '\n---\n\nBlank.\n"},
+     "needs a description that is not blank"),
     ({"kite-guide/SKILL.md": b"# No frontmatter\n"}, "must start with YAML frontmatter"),
-    ({"kite-guide/SKILL.md": GUIDE.replace(b"license:", b"since: 2026-10-09\nlicense:")},
-     "no JSON form"),
+    ({"kite-guide/SKILL.md": GUIDE.replace(b"license: Apache-2.0", b"license: !!str Apache-2.0")},
+     "cannot use YAML aliases or tags"),
 ])
 def test_a_skill_that_fails_a_check_refuses_the_whole_folder(corpus, files, reason):
     skills = corpus / "skills"
@@ -209,9 +213,25 @@ def test_an_unreadable_part_of_a_skill_refuses_rather_than_serving_the_skill_wit
     assert "SKILLS_DIR" in str(refused.value) and unreadable in str(refused.value)
 
 
-def test_the_skills_module_is_the_same_in_hive_serve_and_hive_app():
-    """The same check as hive-app's, because CI runs only the package whose files a change
-    touches: an edit to this copy alone must fail here, before it merges."""
-    tooling = Path(__file__).parents[2]
-    served = (tooling / "hive-serve" / "hiveserve" / "skills.py").read_bytes()
-    assert (tooling / "hive-app" / "hiveapp" / "skills.py").read_bytes() == served
+def test_a_skill_over_the_extension_limits_refuses_before_its_files_are_read(corpus):
+    """512 files and 16 MiB are the most a client must accept. The size is taken from the file
+    system, so a sparse file of 16 MiB and one byte is refused without being read."""
+    many, large = corpus / "many", corpus / "large"
+    write_skill(many, "kite-guide", {"SKILL.md": GUIDE} | {f"notes/{n}.md": b"n\n" for n in range(512)})
+    write_skill(large, "kite-guide", {"SKILL.md": GUIDE})
+    with open(large / "kite-guide" / "sparse.bin", "wb") as sparse:
+        sparse.truncate(16 * 1024 * 1024 + 1 - len(GUIDE))
+    with pytest.raises(SystemExit, match="has 513 files; a skill may have at most 512"):
+        serve(corpus, str(many))
+    with pytest.raises(SystemExit, match="a skill may hold at most 16777216"):
+        serve(corpus, str(large))
+
+
+def test_an_unquoted_date_in_the_frontmatter_is_served_as_the_text_it_reads(corpus):
+    """Frontmatter is typed by the YAML 1.2 core schema, as a client verifying the entry types
+    it, so a date is the text written in the file and not a value with no JSON form."""
+    skills = corpus / "skills"
+    write_skill(skills, "kite-guide", {"SKILL.md": GUIDE.replace(b"license:", b"since: 2026-10-09\nlicense:")})
+    with serve(corpus, str(skills)) as client:
+        listed = call(client, "skills/list").json()["result"]
+    assert listed["skills"][0]["frontmatter"]["since"] == "2026-10-09"

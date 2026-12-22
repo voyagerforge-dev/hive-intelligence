@@ -25,7 +25,9 @@ dependencies = [
     "httpx2>=2.18.1",
     "itsdangerous>=2.2",
     "jinja2>=3.1.6",
-    "mcp>=2.3.0,<3",
+    # The Skills class (mcp.extensions.skills) is provisional upstream and may change in any 2.x
+    # minor release, so the next minor is a deliberate upgrade, not one a fresh install picks up.
+    "mcp[skills]>=2.4.0,<2.5",
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.5",
     "python-multipart>=0.0.22",

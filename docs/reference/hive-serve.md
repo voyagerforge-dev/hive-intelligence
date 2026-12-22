@@ -165,17 +165,21 @@ Guardrails in `hiveserve/assets.py`:
 
 A corpus ships its own skills, because they name its products and vocabulary; the engine has none of
 its own. Set `SKILLS_DIR` to the corpus's skills folder and the MCP door serves them with the Skills
-extension (`io.modelcontextprotocol/skills`): `server/discover` advertises it, `skills/list` and
-`skills/get` return each skill's frontmatter and a manifest of its files with SHA-256 digests and
-sizes, and each file is a `skill://<name>/<path>` resource read with `resources/read`. An assistant
-that supports the extension, such as Claude, loads a skill only when it needs it.
+extension (`io.modelcontextprotocol/skills`), using the `Skills` class of the `mcp` library:
+`server/discover` advertises it, `skills/list` and `skills/get` return each skill's frontmatter and a
+manifest of its files with SHA-256 digests and sizes, each file is a `skill://<name>/<path>`
+resource read with `resources/read`, and `resources/directory/read` lists a skill's folders. An
+assistant that supports the extension, such as Claude, loads a skill only when it needs it.
 
 - One subfolder per skill, holding a `SKILL.md` whose frontmatter `name` equals the folder name and
   which has a `description`. Files directly in `SKILLS_DIR`, such as a README, are not served, and
-  neither are names starting with a dot.
-- A folder with no skill, a skill that fails a check (name, description, frontmatter that is not
-  plain YAML, over 512 files or 16 MiB), a symbolic link anywhere, or a file or folder it cannot
-  read refuses at startup, naming `SKILLS_DIR` and the file.
+  neither are names starting with a dot or `__pycache__` folders inside a skill.
+- A folder with no skill, a subfolder with no `SKILL.md`, a skill that fails a check (name,
+  description, frontmatter the library refuses, such as YAML aliases or tags, over 512 files or
+  16 MiB), a symbolic link anywhere, or a file or folder it cannot read refuses at startup, naming
+  `SKILLS_DIR` and the file. The file count and size are taken before any file is read.
+- Frontmatter values are typed by the YAML 1.2 core schema, as a client verifying the entry types
+  them, so an unquoted date such as `since: 2026-10-09` is served as the text `"2026-10-09"`.
 - Skills are read once at startup and served from that snapshot, so a changed skill takes effect on
   the next restart. Empty `SKILLS_DIR` serves no skills and advertises no extension.
 
