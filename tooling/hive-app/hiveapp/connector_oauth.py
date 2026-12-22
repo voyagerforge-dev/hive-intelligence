@@ -1,6 +1,7 @@
 """Authlib authorization server for the single /mcp resource."""
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass
 from secrets import compare_digest
 from typing import Any
@@ -117,7 +118,7 @@ class OAuthRequest(OAuth2Request):
         self.payload = BasicOAuth2Payload(params)
 
     @property
-    def form(self) -> dict[str, str]:
+    def form(self) -> Mapping[str, str]:
         return self.payload.data
 
 
@@ -130,7 +131,7 @@ class S256Only(CodeChallenge):
 
 
 class CodeGrant(grants.AuthorizationCodeGrant):
-    TOKEN_ENDPOINT_AUTH_METHODS = AUTH_METHODS
+    TOKEN_ENDPOINT_AUTH_METHODS = list(AUTH_METHODS)  # noqa: RUF012 - Authlib types it list[str]
 
     def save_authorization_code(self, code, request):
         self.server.save_code(code, request)
@@ -147,7 +148,7 @@ class CodeGrant(grants.AuthorizationCodeGrant):
 
 
 class RefreshGrant(grants.RefreshTokenGrant):
-    TOKEN_ENDPOINT_AUTH_METHODS = AUTH_METHODS
+    TOKEN_ENDPOINT_AUTH_METHODS = list(AUTH_METHODS)  # noqa: RUF012 - Authlib types it list[str]
     INCLUDE_NEW_REFRESH_TOKEN = True
 
     def authenticate_refresh_token(self, refresh_token):
