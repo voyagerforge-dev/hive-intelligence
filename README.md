@@ -92,7 +92,7 @@ connect an MCP client, and watch a correction overlay attach to a card.
 ## Engine packages
 
 All Python distributions ship as **one engine at one version** from PyPI. Pinning
-`vf-hive-serve==0.11.3` pins the matching `vf-hive-gen` automatically.
+`vf-hive-serve==0.12.0` pins the matching `vf-hive-gen` automatically.
 
 ### Active packages
 

@@ -5,9 +5,9 @@ leaves out. It is a living record, not a release schedule or a promise.
 
 ## Where Hive is
 
-The engine ships at version `0.11.3`, including local ingest, API specification parsing, specialist
-local ML splitting, `verify-cards` card-vs-source auditing, record serving, visual assets, and
-multi-turn deep evaluation:
+The engine ships at version `0.12.0`, including local ingest, API specification parsing, specialist
+local ML splitting, `verify-cards` card-vs-source auditing, record serving, visual assets,
+multi-turn deep evaluation, and Skills over MCP:
 
 - **One engine, one version:** Nine PyPI packages ship together from a pushed `v*` tag
   ([What is released](docs/architecture/engine-distribution.md#what-is-released)), including

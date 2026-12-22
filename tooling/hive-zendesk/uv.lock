@@ -438,7 +438,7 @@ wheels = [
 
 [[package]]
 name = "vf-hive-zendesk"
-version = "0.11.3"
+version = "0.12.0"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },
