@@ -17,10 +17,7 @@ classifiers = [
 ]
 dependencies = [
     "anyio>=4,<5",
-    # Authlib 1.10 reworked grant hooks and authorization responses. Under it the connector
-    # accepts a plain PKCE request at /oauth/authorize and its redirects become 303, so moving
-    # to 1.10 is a port of connector_oauth.py and its tests, not an upgrade an install picks up.
-    "Authlib>=1.9,<1.10",
+    "Authlib>=1.10,<2",
     "cryptography>=44",
     "joserfc>=1.6,<2",
     "fastapi>=0.135",

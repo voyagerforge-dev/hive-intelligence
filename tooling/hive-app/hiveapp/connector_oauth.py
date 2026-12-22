@@ -123,6 +123,9 @@ class OAuthRequest(OAuth2Request):
 
 
 class S256Only(CodeChallenge):
+    def is_code_challenge_required(self, request) -> bool:
+        return True
+
     def validate_code_challenge(self, grant, redirect_uri):
         data = grant.request.payload.data
         if data.get("code_challenge_method") != "S256" or not data.get("code_challenge"):
@@ -159,6 +162,15 @@ class RefreshGrant(grants.RefreshTokenGrant):
 
     def _validate_token_scope(self, token):
         pass  # The issued scope is always the one scope Hive has.
+
+    def issue_token(self, user, refresh_token):
+        # Authlib 1.10 intersects requested and allowed scopes in BearerTokenGenerator, so
+        # forwarding an unknown requested scope would drop scope instead of issuing SCOPE.
+        return self.generate_token(
+            user=user,
+            scope=refresh_token.get_scope(),
+            include_refresh_token=self.INCLUDE_NEW_REFRESH_TOKEN,
+        )
 
     def revoke_old_credential(self, credential):
         # save_token rotated the row and recorded this spent credential atomically.
@@ -204,17 +216,15 @@ class Registration(ClientRegistrationEndpoint):
         # Validate only metadata we support. Do not use untrusted links or software statements.
         return validate_metadata(request.payload.data)
 
-    def generate_client_info(self, request):
-        info = super().generate_client_info(request)
-        if request.payload.data.get("token_endpoint_auth_method", "none") == "none":
-            del info["client_secret"], info["client_secret_expires_at"]
-        return info
-
     def save_client(self, client_info, client_metadata, request):
         self.server.insert_client(client_info, client_metadata, "dynamic")
 
 
 class Server(AuthorizationServer):
+    # /oauth/authorize validates before company sign-in and oauth_error never redirects errors,
+    # so deferring errors for anonymous users would render the consent page for invalid requests.
+    defer_anonymous_errors = False
+
     def __init__(self, conn: Connection[DictRow], settings: Settings, sso: SignIn, cipher: Fernet):
         super().__init__()
         self.conn = conn
