@@ -1,0 +1,114 @@
+{% extends 'shell.html' %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">Administration</p>
+  <h1>Settings</h1>
+  <p>Choose which Hive and sign-in group each project uses.</p>
+</div>
+<section class="panel settings-panel" aria-labelledby="project-title">
+  <h2 id="project-title">Projects</h2>
+  {% if managed %}
+  <ul class="project-list">
+    {% for project in managed %}
+    <li><strong>{{ project.name }}</strong><dl><dt>Slug</dt><dd>{{ project.slug }}</dd><dt>Hive</dt><dd>{{ project.hive_name }}</dd><dt>Sign-in group</dt><dd>{{ project.sign_in_group }}</dd></dl></li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>No projects configured.</p>{% endif %}
+</section>
+<section class="panel settings-panel" aria-labelledby="add-title">
+  <h2 id="add-title">Add a project</h2>
+  <p>Use an existing Hive name or enter a new one. The sign-in group must match your provider exactly.</p>
+  {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+  <form class="project-form" action="/settings/projects" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Project name<input required name="name" maxlength="120" value="{{ form.get('name', '') }}"></label>
+    <label>Project slug<input required name="slug" maxlength="64" pattern="[a-z0-9]+(?:-[a-z0-9]+)*" aria-describedby="slug-hint" value="{{ form.get('slug', '') }}"><small id="slug-hint">Use lowercase letters, digits and hyphens.</small></label>
+    <label>Hive name<input required name="hive_name" maxlength="120" value="{{ form.get('hive_name', '') }}"></label>
+    <label>Sign-in group<input required name="sign_in_group" maxlength="256" value="{{ form.get('sign_in_group', '') }}"></label>
+    <button type="submit" class="primary">Add project</button>
+  </form>
+</section>
+<section class="panel settings-panel" id="approval" aria-labelledby="approval-title">
+  <h2 id="approval-title">Approval</h2>
+  <p>Assign each level a role. A route change applies only to new cards. A role's sign-in group change also applies to cards already waiting.</p>
+  {% if approval_error %}<p class="form-error" role="alert">{{ approval_error }}</p>{% endif %}
+  <h3>Approver roles</h3>
+  <ul class="project-list">
+    {% for role in roles %}<li><strong>{{ role.name }}</strong> · {{ role.sign_in_group }}</li>{% endfor %}
+  </ul>
+  <form class="project-form" action="/settings/approval/roles" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Role name<input required name="name" maxlength="120"></label>
+    <label>Sign-in group<input required name="sign_in_group" maxlength="256"></label>
+    <button class="primary" type="submit">Save role</button>
+  </form>
+  <h3>Approval route</h3>
+  {% macro route(project, title, current) %}
+  <form class="project-form" action="/settings/approval/route" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="project" value="{{ project }}">
+    <fieldset>
+      <legend>{{ title }}</legend>
+      {% for level in range(1, 5) %}
+      <label>Level {{ level }}
+        <select name="level_{{ level }}" {% if level == 1 and not project %}required{% endif %}>
+          <option value="">{% if level == 1 and project %}Use company default{% else %}No level{% endif %}</option>
+          {% for role in roles %}
+          <option value="{{ role.name }}" {% if current[level - 1] == role.name %}selected{% endif %}>{{ role.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+    </fieldset>
+    <button class="primary" type="submit">Save route</button>
+  </form>
+  {% endmacro %}
+  {{ route('', 'Company default', routes.get('', ['Administrator'])) }}
+  {% for project in managed %}
+  <details {% if project.slug in routes %}open{% endif %}>
+    <summary>{{ project.name }}{% if project.slug not in routes %} · Uses company default{% endif %}</summary>
+    {{ route(project.slug, 'Project override', routes.get(project.slug, [])) }}
+  </details>
+  {% endfor %}
+</section>
+<section class="panel settings-panel" id="email" aria-labelledby="mail-title">
+  <h2 id="mail-title">Email digest</h2>
+  {% if mail_error %}<p class="form-error" role="alert">{{ mail_error }}</p>{% endif %}
+  {% if mail_tested %}<p role="status">Test digest sent to your verified email address.</p>{% endif %}
+  {% if mail_enabled %}
+  <p>Mail is configured. The default sending hour is 08:00 ({{ mail_zone }}).</p>
+  <form class="project-form" action="/settings/email/test" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="primary" type="submit">Send me a test digest</button>
+  </form>
+  {% else %}<p>{{ mail_off }}</p>{% endif %}
+</section>
+<section class="panel settings-panel" id="contributors" aria-labelledby="contributor-settings-title">
+  <h2 id="contributor-settings-title">Contributors</h2>
+  <p>Contributor numbers are {{ 'on' if show_contributors else 'off' }}. Names on cards stay visible either way.</p>
+  <form class="preference-form" method="post" action="/settings/contributors">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="enabled" value="{{ 'false' if show_contributors else 'true' }}">
+    <button class="primary" type="submit">{{ 'Turn off contributor numbers' if show_contributors else 'Turn on contributor numbers' }}</button>
+  </form>
+</section>
+{% if oauth_enabled %}
+<section class="panel settings-panel" aria-labelledby="connector-title">
+  <h2 id="connector-title">Connector clients</h2>
+  <p>Register a client for an assistant that asks for a client ID and secret.</p>
+  {% if client_error %}<p class="form-error" role="alert">{{ client_error }}</p>{% endif %}
+  {% if client %}
+  <p>Copy the secret now. Hive does not show it again.</p>
+  <dl><dt>Client ID</dt><dd><code>{{ client.client_id }}</code></dd>
+      <dt>Client secret</dt><dd><code>{{ client.client_secret }}</code></dd></dl>
+  {% endif %}
+  <form class="project-form" action="/settings/connector-clients" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Client name<input required name="name" maxlength="120"></label>
+    <label>Redirect URI<input required type="url" name="redirect_uri" maxlength="1024"></label>
+    <button class="primary" type="submit">Register client</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,50 @@
+type: document-record
+id: alpha/doc/widget-design
+version: v1.10
+cite: alpha/doc/widget-design@v1.10
+source:
+  files:
+  - widget-design v1.10.docx
+  sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+extracted: '2026-01-01T00:00:00+00:00'
+sections:
+- id: purpose
+  cite: alpha/doc/widget-design@v1.10#purpose
+  number: '1'
+  title: Purpose
+  level: 1
+  parent: null
+- id: queue-table
+  cite: alpha/doc/widget-design@v1.10#queue-table
+  number: '4'
+  title: Queue table
+  level: 1
+  parent: null
+- id: paint-curing
+  cite: alpha/doc/widget-design@v1.10#paint-curing
+  number: '4.1'
+  title: Paint curing
+  level: 2
+  parent: queue-table
+tables:
+- id: t1
+  cite: alpha/doc/widget-design@v1.10#t1
+  section: queue-table
+  rows: 4
+  columns:
+  - Part
+  - Queue name
+  - Handler
+  caption: null
+figures:
+- id: fig01
+  cite: alpha/doc/widget-design@v1.10#fig01
+  section: queue-table
+  state: gap
+  reason: the picture is kept, not read yet
+  image:
+    sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  caption: Layout of the paint line
+  text:
+  - Paint booth
+  - Drying rack

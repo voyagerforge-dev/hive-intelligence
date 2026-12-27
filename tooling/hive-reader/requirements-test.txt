@@ -1,0 +1,10 @@
+# Web and test pins match the pinned vLLM base image, so CI tests the versions the
+# service runs without installing GPU libraries. httpx2 is what Starlette 1.10's
+# TestClient uses in place of httpx. Linters (ruff, mypy) are installed by CI.
+fastapi==0.136.3
+starlette==1.10.0
+httpx==0.29.0
+httpx2==2.18.1
+pillow==13.0.0
+python-multipart==0.0.34
+pytest==9.2.0

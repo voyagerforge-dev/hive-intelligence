@@ -1,0 +1,20 @@
+{% extends 'shell.html' %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">Notes · Review delivery</p>
+  <h1>{{ title }}</h1>
+  <p>{{ intro }}</p>
+  <p><a class="text-link" href="/notes#daily-email">Go to Your daily email</a></p>
+</div>
+<section class="panel settings-panel delivery-guide" aria-labelledby="prompt-title">
+  <h2 id="prompt-title">Prompt to paste</h2>
+  <blockquote>{{ prompt }}</blockquote>
+</section>
+{% for heading, steps in platforms %}
+<section class="panel settings-panel delivery-guide" aria-labelledby="platform-{{ loop.index }}">
+  <h2 id="platform-{{ loop.index }}">{{ heading }}</h2>
+  <ol>{% for step in steps %}<li>{{ step }}</li>{% endfor %}</ol>
+</section>
+{% endfor %}
+{% endblock %}

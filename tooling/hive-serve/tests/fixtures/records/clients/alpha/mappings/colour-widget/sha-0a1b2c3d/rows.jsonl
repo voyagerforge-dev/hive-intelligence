@@ -1,0 +1,2 @@
+{"id": "alpha/mapping/colour-widget@sha-0a1b2c3d#colour-fields.r8", "sheet": "Colour fields", "row": 8, "kind": "field", "field": "GlossTrackKind", "fields": {"Field": "GlossTrackKind", "Target value": "GLOSS_CODE for glossy widgets"}}
+{"id": "alpha/mapping/colour-widget@sha-0a1b2c3d#colour-fields.r9", "sheet": "Colour fields", "row": 9, "kind": "field", "field": "MatteControlled", "fields": {"Field": "MatteControlled", "Target value": "NA"}}

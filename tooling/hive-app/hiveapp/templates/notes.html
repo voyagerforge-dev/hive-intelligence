@@ -1,0 +1,44 @@
+{% extends 'shell.html' %}
+{% from 'review_parts.html' import author %}
+{% block title %}Notes{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">{{ current.name if current else 'Workspace' }} / Review</p>
+  <h1>Notes</h1>
+  <p><strong>Decide in your assistant.</strong> Ask it: what is waiting for me in Hive?</p>
+  <p><a class="text-link" href="/notes/delivery">Get your Hive tasks every morning</a></p>
+</div>
+{% include 'digest_panel.html' %}
+<nav class="filters" aria-label="Filter waiting notes">
+  <a href="{{ prefix }}/notes"{% if not level and not clarification %} aria-current="true"{% endif %}>All notes</a>
+  {% for option in range(1, 5) %}<a href="{{ prefix }}/notes?level={{ option }}"{% if level == option %} aria-current="true"{% endif %}>Level {{ option }}</a>{% endfor %}
+  <a href="{{ prefix }}/notes?clarification=true"{% if clarification and not level %} aria-current="true"{% endif %}>Clarification</a>
+</nav>
+<section class="report-section" aria-labelledby="waiting">
+  <h2 id="waiting">Waiting for review <span class="badge">{{ waiting | length }}</span></h2>
+  <ul class="notes">
+    {% for note in waiting %}
+    <li class="panel note">
+      <p class="eyebrow">{{ project_names[note.project_slug] }} · Level {{ note.review_level }} · {{ note.age | duration }} waiting</p>
+      <h3><a class="text-link" href="/memos/{{ note.id }}">{{ note.title }}</a></h3>
+      <p>Filed by {{ author(note, show_contributors and (note.submitted_by == viewer or note.is_reviewer), prefix) }}</p>
+      {% if note.asked_at %}<p><span class="badge attention">Waiting for clarification</span></p>{% endif %}
+    </li>
+    {% else %}<li class="panel note"><p>No notes are waiting in this view.</p></li>{% endfor %}
+  </ul>
+</section>
+{% if not level and not clarification %}
+<section class="report-section" aria-labelledby="declined">
+  <h2 id="declined">Declined <span class="badge">{{ declined | length }}</span></h2>
+  <ul class="notes">
+    {% for note in declined %}
+    <li class="panel note">
+      <p class="eyebrow">{{ project_names[note.project_slug] }}</p>
+      <h3><a class="text-link" href="/memos/{{ note.id }}">{{ note.title }}</a></h3>
+      <p>Filed by {{ author(note, show_contributors and (note.submitted_by == viewer or note.is_reviewer), prefix) }}{% if note.decline_reason %} · {{ note.decline_reason | decline_label }}{% endif %}</p>
+    </li>
+    {% else %}<li class="panel note"><p>No declined notes are visible to you.</p></li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,31 @@
+{% extends 'shell.html' %}
+{% from 'review_parts.html' import period %}
+{% block title %}Contributors{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="breadcrumb"><a href="{{ prefix }}/overview">Overview</a> / Contributors</p>
+  <h1>Contributors</h1>
+  <p>Who filed notes and whose cards reached the Hive. Only approved cards that reached the Hive count as contributions.</p>
+</div>
+<div class="report-toolbar">
+  {{ period(prefix ~ '/overview/contributors', days) }}
+  <a class="subtle theme" href="{{ prefix }}/overview/contributors.csv?days={{ days }}">Export CSV</a>
+</div>
+<nav class="filters" aria-label="Contributor projects">
+  <a href="/overview/contributors?days={{ days }}"{% if not current %} aria-current="true"{% endif %}>All projects</a>
+  {% for project in projects %}<a href="/projects/{{ project.slug }}/overview/contributors?days={{ days }}"{% if current and current.slug == project.slug %} aria-current="true"{% endif %}>{{ project.name }}</a>{% endfor %}
+</nav>
+<ul class="notes" aria-label="Contributors, most approved cards first">
+  {% for person in people %}
+  <li class="panel note contributor-row">
+    <div><h2><a class="text-link" href="{{ prefix }}/overview/contributors/{{ person.key }}?days={{ days }}">{{ person.name }}</a></h2>
+      <p>{{ person.projects | sort | join(' · ') }}</p></div>
+    <dl class="report-facts">
+      <div><dt>In the Hive</dt><dd>{{ person.approved }}</dd></div>
+      <div><dt>Declined</dt><dd>{{ person.declined }}</dd></div>
+      <div><dt>Waiting</dt><dd>{{ person.waiting }}</dd></div>
+    </dl>
+  </li>
+  {% else %}<li class="panel note"><p>No contributors are visible to you in this period.</p></li>{% endfor %}
+</ul>
+{% endblock %}

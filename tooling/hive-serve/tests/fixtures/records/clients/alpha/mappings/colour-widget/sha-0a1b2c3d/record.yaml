@@ -1,0 +1,17 @@
+type: mapping-record
+id: alpha/mapping/colour-widget
+version: sha-0a1b2c3d
+cite: alpha/mapping/colour-widget@sha-0a1b2c3d
+source:
+  files:
+  - colour-widget.xlsx
+  sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+extracted: '2026-01-01T00:00:00+00:00'
+sheets:
+- id: colour-fields
+  cite: alpha/mapping/colour-widget@sha-0a1b2c3d#colour-fields
+  name: Colour fields
+  state: visible
+  rows: 2
+  headers: []
+notes: []

@@ -1,0 +1,13 @@
+{% macro author(card, show_link, prefix='') -%}
+  {%- if show_link and card.submitted_by -%}
+  <a class="text-link" href="{{ prefix }}/overview/contributors/{{ card.submitted_by | contributor_key }}">{{ card.display_author or card.submitted_by }}</a>
+  {%- else -%}{{ card.display_author or card.submitted_by or 'Unknown submitter' }}{%- endif -%}
+{%- endmacro %}
+{% macro timestamp(value) -%}
+<time datetime="{{ value.isoformat() }}">{{ value.strftime('%d %b %Y, %H:%M %Z') }}</time>
+{%- endmacro %}
+{% macro period(prefix, days) %}
+<nav class="filters" aria-label="Reporting period">
+  {% for option in (7, 30, 90) %}<a href="{{ prefix }}?days={{ option }}"{% if option == days %} aria-current="true"{% endif %}>{{ option }} days</a>{% endfor %}
+</nav>
+{% endmacro %}

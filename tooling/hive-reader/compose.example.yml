@@ -1,0 +1,67 @@
+name: hive-reader
+# Example Compose file for self-hosted operators running hive-reader beside docling-serve.
+# Copy to compose.yml, adjust the GPU budget and bind address in .env, and run:
+#   docker compose build
+#   docker compose run --rm hive-reader fetch-models
+#   docker compose up -d
+#
+# - POST /v1/read/file passes documents to docling-serve over the shared Compose network.
+# - CLIP ViT-L/14-336 classifies each picture as content or decoration.
+# - PP-DocLayoutV3 locates picture regions; PaddleOCR-VL-1.6 (vLLM child process) reads
+#   tables and text positions.
+#
+# Publish the port on loopback or a private network address only; do not expose it directly
+# to the public internet.
+services:
+  docling:
+    image: quay.io/docling-project/docling-serve-cu126:v1.41.0
+    environment:
+      - DOCLING_SERVE_ENABLE_UI=false
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  hive-reader:
+    image: hive-reader:local
+    build: .
+    depends_on:
+      - docling
+    # tini as PID 1 forwards stop signals so the app stops its vLLM child process cleanly.
+    init: true
+    stop_grace_period: 10s
+    ports:
+      - "${HIVE_READER_BIND_ADDRESS:-127.0.0.1}:5002:5002"
+    volumes:
+      - models:/models
+      # Optional: put a file named api-key in ./secrets to require X-Api-Key on every
+      # route except /health. The directory may be empty.
+      - ./secrets:/run/hive-reader-secrets:ro
+    # vLLM exchanges tensors between worker processes through shared memory.
+    shm_size: 2gb
+    environment:
+      - HIVE_READER_DOCLING_URL=http://docling:5001
+      - NVIDIA_VISIBLE_DEVICES=all
+      - HIVE_READER_VLM_GPU_MEMORY_UTILIZATION=${HIVE_READER_VLM_GPU_MEMORY_UTILIZATION:-0.35}
+      - HIVE_READER_IDLE_UNLOAD_SECONDS=${HIVE_READER_IDLE_UNLOAD_SECONDS:-15}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5002/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  models:

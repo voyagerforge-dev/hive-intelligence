@@ -1,0 +1,358 @@
+{
+  "schemas": {
+    "submit_memory_promotion": {
+      "properties": {
+        "client": {
+          "title": "Client",
+          "type": "string"
+        },
+        "product": {
+          "title": "Product",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "lesson": {
+          "title": "Lesson",
+          "type": "string"
+        },
+        "context": {
+          "default": "",
+          "title": "Context",
+          "type": "string"
+        },
+        "platform": {
+          "default": "",
+          "title": "Platform",
+          "type": "string"
+        },
+        "related": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Related"
+        },
+        "citations": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citations"
+        }
+      },
+      "required": [
+        "client",
+        "product",
+        "title",
+        "lesson"
+      ],
+      "title": "submit_memory_promotionArguments",
+      "type": "object"
+    },
+    "submit_correction": {
+      "properties": {
+        "target_concept_id": {
+          "title": "Target Concept Id",
+          "type": "string"
+        },
+        "corrected_fact": {
+          "title": "Corrected Fact",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "citations": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Citations"
+        },
+        "supersedes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supersedes"
+        }
+      },
+      "required": [
+        "target_concept_id",
+        "corrected_fact",
+        "rationale"
+      ],
+      "title": "submit_correctionArguments",
+      "type": "object"
+    },
+    "list_pending_contributions": {
+      "properties": {
+        "client": {
+          "default": "",
+          "title": "Client",
+          "type": "string"
+        },
+        "kind": {
+          "default": "",
+          "title": "Kind",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "title": "Limit",
+          "type": "integer"
+        }
+      },
+      "title": "list_pending_contributionsArguments",
+      "type": "object"
+    }
+  },
+  "calls": [
+    {
+      "tool": "list_pending_contributions",
+      "arguments": {},
+      "reply": {
+        "pending": [],
+        "count": 0
+      }
+    },
+    {
+      "tool": "submit_memory_promotion",
+      "arguments": {
+        "client": " COBALT-KITES ",
+        "product": "paper-craft",
+        "title": "Wind ribbons\n are in the blue drawer",
+        "lesson": "Use the blue drawer for #ribbons and `#extras`.",
+        "context": "Before practice.",
+        "platform": "workbench",
+        "related": [
+          "paper-craft/ribbons"
+        ],
+        "citations": [
+          "kit-guide.md"
+        ]
+      },
+      "reply": {
+        "memo": "memos/<memory-id>",
+        "space": "cobalt-kites",
+        "url": "https://hive.example.invalid/memos/<memory-id>",
+        "status": "pending",
+        "tags": [
+          "cobalt-kites",
+          "memory",
+          "pending"
+        ],
+        "next_steps": "Filed in the COBALT-KITES space of Notes, tagged #pending. The next shift sees it now, in Notes or by asking Claude for pending contributions. The owner reviews it in Notes. An approved note is copied to the private notes repository and then removed from Notes; it is checked there, and becomes a Hive card only when the owner says so. A rejected note is archived in Notes. Nothing is merged automatically and there is no fixed time for it to go live."
+      }
+    },
+    {
+      "tool": "submit_correction",
+      "arguments": {
+        "target_concept_id": "paper-craft/ribbons",
+        "corrected_fact": "Wind ribbons are reusable.",
+        "rationale": "The sample kit includes a storage sleeve.",
+        "citations": [
+          "kit-guide.md"
+        ],
+        "supersedes": [
+          "paper-craft/older-correction"
+        ]
+      },
+      "reply": {
+        "memo": "memos/<correction-id>",
+        "space": "cobalt-kites",
+        "url": "https://hive.example.invalid/memos/<correction-id>",
+        "status": "pending",
+        "tags": [
+          "correction",
+          "pending"
+        ],
+        "next_steps": "Filed in the COBALT-KITES space of Notes, tagged #pending. The next shift sees it now, in Notes or by asking Claude for pending contributions. The owner reviews it in Notes. An approved note is copied to the private notes repository and then removed from Notes; it is checked there, and becomes a Hive card only when the owner says so. A rejected note is archived in Notes. Nothing is merged automatically and there is no fixed time for it to go live."
+      }
+    },
+    {
+      "tool": "list_pending_contributions",
+      "arguments": {},
+      "reply": {
+        "pending": [
+          {
+            "memo": "memos/<correction-id>",
+            "space": "cobalt-kites",
+            "url": "https://hive.example.invalid/memos/<correction-id>",
+            "created": "<correction-created>",
+            "author": "fictional-person",
+            "kind": "correction",
+            "clients": [],
+            "tags": [
+              "correction",
+              "pending"
+            ],
+            "content": "## [correction] paper-craft/ribbons\n\n_Submitted via hive-author by fictional-person._\n\n### Target concept id\n\npaper-craft/ribbons\n\n### Corrected fact\n\nWind ribbons are reusable.\n\n### Rationale\n\nThe sample kit includes a storage sleeve.\n\n### Citation source files\n\nkit-guide.md\n\n### Supersedes (optional)\n\npaper-craft/older-correction\n\n#correction #pending\n"
+          },
+          {
+            "memo": "memos/<memory-id>",
+            "space": "cobalt-kites",
+            "url": "https://hive.example.invalid/memos/<memory-id>",
+            "created": "<memory-created>",
+            "author": "fictional-person",
+            "kind": "memory",
+            "clients": [
+              "cobalt-kites"
+            ],
+            "tags": [
+              "cobalt-kites",
+              "memory",
+              "pending"
+            ],
+            "content": "## [memory] Wind ribbons are in the blue drawer\n\n_Submitted via hive-author by fictional-person._\n\n### Product\n\npaper-craft\n\n### Client\n\ncobalt-kites\n\n### Title\n\nWind ribbons are in the blue drawer\n\n### The lesson (de-personalised)\n\nUse the blue drawer for \\#ribbons and `#extras`.\n\n### When it applies\n\nBefore practice.\n\n### Platform (optional)\n\nworkbench\n\n### Related concept ids (optional)\n\npaper-craft/ribbons\n\n### Citation source files (optional)\n\nkit-guide.md\n\n#cobalt-kites #memory #pending\n"
+          }
+        ],
+        "count": 2
+      }
+    },
+    {
+      "tool": "list_pending_contributions",
+      "arguments": {
+        "client": "cobalt-kites",
+        "limit": 1
+      },
+      "reply": {
+        "pending": [
+          {
+            "memo": "memos/<memory-id>",
+            "space": "cobalt-kites",
+            "url": "https://hive.example.invalid/memos/<memory-id>",
+            "created": "<memory-created>",
+            "author": "fictional-person",
+            "kind": "memory",
+            "clients": [
+              "cobalt-kites"
+            ],
+            "tags": [
+              "cobalt-kites",
+              "memory",
+              "pending"
+            ],
+            "content": "## [memory] Wind ribbons are in the blue drawer\n\n_Submitted via hive-author by fictional-person._\n\n### Product\n\npaper-craft\n\n### Client\n\ncobalt-kites\n\n### Title\n\nWind ribbons are in the blue drawer\n\n### The lesson (de-personalised)\n\nUse the blue drawer for \\#ribbons and `#extras`.\n\n### When it applies\n\nBefore practice.\n\n### Platform (optional)\n\nworkbench\n\n### Related concept ids (optional)\n\npaper-craft/ribbons\n\n### Citation source files (optional)\n\nkit-guide.md\n\n#cobalt-kites #memory #pending\n"
+          }
+        ],
+        "count": 1
+      }
+    },
+    {
+      "tool": "list_pending_contributions",
+      "arguments": {
+        "kind": "correction"
+      },
+      "reply": {
+        "pending": [
+          {
+            "memo": "memos/<correction-id>",
+            "space": "cobalt-kites",
+            "url": "https://hive.example.invalid/memos/<correction-id>",
+            "created": "<correction-created>",
+            "author": "fictional-person",
+            "kind": "correction",
+            "clients": [],
+            "tags": [
+              "correction",
+              "pending"
+            ],
+            "content": "## [correction] paper-craft/ribbons\n\n_Submitted via hive-author by fictional-person._\n\n### Target concept id\n\npaper-craft/ribbons\n\n### Corrected fact\n\nWind ribbons are reusable.\n\n### Rationale\n\nThe sample kit includes a storage sleeve.\n\n### Citation source files\n\nkit-guide.md\n\n### Supersedes (optional)\n\npaper-craft/older-correction\n\n#correction #pending\n"
+          }
+        ],
+        "count": 1
+      }
+    },
+    {
+      "tool": "list_pending_contributions",
+      "arguments": {
+        "kind": "issue"
+      },
+      "reply": {
+        "error": "unknown_kind: use memory or correction"
+      }
+    },
+    {
+      "tool": "list_pending_contributions",
+      "arguments": {
+        "client": "plum-robots"
+      },
+      "reply": {
+        "error": "not_permitted: your account may use the spaces of cobalt-kites"
+      }
+    },
+    {
+      "tool": "submit_correction",
+      "arguments": {
+        "target_concept_id": "other/card",
+        "corrected_fact": "not used",
+        "rationale": "not used"
+      },
+      "reply": {
+        "error": "unknown_product: use a card of one of paper-craft"
+      }
+    },
+    {
+      "tool": "submit_memory_promotion",
+      "arguments": {
+        "client": "absent",
+        "product": "paper-craft",
+        "title": "not used",
+        "lesson": "not used"
+      },
+      "reply": {
+        "error": "unknown_client: use one of cobalt-kites, plum-robots"
+      }
+    },
+    {
+      "tool": "list_pending_contributions",
+      "arguments": {
+        "client": "cobalt-kites"
+      },
+      "reply": {
+        "pending": [],
+        "count": 0,
+        "unavailable": [
+          "cobalt-kites"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+type: diagram-record
+id: alpha/diagram/paint-flow
+version: v1
+cite: alpha/diagram/paint-flow@v1
+kind: diagram
+derivation: exact
+source:
+  files:
+  - flow.vsdx
+nodes:
+- id: n3
+  label: Paint planner
+- id: n4
+  label: Paint broker
+edges:
+- id: e6
+  from: n3
+  to: n4
+  label: paint jobs
+  arrow: forward
+  derivation: exact
+  review:
+    state: not needed
+labels:
+- id: title
+  text: Paint flow
+  role: title
+mermaid: 'flowchart LR
+
+  '

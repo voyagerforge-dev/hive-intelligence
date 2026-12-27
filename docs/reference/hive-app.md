@@ -1,0 +1,187 @@
+# hive-app
+
+Web UI and OAuth MCP connector for filing drafts and corrections, running multi-level human review,
+sending daily reviewer digests, taking encrypted database backups, and publishing approved cards
+to Git. Package `hiveapp`, distribution `vf-hive-app`.
+
+Hive App is the **only supported write and review route** for a Hive corpus. It stores drafts and
+approvals in Postgres and does not mount a corpus or call an LLM. For configuration variables, see
+[Configuration](configuration.md#hive-app).
+
+## CLI commands
+
+| Command | Purpose |
+|---|---|
+| `hiveapp init-db --runtime-role <role>` | Initialize or migrate the `hive_app` Postgres schema using the schema-owner DSN; re-run before upgrading |
+| `hiveapp serve [--host 127.0.0.1] [--port 8000]` | Run the web app and `/mcp` connector behind a TLS reverse proxy using the unprivileged runtime DSN |
+| `hiveapp send-digests` | Send eligible weekday email digests once; schedule every 15 minutes (`*/15 * * * *`) when SMTP is configured |
+| `hiveapp backup` | Write a Fernet-encrypted `pg_dump` snapshot (`hive-app-*.dump.fernet`) into `HIVE_APP_BACKUP_DIR` |
+| `hiveapp restore <snapshot-file>` | Validate and restore an encrypted snapshot into an empty database in one transaction |
+
+`GET /healthz` returns `200` when the `hive_app` schema is reachable under the runtime role, or
+`503` otherwise. It does not call the OIDC provider.
+
+## Web UI and access model
+
+Sign-in uses OIDC authorization code flow with PKCE (`S256`) and signed ID tokens carrying group
+claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
+`<HIVE_APP_PUBLIC_ORIGIN>/auth/callback` at your provider.
+
+- **Read-only web pages:** **Notes** (waiting and declined cards), **Card** (approval trail and
+  clarifications), **Overview** (queue counts, wait medians, **Reviewers reached**, and backup/digest
+  alarms), and **Contributors** (7/30/90-day approved card counts with CSV export; toggleable in
+  **Settings > Contributors**). Decisions are recorded only through the assistant connector.
+- **Row-level isolation:** Only projects matching a group in the signed-in session appear; direct
+  links to unauthorized projects return `404`, backed by PostgreSQL row-level security (RLS).
+  `HIVE_APP_ADMIN_GROUP` manages projects and approval routes (1 to 4 levels) in **Settings** but
+  cannot bypass project group membership.
+
+## File Notes through an assistant
+
+Connect assistants to the Streamable HTTP MCP endpoint at `/mcp`. The connector serves the
+[contribute skill](../../skills/contribute/SKILL.md) and
+[review skill](../../skills/review/SKILL.md) over MCP as `skill://contribute/SKILL.md` and
+`skill://review/SKILL.md`, with the Skills extension (`io.modelcontextprotocol/skills`). An
+assistant that supports it, such as Claude, loads a skill only when a person drafts or reviews.
+The wheel carries its own copies in `hiveapp/assistant_skills/`, and a test keeps them byte-identical
+to `skills/`.
+
+Every session also receives short MCP `instructions`
+([`connector-instructions.md`](../../tooling/hive-app/hiveapp/connector-instructions.md)). They name
+both skills, give the card's types and front matter, and keep the filing and review rules, so an
+assistant without Skills support still files only after a yes and decides only on the reviewer's word.
+
+### Connector authentication
+
+Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disabled):
+
+1. **Hive OAuth (`HIVE_APP_CONNECTOR_ENCRYPTION_KEY`):** Registers `/oauth/callback` with
+   `offline_access`, advertises discovery at `/.well-known/oauth-protected-resource/mcp` and
+   `/.well-known/oauth-authorization-server`, supports dynamic registration, Settings clients
+   (`client_secret_post`), or allowlisted metadata URLs (`HIVE_APP_CONNECTOR_CLIENT_METADATA_IDS`),
+   issues 1-hour access tokens and rotating 30-day refresh tokens (reusing an old refresh token
+   revokes the grant).
+2. **Trusted authentication proxy (`HIVE_APP_CONNECTOR_PROXY_SECRET`):** Proxy strips inbound
+   copies and forwards verified `X-Hive-Proxy-Secret`, `X-Hive-Subject`, `X-Hive-Groups` (JSON
+   array), and optional `X-Hive-Author`, `X-Hive-Verified-Email`, `X-Hive-Platform`.
+
+### OAuth MCP tools (13 tools)
+
+**Authoring and contribution (6 tools):**
+
+| Tool | Purpose |
+|---|---|
+| `get_project_state(project?)` | List accessible projects, or list current notes and reusable topics for one project |
+| `submit_card(card, original_words)` | File a confirmed OKF draft Markdown card while storing original words separately; asks to confirm project, type and title in a form where the assistant can show one |
+| `list_my_cards(project?, limit?)` | List the signed-in caller's own cards, states, and any decline reasons |
+| `submit_memory_promotion(...)` | Legacy connector contract: file a project-scoped memory draft into Notes |
+| `submit_correction(...)` | Legacy connector contract: file a shared-knowledge correction via `HIVE_APP_LEGACY_CORRECTION_PROJECTS` |
+| `list_pending_contributions(...)` | Legacy connector contract: list pending contributions in accessible projects |
+
+**Human review (7 tools):**
+
+| Tool | Purpose |
+|---|---|
+| `my_review_tasks()` | Count waiting tasks, clarifications, and recent decisions (returns no card text or tokens) |
+| `list_review_tasks(project?, level?, limit?)` | List exact review tasks in reviewer scope by rule check and age |
+| `get_review_card(card_id)` | Open one eligible card with defaults, evidence, approval trail, and 24-hour reviewer-bound version token |
+| `decide(...)` | Record a named decision (`approve`, `approve_and_replace`, `change`, `decline`) against an exact version token; a decline without a reason asks for one in a form |
+| `decide_batch(decisions)` | Record a batch of at most 25 exact cards at one level (never by filter) |
+| `undo_decision(decision_id)` | Retract a decision or batch during its two-minute hold window |
+| `record_clarification(card_id, version, asked)` | Record which submitter IDs were asked for clarification (never sends email) |
+
+**In-chat forms.** Where the assistant declares form elicitation, in the request on the
+2026-07-28 protocol or over a stateful session on the 2025-11-25 one, the person answers in a
+form before anything is written. `decide` and `decide_batch` read back the exact changes to
+confirm. Only `decide` asks for a missing decline reason, by first offering the four reasons;
+`decide_batch` refuses a decline without one. `submit_card` shows the project, type and the
+contributor's one-line title to confirm. The review forms carry only tool values and card IDs,
+and no form carries the card body or the person's own words. Declining a form changes nothing.
+An assistant without forms is not asked and keeps its earlier behavior: decisions are recorded
+under the enforced rules, so a decline without a reason is refused, and cards are filed directly.
+
+A reviewer can decide a given card at one level only. Scheduled prompts should pre-approve only
+`my_review_tasks` and `list_review_tasks`, never `get_review_card` or any write/decision tool.
+
+<!-- BEGIN HIVE DELIVERY SETUP -->
+### Get your Hive tasks every morning
+
+Paste this prompt into a scheduled conversation. The run should list your work, then wait for you. Use the email digest if your platform or plan cannot run the Hive connector on a schedule.
+
+> Check my Hive review tasks. Call the Hive connector's my_review_tasks. If nothing waits, say "Nothing waits for you in Hive" and stop. Otherwise call list_review_tasks, show the groups oldest first, and name the card you would open first. This is a scheduled check: do not open a card, do not decide, change, undo or record anything, and do not send or draft any message. Then wait for my answer.
+
+#### Claude: Scheduled tasks
+
+1. Connect Hive in Claude on the web or desktop. On Team or Enterprise, an Owner adds the connector first.
+2. Open Scheduled in the left sidebar and create a task, or ask Claude to schedule one.
+3. Paste the prompt. Choose weekdays at 08:30, or your own time.
+4. Keep the Hive connector on for the task.
+5. Set the approval mode to Manual. When Claude asks about my_review_tasks and list_review_tasks, choose “Allow for all scheduled runs”.
+6. Never choose that option for get_review_card, decide, decide_batch, undo_decision, record_clarification or submit_audit.
+7. Open the run's session and answer there to start the review. Scheduled tasks require a paid plan.
+
+#### ChatGPT: Scheduled tasks or your dot
+
+1. Connect the Hive app on ChatGPT web. On Business, Enterprise or Edu, an admin creates and publishes it first. Free, Go and Plus do not support this connector.
+2. For a scheduled task, say “Every weekday at 08:30:” and paste the prompt. Manage it on the Scheduled page. Turn on push or email under Settings > Notifications.
+3. For a dot, connect Hive under Customize > Plugins. Ask your dot: “Every weekday at 08:30:” and paste the prompt.
+4. Set the dot's custom rule to “Never call Hive's decide, decide_batch, undo_decision, record_clarification or submit_audit unless I answer in this conversation.” Set Hive's actions to “Ask before taking action”.
+5. Answer in the run's conversation to start the review. On ChatGPT Pro, you can see your tasks but must decide on another platform.
+6. Scheduled tasks and dots with custom Hive connectors are not yet confirmed. Use the email digest until verified.
+
+#### Grok: Automations or a Grok Bot routine
+
+1. At grok.com/connectors, choose New Connector, then Custom. Enter the Hive address and sign in. On Business or Enterprise, a team admin provisions the connector first.
+2. For an automation, open Automations and choose weekdays at 08:30. Paste the prompt and mention the connector with “@Hive”. Use “Run now” once to test it.
+3. For a Grok Bot, connect the Hive MCP server by URL (Remote HTTPS, with the client ID and secret from Hive Settings). Make a routine on a schedule with the prompt. Keep Auto Review on.
+4. Open the run's conversation and answer there to start the review.
+5. Automations with custom Hive connectors are not yet confirmed. Use the email digest until verified.
+
+#### Any other platform
+
+1. If the platform can run a prompt on a schedule and call a remote MCP connector, use the same prompt.
+2. Pre-approve only my_review_tasks and list_review_tasks.
+<!-- END HIVE DELIVERY SETUP -->
+
+### Daily email digest fallback
+
+When SMTP is configured (`HIVE_APP_SMTP_*` and `HIVE_APP_DIGEST_TIMEZONE`), `hiveapp send-digests`
+sends weekday summaries (counts and project names only, never card text, with one-click
+`List-Unsubscribe`) when tasks wait and the reviewer's assistant has not polled recently. Overview
+alarms if `send-digests` has not run for 24 hours.
+
+## Publish reviewed cards
+
+Once a card passes its final approval level and its two-minute undo hold expires, a background
+worker publishes it to one configured destination (mutually exclusive):
+
+- **Outbox (`HIVE_APP_PUBLICATION_OUTBOX`):** Writes repository-relative Markdown files plus a
+  manifest into a local folder for your corpus import script.
+- **GitHub pull request (`HIVE_APP_PUBLICATION_REPOSITORY` + `HIVE_APP_PUBLICATION_TOKEN`):**
+  Opens a PR on your corpus repository and tracks merge/rejection status without bypassing branch
+  protection.
+
+Published paths follow card type:
+
+- Shared concept: `concepts/<product>/<slug>-<note-id>.md` (`client` omitted; valid lowercase
+  `product` required or card waits as Blocked).
+- Shared correction: `concepts/<product>/corrections/<slug>-<note-id>.md`.
+- Client memory: `clients/<project>/memory/note-<note-id>.md` (`client` preserved).
+- Client issue: `clients/<project>/issues/note-<note-id>.md` (`client` preserved).
+
+## Backup and restore
+
+Schedule `hiveapp backup` nightly (for example `0 2 * * *` UTC) using a dedicated database role
+with schema usage, table/sequence reads, and `BYPASSRLS` (never give this role or
+`HIVE_APP_BACKUP_KEY` to `hiveapp serve`).
+
+1. Ensure `pg_dump` and `pg_restore` (matching your Postgres major version) are on `PATH`.
+2. Generate a dedicated Fernet key for `HIVE_APP_BACKUP_KEY` and store it in your secret manager
+   separately from `HIVE_APP_BACKUP_DIR`.
+3. Set `HIVE_APP_BACKUP_DIR` in both the backup job (write access) and web service (read metadata
+   only). Overview raises an alarm when no completed copy is newer than 26 hours.
+4. To restore, create an **empty** database and recreate the runtime role (do **not** run
+   `init-db` first), set `HIVE_APP_DATABASE_DSN` to the target owner, supply the matching
+   `HIVE_APP_BACKUP_KEY`, and run `hiveapp restore /path/to/hive-app-*.dump.fernet`.
+
+Verify `/healthz` and reconcile pending email/publication jobs before reopening traffic.

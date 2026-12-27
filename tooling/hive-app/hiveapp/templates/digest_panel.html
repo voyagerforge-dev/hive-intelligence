@@ -1,0 +1,28 @@
+{% if not current %}
+<section class="panel settings-panel" id="daily-email" aria-labelledby="daily-email-title">
+  <h2 id="daily-email-title">Your daily email</h2>
+  {% if mail_enabled %}
+  <p>Get a counts-only digest on weekdays when your assistant hasn't checked or work is overdue.</p>
+  {% if not verified_email %}<p>Sign in with a verified email address to receive a digest.</p>{% endif %}
+  {% else %}<p>{{ mail_off }}</p>{% endif %}
+  {% if mail_error %}<p class="form-error" role="alert">{{ mail_error }}</p>{% endif %}
+  <form class="project-form digest-form" action="/notes/email" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Daily digest
+      <select name="enabled"><option value="true" {% if prefs.enabled %}selected{% endif %}>On</option><option value="false" {% if not prefs.enabled %}selected{% endif %}>Off</option></select>
+    </label>
+    <label>Sending hour
+      <select name="hour">
+      {% for hour in range(24) %}<option value="{{ hour }}" {% if hour == prefs.hour %}selected{% endif %}>{{ '%02d:00' | format(hour) }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Time zone<input name="zone" maxlength="128" placeholder="{{ mail_zone or 'Installation default' }}" value="{{ prefs.zone }}" aria-describedby="zone-hint">
+      <small id="zone-hint">Use a name such as Europe/London, or leave blank for the installation default{% if mail_zone %} ({{ mail_zone }}){% endif %}.</small>
+    </label>
+    <label>Pause until<input type="date" name="pause_until" value="{{ prefs.pause_until }}" aria-describedby="pause-hint">
+      <small id="pause-hint">Email can resume on this date. Leave blank for no pause.</small>
+    </label>
+    <button class="primary" type="submit">Save email settings</button>
+  </form>
+</section>
+{% endif %}

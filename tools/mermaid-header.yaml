@@ -1,0 +1,20 @@
+---
+config:
+  theme: base
+  fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Noto Sans, Helvetica, Arial, sans-serif"
+  themeVariables:
+    fontSize: "16px"
+    primaryColor: "#f3ead6"
+    primaryTextColor: "#1f2a1f"
+    primaryBorderColor: "#2f5d50"
+    lineColor: "#4f7f70"
+    textColor: "#1f2a1f"
+    edgeLabelBackground: "#fdfaf3"
+    clusterBkg: "#faf6ee"
+    clusterBorder: "#8a9a95"
+    titleColor: "#1f2a1f"
+  sequence:
+    actorMargin: 24
+    messageMargin: 24
+    width: 120
+---

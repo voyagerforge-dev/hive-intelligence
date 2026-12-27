@@ -1,0 +1,35 @@
+{% extends 'base.html' %}
+{% block body %}
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="layout">
+  <aside class="sidebar">
+    <a href="/knowledge" class="home">{{ brand() }}</a>
+    <nav class="sections" aria-label="Sections">
+      <p class="eyebrow">Workspace</p>
+      {% for key, item in sections.items() %}
+      <a href="{% if current %}/projects/{{ current.slug }}{% endif %}/{{ key }}"{% if section == key %} aria-current="page"{% endif %}>{{ icon(key, 17) }} {{ item[0] }}</a>
+      {% endfor %}
+    </nav>
+    <nav class="projects" aria-label="Projects">
+      <p class="eyebrow">Projects</p>
+      {% for project in projects %}
+      <a href="/projects/{{ project.slug }}/{{ section if section in sections else 'knowledge' }}"{% if current and current.slug == project.slug %} aria-current="true"{% endif %}><span class="project-dot"></span>{{ project.name }}</a>
+      {% else %}<p class="nav-empty">No projects assigned</p>{% endfor %}
+    </nav>
+    <div class="sidebar-footer">
+      {% if can_manage %}<a href="/settings"{% if section == 'settings' %} aria-current="page"{% endif %}>{{ icon('settings', 17) }} Settings</a>{% endif %}
+      <form action="/auth/sign-out" method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="subtle">{{ icon('exit', 17) }} Sign out</button>
+      </form>
+    </div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <p>{% if current %}{{ current.hive_name }} <span aria-hidden="true">/</span> {{ current.name }}{% else %}Hive workspace{% endif %}</p>
+      {{ theme() }}
+    </header>
+    <main id="main" class="content" tabindex="-1">{% block content %}{% endblock %}</main>
+  </div>
+</div>
+{% endblock %}
