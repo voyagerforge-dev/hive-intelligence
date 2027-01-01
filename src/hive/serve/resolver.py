@@ -333,6 +333,8 @@ def log_unreadable(card: UnreadableCard) -> None:
 # {the concepts or clients folder: {card id: reason}}, as its cards were last read. The health
 # answer reads this alone, so that it never waits for a corpus to be parsed.
 _UNREADABLE_CARDS: dict[str, dict[str, str]] = {}
+# The index in memory and the prebuilt one each note cards under a lock of their own.
+_UNREADABLE_LOCK = threading.Lock()
 
 
 def note_unreadable(concepts_dir, clients_dir, found: Iterable[UnreadableCard]) -> None:
@@ -343,19 +345,22 @@ def note_unreadable(concepts_dir, clients_dir, found: Iterable[UnreadableCard]) 
     trees = [(str(Path(concepts_dir)), [card for card in found if card.client is None])]
     if clients is not None:
         trees.append((str(clients), [card for card in found if card.client is not None]))
-    for tree, cards in trees:
-        before = _UNREADABLE_CARDS.get(tree, {})
-        _UNREADABLE_CARDS[tree] = {card.id: card.reason for card in cards}
-        for card in cards:
-            if before.get(card.id) != card.reason:
-                log_unreadable(card)
+    new: list[UnreadableCard] = []
+    with _UNREADABLE_LOCK:
+        for tree, cards in trees:
+            before = _UNREADABLE_CARDS.get(tree, {})
+            _UNREADABLE_CARDS[tree] = {card.id: card.reason for card in cards}
+            new += [card for card in cards if before.get(card.id) != card.reason]
+    for card in new:
+        log_unreadable(card)
 
 
 def unreadable_cards(concepts_dir, clients_dir=None) -> tuple[list[str], int]:
     """(ids of the shared cards, number of client cards) that the last read left out."""
     clients = clients_base(clients_dir)
-    return (sorted(_UNREADABLE_CARDS.get(str(Path(concepts_dir)), {})),
-            0 if clients is None else len(_UNREADABLE_CARDS.get(str(clients), {})))
+    with _UNREADABLE_LOCK:
+        return (sorted(_UNREADABLE_CARDS.get(str(Path(concepts_dir)), {})),
+                0 if clients is None else len(_UNREADABLE_CARDS.get(str(clients), {})))
 
 
 def _unsearchable(fm: dict) -> str | None:

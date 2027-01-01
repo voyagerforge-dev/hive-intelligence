@@ -10,7 +10,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from hive.core.corpus import CLIENTS, CONCEPTS, client_card_type, split_card, within
+from hive.core.corpus import CLIENTS, CONCEPTS, UNREADABLE, client_card_type, split_card, within
 from hive.serve.resolver import client_of_id
 from hive.serve.retrieval import Corpus
 
@@ -100,7 +100,7 @@ def _check_content(card_id: str, content: str, project: str, current: str | None
 def _retired(card_id: str, content: str, today: date) -> str:
     try:
         header, markdown = split_card(content)
-    except yaml.YAMLError:
+    except UNREADABLE:
         header = {}
     if not header:
         raise ValueError(f"{card_id}: its header cannot be read; give its new content instead.")
@@ -227,7 +227,7 @@ def load(conn: Connection[DictRow], row: DictRow) -> None:
 def _status(content: str) -> object:
     try:
         return split_card(content)[0].get("status")
-    except yaml.YAMLError:
+    except UNREADABLE:
         return None
 
 

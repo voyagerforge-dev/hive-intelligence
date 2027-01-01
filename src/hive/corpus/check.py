@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from hive.core.corpus import CLIENT_SCOPED_TYPES, MEMORY
+from hive.core.corpus import CLIENT_SCOPED_TYPES, MEMORY, UNREADABLE
 from hive.corpus.manifest import ROOT_HELP, Corpus, corpus_root, open_corpus, read_file, refuse
 from hive.corpus.policy import Policy, load_policy
 from hive.gen.profile import PROFILE_FILENAME, load_profile
@@ -60,7 +60,7 @@ def _frontmatter(path: Path) -> dict:
     """The metadata the server reads from a card; empty when it would read none."""
     try:
         return parse_frontmatter(path.read_text(encoding="utf-8"))
-    except (yaml.YAMLError, UnicodeDecodeError):
+    except UNREADABLE:
         return {}
 
 

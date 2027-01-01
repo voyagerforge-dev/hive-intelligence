@@ -488,8 +488,10 @@ def test_find_records_card_id_scoping_versionless_and_cross_client_refusal(tmp_p
         concepts_dir=concepts,
     ) == []
 
-    # Missing, traversal, or uncited cards fail closed with [].
-    for bad_card in ("core/missing", "../outside/secret", "core/no-sources", "   "):
+    # Missing, traversal, uncited, or unreadable cards fail closed with [].
+    (concepts / "core/impossible-date.md").write_text(
+        "---\ntitle: Scan\nsince: 2026-02-30\nsources: [core/doc/cited-spec]\n---\n\nText.\n")
+    for bad_card in ("core/missing", "../outside/secret", "core/no-sources", "core/impossible-date", "   "):
         assert records.find(
             shared_records,
             clients,

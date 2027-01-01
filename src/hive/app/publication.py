@@ -15,11 +15,10 @@ from typing import Literal, Protocol
 from urllib.parse import quote
 
 import httpx
-import yaml
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from hive.core.corpus import split_card
+from hive.core.corpus import UNREADABLE, split_card
 from hive.serve.retrieval import Corpus
 
 from . import changes, corpus_checks, export, history
@@ -189,7 +188,7 @@ def _sync(conn: Connection[DictRow], card_id: str, content: str) -> None:
     reads and later replacements are made from."""
     try:
         header = split_card(content)[0]
-    except yaml.YAMLError:
+    except UNREADABLE:
         header = {}
     title, summary, tags, status = (header.get(key) for key in ("title", "description", "tags", "status"))
     conn.execute(

@@ -66,6 +66,8 @@ BOTH_RULE_SETS = {
                        "missing or invalid frontmatter"),
     "broken yaml": (lambda root: write(root, "concepts/widgets/intake.md", "---\na: [\n---\n"),
                     "missing or invalid frontmatter"),
+    "impossible date": (lambda root: write(root, "concepts/widgets/intake.md", "---\nsince: 2026-02-30\n---\n"),
+                        "missing or invalid frontmatter"),
     "wrong product folder": (_product(product="gadgets"), "match its declared product directory"),
     "undeclared product": (lambda root: card(root, "concepts/other/x.md"), "product facet"),
     "client key": (_product(client="acme"), "client content does not belong"),

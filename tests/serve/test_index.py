@@ -1,3 +1,5 @@
+import pytest
+
 from hive.serve.index import apply_format_pass, build_index_md, render_crosslinks
 
 CARD = """---
@@ -109,12 +111,15 @@ def test_apply_format_pass_updates_subfolder_cards_and_skips_reserved(tmp_path):
     assert "log entry" == (sub / "log.md").read_text().splitlines()[-1]  # untouched
 
 
-def test_apply_format_pass_leaves_a_card_it_cannot_read_as_it_is(tmp_path):
+@pytest.mark.parametrize("broken", [
+    b"---\ntitle: Kite: the big one\n---\n\nbody\n",
+    "---\ntitle: Kite\n---\n\ncaf\u00e9\n".encode("latin-1"),
+], ids=["yaml", "not-utf-8"])
+def test_apply_format_pass_leaves_a_card_it_cannot_read_as_it_is(tmp_path, broken):
     """One card with a broken header stopped the pass for every card."""
-    broken = "---\ntitle: Kite: the big one\n---\n\nbody\n"
-    (tmp_path / "broken.md").write_text(broken)
+    (tmp_path / "broken.md").write_bytes(broken)
     (tmp_path / "kite.md").write_text("---\ntitle: Kite\ndescription: d\nrelated: [string]\n---\n\nbody\n")
     (tmp_path / "string.md").write_text("---\ntitle: String\ndescription: d\n---\n\nbody\n")
     assert apply_format_pass(tmp_path)["updated"] == ["kite"]
-    assert (tmp_path / "broken.md").read_text() == broken
+    assert (tmp_path / "broken.md").read_bytes() == broken
     assert "broken" not in (tmp_path / "index.md").read_text()

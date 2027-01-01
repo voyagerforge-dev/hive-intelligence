@@ -5,8 +5,10 @@ search of `hive serve` fail. Search leaves that card out, and the log and the he
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import threading
 from pathlib import Path
 
 import anyio
@@ -122,6 +124,30 @@ def test_log_and_health_name_the_card_until_it_is_repaired(corpus, caplog):
     (corpus / "concepts/kites/tape.md").write_text(TAPE)
     assert _ids(client, "ripstop") == {"kites/tape"}
     assert client.get("/healthz").json() == {"ok": True}
+
+
+def test_two_reads_at_once_log_the_card_once(tmp_path, caplog, monkeypatch):
+    """The index in memory and a prebuilt one can read the same cards at the same moment."""
+    both_looked = threading.Barrier(2)
+
+    class Held(dict):
+        """Holds a reader until the other one has looked too, or cannot."""
+        def get(self, *args):
+            seen = super().get(*args)
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_looked.wait(timeout=0.5)
+            return seen
+
+    monkeypatch.setattr(resolver, "_UNREADABLE_CARDS", Held())
+    card = resolver.UnreadableCard("kites/tape", None, COLON_REASON)
+    readers = [threading.Thread(target=resolver.note_unreadable, args=(tmp_path, None, [card]))
+               for _ in range(2)]
+    with caplog.at_level(logging.WARNING):
+        for reader in readers:
+            reader.start()
+        for reader in readers:
+            reader.join()
+    assert _named(caplog) == [LEFT_OUT.format("kites/tape", COLON_REASON)]
 
 
 def test_health_counts_a_client_card_and_never_names_the_client(corpus, caplog):

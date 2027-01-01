@@ -43,8 +43,8 @@ def apply_format_pass(concepts_dir) -> dict:
     for p in sorted(concepts_dir.rglob("*.md")):
         if p.name in ("index.md", "log.md"):
             continue
-        before = p.read_text()
         try:
+            before = p.read_text()
             after = render_crosslinks(before, titles)
         except UNREADABLE:  # `load_index` left this card out and logged it
             continue

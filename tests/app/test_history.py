@@ -376,6 +376,27 @@ def test_git_history_imports_as_versions(hive, tmp_path):
         git_import.import_git(store, tmp_path / "plain")
 
 
+def test_an_imported_card_whose_header_holds_an_impossible_date_stops_nothing(hive, tmp_path):
+    """Git can hold a card that Hive would refuse. The history of the card and the change that
+    repairs it failed on a date such as 30 February."""
+    client, _, store, _ = hive
+    repo = tmp_path / "corpus"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    broken = concept("Folding", "Fold within two units.", extra="since: 2026-02-30\n")
+    commit(repo, {f"concepts/{CONCEPT}.md": broken}, "Add a card", day="01")
+    git_import.import_git(store, repo)
+
+    [version] = history_of(client, CONCEPT)
+    assert version["title"] is None
+    refused = propose_change(client, [{"card_id": CONCEPT, "retire": True}])
+    assert "its header cannot be read; give its new content instead" in refused["error"]
+    repaired = propose_change(client, [{"card_id": CONCEPT, "content": concept(
+        "Folding", "Fold once.", status="retired", extra="until: '2026-04-01'\n")}])
+    [edit] = open_card(client, repaired["id"])["card_content_change"]["edits"]
+    assert edit["change"] == "retired"
+
+
 def test_the_app_serves_the_export_as_soon_as_it_starts(hive, settings, tmp_path):
     store = hive[2]
     repo = tmp_path / "corpus"

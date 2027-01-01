@@ -406,6 +406,15 @@ def test_a_card_that_cannot_be_opened_is_refused_by_name(tmp_path):
     assert not (tmp_path / "notes").exists()
 
 
+def test_a_card_with_a_date_that_does_not_exist_is_refused_by_name(tmp_path):
+    corpus = _corpus(tmp_path / "corpus")
+    (corpus / "concepts/widget/late.md").write_text(
+        "---\ntype: concept\ntitle: Late\nsince: 2026-02-30\n---\n\nText.\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="concepts/widget/late.md cannot be read"):
+        export_notes.main([str(corpus), str(tmp_path / "notes")])
+
+
 @pytest.mark.parametrize(("name", "why"), [
     ("concepts/widget/Assembly-Process.md",
      "widget/Assembly-Process and widget/assembly-process would be the same note"),

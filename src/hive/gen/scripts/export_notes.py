@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from hive.core.corpus import CONCEPTS, require_dir, split_card, within
+from hive.core.corpus import CONCEPTS, UNREADABLE, require_dir, split_card, within
 from hive.gen.links import extract_typed_links
 from hive.gen.records import RECORD, TEXT
 
@@ -53,7 +53,7 @@ class _Card:
 def _read_card(path: Path, card_id: str) -> _Card:
     try:
         return _Card(card_id, *split_card(path.read_text(encoding="utf-8")))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+    except (OSError, *UNREADABLE) as error:
         raise SystemExit(f"{CONCEPTS}/{card_id}.md cannot be read: {error}") from None
 
 

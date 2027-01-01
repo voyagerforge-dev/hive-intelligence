@@ -132,15 +132,24 @@ no replacement.
 
 ### Cards that cannot be read
 
-A card whose header cannot be read costs the other cards nothing. Its YAML is broken (an unquoted
-colon in a title is enough), it holds a date that does not exist, the file is not UTF-8 text, its
-`title` or `description` is not text (a bare number is not), or its `tags` is not a list.
+Search leaves out a card that it cannot read, and the other cards answer as before. There are two
+kinds of fault:
 
-| Request | What it gives |
-|---|---|
-| `find_concepts`, `list_concepts`, a link that `resolve` follows | The card is left out |
-| `get_card`, `GET /card/{card_id}`, an ID given to `resolve` | The text of the card, without its links |
-| An approved correction that cannot be read | It is not attached to the card it corrects |
+- **The header cannot be read.** Its YAML is broken (an unquoted colon in a title is enough), it
+  holds a date that does not exist, or the file is not UTF-8 text.
+- **Search cannot use a value.** The `title` or `description` is not text (a bare number is not), or
+  `tags` is a single number or date instead of a list.
+
+| Request | Header cannot be read | Search cannot use a value |
+|---|---|---|
+| `find_concepts`, `list_concepts` | The card is left out | The card is left out |
+| A link that `resolve` follows | The card is left out | The card, as any other |
+| An ID given to `resolve` | The text of the card, without the cards it links to | The card, as any other |
+| `get_card`, `GET /card/{card_id}` | The text of the card | The text of the card |
+| An approved correction | It is not attached to the card it corrects | It is not attached |
+
+A file that is not UTF-8 text has no text to give, so a request for that card by its ID fails.
+`list_concepts` with `kind` `dbobject` lists a database object whose header cannot be read by its ID.
 
 The server log names each such card once, with the reason and, for broken YAML, the line.
 `GET /healthz` keeps status `200`, because the server works, and names the shared cards:
@@ -153,8 +162,10 @@ A client's cards are only counted there, because their IDs name the client; the 
 Each field is absent when there is nothing to name. The answer tells what the server found when it
 last read the cards: at startup, and after a change at the next search, listing or metrics scrape.
 
-Find these cards before they are served with `hive cards corrections-lint` and
-`hive cards memory-lint`.
+Before you serve the cards, `hive cards corrections-lint` (shared cards) and
+`hive cards memory-lint` (client memory) name each header they cannot read and go on with the others.
+They do not look for a `title`, `description` or `tags` that search cannot use, and `memory-lint`
+checks only the dates in `since` and `until`.
 
 ## Search
 
