@@ -14,8 +14,9 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from hive.recipes import RecipeError
-from hive.recipes.build import build, check_variables, secret_variables
+from hive.recipes.build import build, check_inputs, check_variables, secret_variables
 from hive.recipes.environments import VARIABLE
+from hive.recipes.guard import names_secret
 from hive.recipes.load import Folder
 from hive.recipes.proof import get_path
 
@@ -26,7 +27,7 @@ _SHELL_OWN = {"PATH", "HOME", "IFS", "SHELL", "USER", "LOGNAME", "PWD", "OLDPWD"
               "BASH", "ENV", "CDPATH", "PS1", "PS2", "PS4"}
 _PUBLISH = [
     "function publish(name, path, from) {",
-    '  var value = path.replace(/\\[(\\d+)\\]/g, ".$1").split(".").reduce(function (node, key) {',
+    '  var value = path.replace(/\\[(\\d+)\\]/g, ".$1").replace(/^\\./, "").split(".").reduce(function (node, key) {',
     "    return node === undefined || node === null ? undefined : node[key];",
     "  }, from);",
     '  if (value !== undefined && value !== null && value !== "") pm.collectionVariables.set(name, String(value));',
@@ -148,15 +149,15 @@ def _variables(folder: Folder, built: Mapping, into: dict[str, str]) -> None:
     for request in built["requests"]:
         for text in _texts(request):
             for name in VARIABLE.findall(text):
-                # A collection variable travels with the file, so it must never be where a token goes.
-                if name not in folder.environments.names and name != "token":
+                if name not in folder.environments.names:
                     into.setdefault(name, "")
 
 
 def _collection(name: str, about: list[str], variables: Mapping[str, str], items: list[dict]) -> dict:
     return {
         "info": {"name": name, "description": "\n\n".join(filter(None, about)), "schema": SCHEMA},
-        "variable": [{"key": key, "value": value} for key, value in variables.items()],
+        # A collection variable travels with the file, so it must never be where a token or key goes.
+        "variable": [{"key": key, "value": value} for key, value in variables.items() if not names_secret(key)],
         "item": items,
     }
 
@@ -196,6 +197,11 @@ def build_process(folder: Folder, process: Mapping, environment: str = "", *,
     """Every variant of a process with its defaults, each taking new ids after the one before.
 
     `own` is (recipe, variant, build arguments) of the variant a person filled in."""
+    # A variant that does not build is named and left out. A refused input must refuse the whole
+    # file instead, so it is checked before the first variant.
+    check_inputs(folder, folder.environments.get(environment or folder.environments.default),
+                 values=own[2].get("values") or {} if own else {}, settings=settings or {},
+                 counters=counters or {}, variables=variables or {})
     left = dict(counters or {})
     ready: list[tuple[Mapping, dict]] = []
     left_out: list[tuple[str, str]] = []
@@ -308,7 +314,7 @@ def curl_script(folder: Folder, built: Mapping, variables: Mapping[str, str] | N
     lines.append("")
     for name in order:
         shell = names[name]
-        if name in secret:
+        if name in secret or (names_secret(name) and name not in uses):
             lines.append(f"{shell}={_quoted(f'<{name}>')}  # type it here; never commit or share it")
         elif use := uses.get(name):
             value = given.get(name) or f"<{name}>"

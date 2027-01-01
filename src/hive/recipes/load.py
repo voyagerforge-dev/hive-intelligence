@@ -304,7 +304,7 @@ def _tree(doc: Any, recipes: Mapping[str, dict]) -> tuple[dict, ...]:
                 recipe_id, variant = entry.get("recipe"), entry.get("variant")
                 if not entry.get("title"):
                     raise RecipeError(f"{here}: an entry needs a title")
-                if recipe_id is None and variant is None:
+                if "recipe" not in entry and "variant" not in entry:
                     if not entry.get("summary"):
                         raise RecipeError(f"{here}: an entry without a recipe needs a summary that says why")
                 elif recipe_id not in recipes or variant not in [v["id"] for v in recipes[recipe_id]["variants"]]:

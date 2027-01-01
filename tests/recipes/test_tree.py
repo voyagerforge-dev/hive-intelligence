@@ -31,6 +31,9 @@ def test_a_folder_without_a_tree_lists_no_process(folder_copy):
     ("            summary: Type it in the warehouse system. The example API takes no paper note.\n", "",
      "an entry without a recipe needs a summary that says why"),
     ("title: Urgent shipment,", "titel: Urgent shipment,", "unknown keys: titel"),
+    ("- title: Shipment from a paper note",
+     ("- recipe: null\n            variant: null\n"
+      "            title: Shipment from a paper note"), "names no recipe and variant"),
     ("  - id: stock", "  - id: inbound", "the entry inbound is twice"),
     (("      - id: cartons\n        title: Put stock in cartons\n        entries:\n"
       "          - {title: Loose stock in cartons, recipe: cartons, variant: loose}\n"),

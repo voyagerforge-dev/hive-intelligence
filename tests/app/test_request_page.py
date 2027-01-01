@@ -38,7 +38,7 @@ class Page(HTMLParser):
             self.links.append(attrs.get("href", ""))
         if tag == "form" and attrs.get("id") == "request-form":
             self.action = attrs["action"]
-        if tag == "input":
+        if tag == "input" and "disabled" not in attrs:
             if attrs.get("type") != "checkbox" or "checked" in attrs:
                 self.fields.append([attrs.get("name"), attrs.get("value", "")])
         elif tag == "button" and attrs.get("name") == "action":
@@ -251,6 +251,52 @@ def test_a_typed_secret_is_refused_and_not_written_back(browser):
     assert "values: note stores a bearer token." in reply.text
     assert "abcdefgh12345678" not in reply.text
     assert Page(reply.text).bodies() == []
+
+
+@pytest.mark.parametrize("button", ["collection", "process", "environment"])
+def test_a_typed_secret_gets_no_file(browser, button):
+    page = read(browser, SHIPMENT)
+    reply = submit(browser, page, button=button, field__note="Bearer abcdefgh12345678abcdefgh",
+                   counter__SHP="1")
+
+    assert reply.status_code == 422 and "content-disposition" not in reply.headers
+    assert "values: note stores a bearer token." in reply.text
+    assert "abcdefgh12345678" not in reply.text
+
+
+def test_an_emptied_cell_shows_the_value_that_is_sent_in_its_place(browser, corpus):
+    recipe = corpus / "clients" / "alpha" / "requests" / "recipes" / "cartons.yaml"
+    recipe.write_text(recipe.read_text().replace("rows: [{}]", "rows: [{quantity: 5}]"))
+    page = built(browser, read(browser, CARTONS), counter__CTN="7")
+    assert page.value("row.cartons.0.quantity") == "5"
+
+    # Quantity was filled by the recipe's row, so emptying it leaves the column's default, 1.
+    page = built(browser, page, row__cartons__0__quantity="")
+    # Item was never filled by the row, so emptying it changes nothing.
+    page = built(browser, page, row__cartons__0__item_id="")
+    for _ in range(2):
+        page = built(browser, page)
+        assert page.value("row.cartons.0.quantity") == "1"
+        assert page.value("row.cartons.0.item_id") == "SAMPLE-WIDGET"
+        body = json.loads(page.texts["body-1"])
+        assert (body["Quantity"], body["ItemId"]) == (1, "SAMPLE-WIDGET")
+    assert page.buttons["reset:cartons.0.quantity"] and "reset:cartons.0.item_id" not in page.buttons
+
+    page = built(browser, page, button="reset:cartons.0.quantity")
+    assert json.loads(page.texts["body-1"])["Quantity"] == 5
+
+
+def test_the_build_that_restores_remembered_numbers_keeps_the_notice(browser):
+    notice = "Your values were cleared, because you switched to or from a production environment."
+    page = built(browser, read(browser, SHIPMENT), counter__SHP="1", field__quantity="99")
+    page = built(browser, page, environment="live-MAIN")
+    # The page's script enables this field when it restores numbers and builds by itself.
+    assert "switched_production" not in {name for name, _ in page.fields}
+    page.fields.append(["switched_production", "yes"])
+
+    page = built(browser, page, counter__SHP="3")
+    assert notice in page.html
+    assert notice not in built(browser, page).html
 
 
 def test_the_token_cannot_be_filled_in(browser):

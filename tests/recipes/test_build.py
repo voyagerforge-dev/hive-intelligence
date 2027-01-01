@@ -228,6 +228,15 @@ def test_a_secret_named_variable_is_not_filled(folder_copy):
         shipment(load(folder_copy), variables={"apiKey": "abc123"})
 
 
+@pytest.mark.parametrize(("counter", "words"), [
+    ("soon", "the counter SHP is the next free number"),
+    ("Bearer abcdefgh12345678abcdefgh", "counters: SHP stores a bearer token"),
+])
+def test_a_counter_no_request_reads_is_still_checked(sample, counter, words):
+    with pytest.raises(RecipeError, match=words):
+        shipment(sample, counters={"SHP": counter}, values={"shipment_id": "SHP000007"})
+
+
 def test_a_mapped_payload_proves_the_fields_of_the_item_it_is_compared_with(folder_copy):
     (folder_copy / "examples" / "shipment-standard.yaml").write_text("""\
 title: One line of a shipment

@@ -45,7 +45,10 @@
           restored = true;
         }
       });
-      if (restored) rebuild();
+      if (restored) {
+        form.querySelectorAll('[data-with-restore]').forEach(input => { input.disabled = false; });
+        rebuild();
+      }
     } else if (form.dataset.keep === 'yes') {
       kept.forEach(input => { stored[input.name] = input.value; });
       localStorage.setItem(key, JSON.stringify(stored));

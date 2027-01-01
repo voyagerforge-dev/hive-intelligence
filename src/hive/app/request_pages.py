@@ -18,7 +18,15 @@ from starlette.datastructures import FormData
 from starlette.responses import Response
 
 from hive.recipes import RecipeError
-from hive.recipes.build import VIEWS, build, describe, request_name, secret_variables
+from hive.recipes.build import (
+    COMPUTED_FROM,
+    VIEWS,
+    build,
+    check_inputs,
+    describe,
+    request_name,
+    secret_variables,
+)
 from hive.recipes.export import (
     build_process,
     curl_script,
@@ -40,6 +48,7 @@ MAX_ROWS = 200
 # A table of MAX_ROWS rows sends several fields for each cell.
 MAX_FIELDS = 10_000
 EXPORTS = ("collection", "process", "environment")
+CLEARED = "Your values were cleared, because you switched to or from a production environment."
 
 
 @dataclass
@@ -107,8 +116,9 @@ def _counters_of(described: Mapping) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _rows(form: FormData, entry: Mapping, given: set[str]) -> list[Row]:
+def _rows(form: FormData, entry: Mapping, preset: list[dict], given: set[str]) -> list[Row]:
     table = entry["id"]
+    emptied = set(map(str, form.getlist("emptied")))
     count = _text(form, f"rows.{table}")
     rows = []
     for position in range(min(int(count), MAX_ROWS) if count.isdigit() else 0):
@@ -119,9 +129,18 @@ def _rows(form: FormData, entry: Mapping, given: set[str]) -> list[Row]:
             if key not in form:
                 continue
             typed = _typed(form, key, column["kind"])
-            if (f"{table}.{position}.{column['id']}" in given
-                    or typed != _text(form, f"shownrow.{table}.{position}.{column['id']}")):
+            path = f"{table}.{position}.{column['id']}"
+            if typed != _text(form, f"shownrow.{path}"):
                 row.cells[column["id"]] = typed
+            elif path in emptied:
+                row.cells[column["id"]] = ""
+            elif path in given:
+                row.cells[column["id"]] = typed
+            # Emptying a cell the recipe never filled changes nothing, so the cell keeps its default.
+            if row.cells.get(column["id"]) == "" and (
+                    row.origin is None or row.origin >= len(preset)
+                    or preset[row.origin].get(column["id"]) in (None, "")):
+                del row.cells[column["id"]]
         rows.append(row)
     return rows
 
@@ -134,6 +153,7 @@ def read_inputs(form: FormData, folder: Folder, recipe_id: str, variant: str) ->
     they are for a caller of the tool who leaves them out.
     """
     environments = folder.environments
+    recipe = folder.recipe(recipe_id)
     environment = _text(form, "environment") or environments.default
     described = describe(folder, recipe_id, variant, environment)
     view = _text(form, "view")
@@ -145,7 +165,7 @@ def read_inputs(form: FormData, folder: Folder, recipe_id: str, variant: str) ->
     for entry in described["fields"]:
         name = entry["id"]
         if entry["kind"] == "table":
-            parsed[name] = _rows(form, entry, given)
+            parsed[name] = _rows(form, entry, _preset(recipe, name), given)
             if name in given or any(row.cells for row in parsed[name]):
                 inputs.tables[name] = parsed[name]
         elif "setting" in entry:
@@ -193,8 +213,11 @@ def read_inputs(form: FormData, folder: Folder, recipe_id: str, variant: str) ->
             for column in entry.get("columns", []):
                 if "counter" in column:
                     for row in inputs.tables.get(entry["id"], []):
-                        row.cells.pop(column["id"], None)
+                        if row.cells.get(column["id"]):
+                            del row.cells[column["id"]]
 
+    if _text(form, "switched_production"):
+        inputs.notice = CLEARED
     built_for = _text(form, "built_environment")
     if built_for in environments.all and built_for != environment:
         # Counters, settings and variables belong to one environment.
@@ -202,8 +225,7 @@ def read_inputs(form: FormData, folder: Folder, recipe_id: str, variant: str) ->
         inputs.new_environment = True
         if environments.all[built_for].production != environments.get(environment).production:
             if inputs.given or inputs.tables:
-                inputs.notice = ("Your values were cleared, because you switched to or from a "
-                                 "production environment.")
+                inputs.notice = CLEARED
             inputs.given, inputs.tables = {}, {}
     return inputs
 
@@ -230,11 +252,12 @@ def _options(entry: Mapping, value: str) -> list[dict]:
     return options
 
 
-def _control(entry: Mapping, typed: str | None, computed: Any) -> dict:
-    value = _echo(typed) if typed is not None else _shown(computed)
+def _control(entry: Mapping, typed: str | None, computed: Any, *, emptied: bool = False) -> dict:
+    value = _echo(typed) if typed is not None and not emptied else _shown(computed)
+    source = entry.get("from", "")
     out = {"id": entry["id"], "label": entry["label"], "kind": entry["kind"], "value": value,
            "required": entry["required"], "help": entry.get("help", ""), "given": typed is not None,
-           "counter": entry.get("counter", ""), "source": entry.get("from", ""),
+           "emptied": emptied, "source": source if source in COMPUTED_FROM else "",
            "lines": entry["kind"] == "list" or "\n" in value}
     if entry.get("options"):
         out["options"] = _options(entry, value)
@@ -257,9 +280,12 @@ def form_view(folder: Folder, recipe: Mapping, described: Mapping, inputs: Input
             rows = []
             for position, row in enumerate(typed_rows):
                 values = held[position] if position < len(held) else {}
-                rows.append({"origin": row.origin, "cells": [
-                    _control(column, row.cells.get(column["id"]), values.get(column["id"]))
-                    for column in entry["columns"]]})
+                cells = []
+                for column in entry["columns"]:
+                    typed, sent = row.cells.get(column["id"]), values.get(column["id"])
+                    cells.append(_control(column, typed, sent,
+                                          emptied=typed == "" and sent not in (None, "")))
+                rows.append({"origin": row.origin, "cells": cells})
             tables.append({"id": name, "label": entry["label"], "help": entry.get("help", ""),
                            "rows": rows, "given": name in inputs.tables})
         elif "setting" in entry:
@@ -355,6 +381,9 @@ def _download(name: str, content: Mapping) -> Response:
 def export(folder: Folder, recipe: Mapping, variant: str, inputs: Inputs) -> Response:
     """The file of one export button. Raises RecipeError when it cannot be made."""
     environment, values = inputs.environment, inputs.values(recipe)
+    # The environment file is not built from the values, so nothing else would refuse a secret.
+    check_inputs(folder, folder.environments.get(environment), values=values, settings=inputs.settings,
+                 counters=inputs.counters, variables=inputs.variables)
     if inputs.action == "environment":
         name = file_name(environment, suffix=".postman_environment.json")
         return _download(name, postman_environment(folder, environment, inputs.variables))

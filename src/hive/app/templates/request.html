@@ -23,9 +23,9 @@
   <input id="{{ id }}" type="text" name="{{ name }}" value="{{ item.value }}" spellcheck="false"{% if item.kind == 'number' %} inputmode="decimal"{% endif %}>
   {% endif %}
   {% if item.help %}<small>{{ item.help }}</small>{% endif %}
-  {% if item.given %}<small>Your value</small>{% elif item.source %}<small>From {{ item.source }}</small>{% endif %}
+  {% if item.source and not item.given %}<small>From {{ item.source }}</small>{% endif %}
   {% if shown_name %}<input type="hidden" name="{{ shown_name }}" value="{{ item.value }}">{% endif %}
-  {% if item.given and given_name %}<input type="hidden" name="given" value="{{ given_name }}">{% endif %}
+  {% if item.given and given_name %}<input type="hidden" name="{{ 'emptied' if item.emptied else 'given' }}" value="{{ given_name }}">{% endif %}
 </div>
 {% endmacro %}
 {% block content %}
@@ -149,7 +149,11 @@
     <div class="request-results">
       <p class="panel note stale-note" role="status" hidden>You changed a value. Build the requests again before you copy.</p>
       <p class="visually-hidden" role="status" id="copy-status"></p>
-      {% if notice %}<p class="panel note" role="status">{{ notice }}</p>{% endif %}
+      {% if notice %}
+      <p class="panel note" role="status">{{ notice }}</p>
+      {# The script enables this for the build it starts itself, which would otherwise drop the notice. #}
+      <input type="hidden" name="switched_production" value="yes" disabled data-with-restore>
+      {% endif %}
       {% if problem %}<p class="panel note problem" role="alert">{{ problem }}</p>{% endif %}
       {% if built %}
       <section class="panel request-panel" aria-labelledby="checks-title">
@@ -180,19 +184,16 @@
           {% if item.body is not none %}
           <div class="copy-head"><h3>Body</h3>{{ copy('body-' ~ item.step, 'Copy body') }}</div>
           <pre class="code" id="body-{{ item.step }}" tabindex="0">{{ item.body }}</pre>
-          {% elif item.has_body %}<p>Body withheld.</p>
-          {% else %}<p>This request has no body.</p>{% endif %}
-          {% if item.proof %}
+          {% elif item.has_body %}<p>Body withheld.</p>{% endif %}
+          {% if item.proof and (item.proof.unproven or item.proof.open) %}
           <details class="proof">
             <summary>{{ item.proof.label }}</summary>
-            {% if item.proof.unproven or item.proof.open %}
             <ul>
               {% for row in item.proof.unproven %}<li><code>{{ row.path }}</code> {{ row.text }}</li>{% endfor %}
               {% for row in item.proof.open %}<li><code>{{ row.path }}</code> {{ row.text }}</li>{% endfor %}
             </ul>
-            {% else %}<p>Every field of this body has its proof.</p>{% endif %}
           </details>
-          {% endif %}
+          {% elif item.proof %}<p class="proof">{{ item.proof.label }}</p>{% endif %}
         </li>
         {% endfor %}
       </ol>

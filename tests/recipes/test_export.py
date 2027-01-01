@@ -161,6 +161,51 @@ def test_a_folder_that_declares_no_token_variable_gets_none_in_the_collection(fo
     assert [variable["key"] for variable in collection["variable"]] == ["shipmentId"]
 
 
+def test_a_secret_named_variable_no_environment_declares_is_left_to_the_person(folder_copy):
+    change(folder_copy, "environments.yaml", "Content-Type: application/json",
+           'Content-Type: application/json\n  X-Api: "{{apiKey}}"')
+    folder = read_folder(folder_copy)
+    built = shipment(folder)
+
+    assert [variable["key"] for variable in postman_collection(folder, built)["variable"]] == ["shipmentId"]
+    assert "API_KEY='<apiKey>'  # type it here; never commit or share it" in curl_script(folder, built)
+
+
+# Stands in for Postman's sandbox: it answers with a list and keeps what the script sets.
+POSTMAN = """
+const kept = {};
+const pm = {
+  response: {json: () => [{ShipmentId: "SHP000900"}]},
+  request: {body: {raw: "{}"}},
+  collectionVariables: {set: (name, value) => { kept[name] = value; }},
+};
+%s
+console.log(JSON.stringify(kept));
+"""
+
+
+def test_the_collection_script_keeps_an_id_from_a_response_that_is_a_list(folder_copy):
+    change(folder_copy, "recipes/inbound-shipment.yaml", "post_response_vars: {shipmentId: data.ShipmentId}",
+           'post_response_vars: {shipmentId: "[0].ShipmentId"}')
+    folder = read_folder(folder_copy)
+    script = postman_collection(folder, shipment(folder))["item"][0]["event"][0]["script"]["exec"]
+    ran = subprocess.run(["node"], input=POSTMAN % "\n".join(script), text=True, capture_output=True,
+                         check=True, timeout=30)
+
+    assert json.loads(ran.stdout) == {"shipmentId": "SHP000900"}
+
+
+@pytest.mark.parametrize("refused", [{"values": {"note": "Bearer abcdefgh12345678abcdefgh"}},
+                                     {"settings": {"customer_id": "Bearer abcdefgh12345678abcdefgh"}},
+                                     {"counters": {"SHP": "soon"}}, {"variables": {"token": "abc"}}])
+def test_an_input_no_build_takes_refuses_the_whole_process(refused):
+    folder = read_folder(SAMPLE)
+    _, process = folder.process_of("inbound-shipment", "standard")
+    own = ("inbound-shipment", "standard", {"values": refused.pop("values", {})})
+    with pytest.raises(RecipeError, match="bearer token|next free number|variables cannot set"):
+        build_process(folder, process, own=own, now=NOW, **{"counters": {"SHP": 120}} | refused)
+
+
 def test_the_environment_file_has_every_variable_and_an_empty_token():
     environment = postman_environment(read_folder(SAMPLE), "sandbox-QA", {"facility": "DOCK-1"})
     assert {row["key"]: row["value"] for row in environment["values"]} == {

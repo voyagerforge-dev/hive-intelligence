@@ -196,8 +196,10 @@ select { height: 44px; padding: 0 .65rem; line-height: 1.2; }
 textarea { padding: .5rem .65rem; resize: vertical; }
 input.check { width: 1.15rem; height: 1.15rem; min-height: 0; margin: 0; accent-color: var(--button); flex: none; }
 .choice { display: flex; align-items: center; gap: .6rem; min-height: 44px; }
-.table-row { border: 1px solid var(--line); border-radius: 10px; margin: 0; padding: .65rem .85rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
-.table-row legend { font-size: .82rem; color: var(--muted); font-weight: 600; padding-inline: .25rem; }
+.table-row { border: 0; border-top: 1px solid var(--line); margin: 0; padding: .65rem 0 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .65rem; }
+.table-row:first-of-type { border-top: 0; padding-top: 0; }
+.table-row legend { float: left; width: 100%; padding: 0; font-size: .82rem; color: var(--muted); font-weight: 600; }
+.table-row legend + * { clear: left; }
 .table-row > button { justify-self: start; }
 .button-row { display: flex; flex-wrap: wrap; gap: .5rem; }
 .subtle.bordered { border-color: var(--line); justify-content: center; }
@@ -207,12 +209,15 @@ button:disabled:hover { background: transparent; }
 .checks li { display: grid; grid-template-columns: 4.25rem minmax(0, 1fr); gap: .5rem; align-items: start; }
 .checks .badge { justify-self: start; }
 .copy-head { display: flex; justify-content: space-between; align-items: center; gap: .75rem; min-height: 32px; }
+/* A heading stands nearer to the text it copies than to the block above it. */
+.request-panel > .copy-head { margin-top: .75rem; }
 .copy { border-color: var(--line); flex: none; min-height: 32px; padding-block: 0; }
 .code, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; }
 .code { margin: 0; padding: .75rem 1rem; max-height: 28rem; overflow: auto; background: var(--quiet); border: 1px solid var(--line); border-radius: 8px; white-space: pre; overflow-wrap: normal; }
 .address { overflow-wrap: anywhere; }
 .proof > summary { cursor: pointer; min-height: 32px; font-size: .86rem; font-weight: 500; }
 .proof ul { margin: 0; padding-inline-start: 1.25rem; font-size: .86rem; }
+p.proof { font-size: .86rem; }
 .panel .production-note { font-size: .88rem; }
 .problem { color: var(--error); background: var(--error-surface); }
 .panel p.problem { color: var(--error); }
