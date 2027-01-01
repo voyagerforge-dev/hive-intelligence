@@ -48,10 +48,15 @@ def validate[Model: BaseModel](model: type[Model], data: dict, source: object) -
             for item in error.errors()))
 
 
-def read_file(path: Path) -> str:
+def read_file(path: Path, flag: str = "") -> str:
+    """`flag` names the setting that gave the path, for a refusal to repeat."""
+    source = f"{flag} {path}" if flag else path
     if not path.is_file():
-        refuse(path, "there is no such file")
-    return path.read_text(encoding="utf-8")
+        refuse(source, "there is no such file")
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        refuse(source, f"cannot be read: {error}")
 
 
 class Folders(Strict):

@@ -42,10 +42,13 @@ def main(argv: list[str] | None = None) -> int:
     if Path(sys.prefix).resolve() == target.resolve():
         return report([(f"this command runs from {target}, which it would remove; run it with "
                         "another hive, such as `pipx run --spec vf-hive hive corpus install`")])
-    if target.exists():
-        # A virtualenv left from an earlier pin must not be what a job runs against.
-        shutil.rmtree(target)
-    venv.create(target, with_pip=True, symlinks=os.name != "nt")
+    try:
+        if target.exists():
+            # A virtualenv left from an earlier pin must not be what a job runs against.
+            shutil.rmtree(target)
+        venv.create(target, with_pip=True, symlinks=os.name != "nt")
+    except OSError as error:
+        return report([f"the virtualenv {target} cannot be made: {error}"])
     python = str((target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).absolute())
     pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
     for command in ([*pip, "--upgrade", "pip"], [*pip, *requirements]):

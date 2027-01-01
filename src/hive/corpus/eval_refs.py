@@ -7,7 +7,7 @@ import sys
 from pathlib import Path, PurePosixPath
 
 from hive.core.corpus import CLIENTS, CONCEPTS
-from hive.corpus.manifest import ROOT_HELP, Corpus, corpus_root, open_corpus
+from hive.corpus.manifest import ROOT_HELP, Corpus, corpus_root, open_corpus, read_file
 from hive.corpus.policy import load_policy
 
 # Record keys that name one card, beside the expected_card_ids list.
@@ -37,7 +37,7 @@ def check(corpus: Corpus, client_queries: bool, files: list[Path]) -> tuple[int,
     checked = 0
     errors = []
     for path in files:
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        for number, line in enumerate(read_file(path).splitlines(), 1):
             if not line.strip():
                 continue
             where = f"{path.relative_to(corpus.root).as_posix()}:{number}"

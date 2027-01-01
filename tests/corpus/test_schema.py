@@ -89,6 +89,19 @@ def test_an_empty_manifest_path_names_the_flag(value, root, capsys, monkeypatch)
     assert "--manifest is empty" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(("content", "problem"), [
+    (None, "there is no such file"),
+    (b"\xff\xfe", "cannot be read"),
+], ids=["missing", "not text"])
+def test_an_unreadable_manifest_path_names_the_flag(content, problem, tmp_path):
+    path = tmp_path / "manifest.yaml"
+    if content is not None:
+        path.write_bytes(content)
+    with pytest.raises(SystemExit) as refused:
+        schema.main(["--manifest", str(path)])
+    assert str(refused.value).startswith(f"--manifest {path}: {problem}")
+
+
 @pytest.mark.parametrize("folder", ['""', '"."', "../cards", "/srv/cards", "C:/cards",
                                     '"cards\\\\shared"'])
 def test_a_manifest_alone_may_not_name_a_folder_outside_the_corpus(folder, root, monkeypatch):

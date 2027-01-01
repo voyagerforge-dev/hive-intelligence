@@ -72,8 +72,8 @@ class Settings(Strict):
     skills: dict[Name, SkillSettings] = Field(default_factory=dict)
 
 
-def load_settings(path: Path) -> Settings:
-    return validate(Settings, read_mapping(read_file(path), path), path)
+def load_settings(path: Path, flag: str = "") -> Settings:
+    return validate(Settings, read_mapping(read_file(path, flag), path), path)
 
 
 def _fill(template: str, flags: dict[str, bool], values: dict[str, str]) -> str:
@@ -106,7 +106,7 @@ def _extra(folder: Path, names: list[str], source: Path) -> str:
         path = folder / name
         if not name.strip() or not path.is_file() or not within(path, folder.resolve()):
             refuse(source, f"extra: {name!r} is not a file beside the settings")
-        parts.append(path.read_text(encoding="utf-8").strip("\n"))
+        parts.append(read_file(path).strip("\n"))
     return "".join(f"\n{part}\n" for part in parts)
 
 
@@ -154,12 +154,16 @@ def main(argv: list[str] | None = None) -> int:
               else corpus_root(args.root) / SETTINGS_NAME)
     if not args.out.strip():
         parser.error("--out is empty")
-    settings = load_settings(source)
+    settings = load_settings(source, "" if args.settings is None else "--settings")
     # Every skill is rendered before one is written, so a refusal leaves the folder as it was.
     skills = {name: render(name, settings, source) for name in NAMES}
-    for name, text in skills.items():
-        folder = Path(args.out) / name
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "SKILL.md").write_text(text, encoding="utf-8")
+    out = Path(args.out)
+    try:
+        for name in NAMES:
+            (out / name).mkdir(parents=True, exist_ok=True)
+        for name, text in skills.items():
+            (out / name / "SKILL.md").write_text(text, encoding="utf-8")
+    except OSError as error:
+        refuse(f"--out {args.out}", f"the skills cannot be written: {error}")
     print(f"wrote {len(skills)} skills to {args.out}")
     return 0

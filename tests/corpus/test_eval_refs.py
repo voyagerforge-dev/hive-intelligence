@@ -100,3 +100,10 @@ def test_a_corpus_with_no_question_sets_passes_only_when_allowed(allow_empty, co
     root = corpus(tmp_path / "corpus", {"eval": {"allow_empty": allow_empty}},
                   {**MANIFEST, "folders": folders})
     assert run(root, capsys)[0] == code
+
+
+def test_a_set_that_is_not_text_is_refused_by_name(tmp_path, capsys):
+    root = asked(tmp_path, OPEN, question("widgets/intake"))
+    (root / "eval/broken.jsonl").write_bytes(b"\xff\xfe")
+    with pytest.raises(SystemExit, match="broken.jsonl: cannot be read"):
+        run(root, capsys)

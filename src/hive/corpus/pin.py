@@ -10,6 +10,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -207,7 +208,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--installed is empty")
     versions, requirements, problems = read_pin(corpus_root(args.root))
     if args.installed is not None and not problems:
-        problems = installed_problems(args.installed, versions)
+        if shutil.which(args.installed):
+            problems = installed_problems(args.installed, versions)
+        else:
+            problems = [f"--installed {args.installed} could not be run: there is no such program"]
     if problems:
         return report(problems)
     if args.requirements:

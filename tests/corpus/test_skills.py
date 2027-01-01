@@ -166,3 +166,27 @@ def test_the_example_settings_of_a_corpus_write_its_skills(tmp_path):
     examples = REPOSITORY / "examples/corpus-skills.yaml"
     assert skills.main(["--settings", str(examples), "--out", str(tmp_path)]) == 0
     assert len(load_skills(tmp_path).skills) == 4
+
+
+def test_a_missing_settings_file_names_the_flag(tmp_path):
+    path = tmp_path / "gone.yaml"
+    with pytest.raises(SystemExit) as refused:
+        skills.main(["--settings", str(path), "--out", str(tmp_path / "out")])
+    assert str(refused.value) == f"--settings {path}: there is no such file"
+
+
+def test_an_out_path_that_is_a_file_names_the_flag(tmp_path):
+    taken = write(tmp_path, "taken", "keep")
+    write(tmp_path, "corpus/corpus-skills.yaml", "product: Widget Manager\n")
+    with pytest.raises(SystemExit) as refused:
+        skills.main(["--root", str(tmp_path / "corpus"), "--out", str(taken)])
+    assert str(refused.value).startswith(f"--out {taken}: the skills cannot be written")
+    assert taken.read_text() == "keep"
+
+
+def test_a_section_that_is_not_text_is_refused_by_name(tmp_path):
+    (tmp_path / "corpus").mkdir()
+    (tmp_path / "corpus/own.md").write_bytes(b"\xff\xfe")
+    with pytest.raises(SystemExit, match="own.md: cannot be read"):
+        built(tmp_path, skills={"hive": {"extra": ["own.md"]}})
+    assert not (tmp_path / "out").exists()

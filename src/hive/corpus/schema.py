@@ -31,6 +31,6 @@ def main(argv: list[str] | None = None) -> int:
     elif args.manifest == "-":
         manifest = parse_manifest(sys.stdin.read(), "standard input")
     else:
-        manifest = parse_manifest(read_file(Path(args.manifest)), args.manifest)
+        manifest = parse_manifest(read_file(Path(args.manifest), "--manifest"), args.manifest)
     print(f"corpus schema {manifest.number} is supported")
     return 0

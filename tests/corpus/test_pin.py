@@ -181,9 +181,10 @@ def test_a_missing_package_or_interpreter_is_refused(tmp_path, capsys, monkeypat
     status, _, err = run(root, capsys, "--installed", _environment(tmp_path / "env", "9.9.9"))
     assert status == 1
     assert "vf-hive-prep is not installed" in err
-    status, _, err = run(root, capsys, "--installed", str(tmp_path / "no/python"))
+    missing = str(tmp_path / "no/python")
+    status, _, err = run(root, capsys, "--installed", missing)
     assert status == 1
-    assert "could not be run" in err
+    assert f"--installed {missing} could not be run" in err
 
 
 @pytest.mark.parametrize("value", ["", "   "])
@@ -277,6 +278,14 @@ def test_install_removes_nothing_that_is_not_a_virtualenv(kind, tmp_path, index,
     assert install.main(["target", "--root", str(root)]) == 1
     assert "is not a virtualenv" in capsys.readouterr().err
     assert (root / "target").exists()
+
+
+def test_install_refuses_a_virtualenv_path_under_a_file(tmp_path, index, capsys):
+    root = pinned(tmp_path, ONLY_HIVE)
+    write(root, "taken", "keep")
+    assert install.main(["taken/venv", "--root", str(root)]) == 1
+    assert f"the virtualenv {root / 'taken/venv'} cannot be made" in capsys.readouterr().err
+    assert (root / "taken").read_text() == "keep"
 
 
 def test_install_refuses_an_empty_virtualenv_path(tmp_path, index, capsys):
