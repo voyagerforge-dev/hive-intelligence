@@ -295,18 +295,20 @@ def form_view(folder: Folder, recipe: Mapping, described: Mapping, inputs: Input
             fields.append(_control(entry, inputs.given.get(name),
                                    computed.get(name, entry.get("default"))))
     env = folder.environments.get(inputs.environment)
-    # A typed value that looks like a secret must not come back inside the default of another field.
-    typed = {name: _echo(value) for name, value in inputs.variables.items()}
-    secret, resolved = secret_variables(env), env.resolved(typed)
+    secret = secret_variables(env)
+    # Only what the fields of the page hold: a secret forced into the form, or a text that looks like
+    # one, must not come back inside the default of another field.
+    entered = {row["key"]: _echo(inputs.variables.get(row["key"], ""))
+               for row in env.values if row["key"] not in secret}
+    resolved = env.resolved(entered)
     return {
         "fields": fields, "tables": tables,
         "counters": [{"prefix": prefix, "value": _echo(inputs.counters.get(prefix, ""))}
                      for prefix in _counters_of(described)],
         "steps": [dict(step, on=inputs.steps.get(step["id"], step["on"]))
                   for step in described["optional_steps"]],
-        "variables": [{"name": row["key"], "value": typed.get(row["key"], ""),
-                       "default": resolved.get(row["key"], "")}
-                      for row in env.values if row["key"] not in secret],
+        "variables": [{"name": name, "value": value, "default": resolved.get(name, "")}
+                      for name, value in entered.items()],
     }
 
 

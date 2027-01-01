@@ -305,7 +305,11 @@ def test_the_build_that_restores_remembered_numbers_keeps_the_notice(browser):
     assert notice not in built(browser, page).html
 
 
-def test_the_token_cannot_be_filled_in(browser):
+def test_the_token_cannot_be_filled_in(browser, corpus):
+    environments = corpus / "clients" / "alpha" / "requests" / "environments.yaml"
+    # A variable that reads the token must not carry a forced one back into the page.
+    environments.write_text(environments.read_text().replace(
+        "variables:\n", 'variables:\n  - {key: audit_tag, value: "user-{{token}}"}\n', 1))
     page = read(browser, SHIPMENT)
     assert "variable.token" not in {name for name, _ in page.fields}
     page.fields.append(["variable.token", "typed-by-hand"])
@@ -313,6 +317,7 @@ def test_the_token_cannot_be_filled_in(browser):
     reply = submit(browser, page)
 
     assert reply.status_code == 422 and "variables cannot set" in reply.text
+    assert "typed-by-hand" not in reply.text
     assert "typed-by-hand" not in reply.text
 
 

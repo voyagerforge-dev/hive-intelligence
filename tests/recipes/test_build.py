@@ -71,6 +71,19 @@ def test_a_typed_host_reaches_the_addresses_built_from_it(sample):
     assert result["requests"][0]["url"] == "https://qa.example.invalid/receiving/api/shipments"
 
 
+def test_a_typed_variable_is_sent_as_typed_and_never_expanded(sample):
+    # Filled again and again, a value that names itself grows without bound.
+    typed = "{{organization}}{{organization}}"
+    result = shipment(sample, view="values", variables={"organization": typed})
+    assert result["requests"][0]["headers"]["Organization"] == typed
+
+
+def test_a_folder_variable_that_reads_itself_stays_a_variable(folder_copy):
+    change(folder_copy, "environments.yaml", 'value: "{environment}"', 'value: "{{organization}}-{environment}"')
+    result = shipment(load(folder_copy), view="values")
+    assert result["requests"][0]["headers"]["Organization"] == "{{organization}}-QA"
+
+
 def test_a_value_only_an_earlier_answer_gives_is_said_to_be_set_by_hand(sample):
     result = shipment(sample, steps={"arrive": True})
     arrive = result["requests"][1]
