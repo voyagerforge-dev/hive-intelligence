@@ -9,9 +9,7 @@ from collections import Counter
 from pathlib import Path
 from types import MappingProxyType
 
-import yaml
-
-from hive.core.corpus import CLIENT_SCOPED_TYPES, client_card_type, within
+from hive.core.corpus import CLIENT_SCOPED_TYPES, client_card_type, split_card, within
 from hive.gen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
 from hive.gen.links import LINK_KIND_SET, extract_link_targets, extract_typed_links
 from hive.gen.records import RECORD, parse_id
@@ -32,22 +30,8 @@ def _rich_tokens(text: str) -> set[str]:
     return toks
 
 
-_FRONTMATTER = re.compile(
-    r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL)
-
-
-def _split_card(text: str) -> tuple[dict, str]:
-    # Only a leading mapping is metadata; scalar paragraphs between thematic breaks are prose.
-    match = _FRONTMATTER.match(text)
-    if match is not None:
-        fm = yaml.safe_load(match[1])
-        if isinstance(fm, dict):
-            return fm, text[match.end():]
-    return {}, text
-
-
 def parse_frontmatter(text: str) -> dict:
-    return _split_card(text)[0]
+    return split_card(text)[0]
 
 
 def _budget_chars(card_text: str) -> int:
@@ -289,7 +273,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
             continue
         rel = p.relative_to(concepts_dir)
         cid = rel.with_suffix("").as_posix()
-        fm, body = _split_card(p.read_text())
+        fm, body = split_card(p.read_text())
         body_tokens = tokenize(body)
         body_counts = Counter(body_tokens)
         exact.add(cid, _card_exact_ids(fm, body))
@@ -329,7 +313,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
             kind = client_card_type(parts)
             if kind is None:
                 continue  # <client>/memory/<slug>.md and <client>/issues/<slug>.md
-            fm, body = _split_card(p.read_text())
+            fm, body = split_card(p.read_text())
             body_tokens = tokenize(body)
             body_counts = Counter(body_tokens)
             exact.add("clients/" + rel.as_posix(), _card_exact_ids(fm, body))

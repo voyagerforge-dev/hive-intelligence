@@ -102,7 +102,7 @@ parsers.
 | [Ingest source files](docs/reference/hive-ingest.md) into records and drafts | `pip install "vf-hive[ingest]"` | `hive ingest` |
 | [Parse database schemas](docs/reference/hive-ingest.md#database-schemas) | `pip install "vf-hive[dbparse]"` | `hive dbparse` |
 | [Parse API specifications](docs/reference/hive-ingest.md#api-specifications) | `pip install vf-hive` | `hive apispec` |
-| [Lint and index cards](docs/reference/hive-gen.md) | `pip install vf-hive` | `hive cards`, `hive index generate` |
+| [Lint, index and export cards](docs/reference/hive-gen.md) | `pip install vf-hive` | `hive cards`, `hive index generate` |
 
 Releases after 0.12.0 ship as `vf-hive`. To install from a checkout, run `pip install ".[serve]"`
 at the repository root, with the extra for your job. Releases up to 0.12.0 shipped as separate
