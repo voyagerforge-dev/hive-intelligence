@@ -92,6 +92,11 @@ Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disa
    issues 1-hour access tokens and rotating 30-day refresh tokens (reusing an old refresh token
    revokes the grant). The authorization response names this server in `iss`
    ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)), and discovery advertises it.
+
+   When the allowlist is not empty, discovery also advertises metadata documents. An assistant that
+   has one then signs in with its URL instead of registering, and a URL that is not listed is
+   refused. List every such assistant you use: Claude Code's is
+   `https://claude.ai/oauth/claude-code-client-metadata`.
 2. **Trusted authentication proxy (`HIVE_APP_CONNECTOR_PROXY_SECRET`):** Proxy strips inbound
    copies and forwards verified `X-Hive-Proxy-Secret`, `X-Hive-Subject`, `X-Hive-Groups` (JSON
    array), and optional `X-Hive-Author`, `X-Hive-Verified-Email`, `X-Hive-Platform`.
