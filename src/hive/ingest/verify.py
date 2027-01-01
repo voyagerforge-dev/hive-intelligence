@@ -546,9 +546,10 @@ def _extract_card_identifiers(
     seen: set[str] = set()
     found: list[tuple[str, str, str]] = []
     for block in _card_blocks(body):
+        row = " | ".join(cell.shown for cell in block.lines) if block.kind == "row" else ""
         for line in block.lines:
             scan_line = _TEMPLATE_PLACEHOLDER_RE.sub(" ", _strip_record_ids(line.source))
-            excerpt = _truncate(_strip_record_ids(line.shown))
+            excerpt = _truncate(_strip_record_ids(row or line.shown))
             for token in _scan_cased_identifiers(scan_line):
                 if token in seen or token in excluded_tokens:
                     continue
@@ -632,7 +633,7 @@ def _extract_card_claims(body: str) -> list[_Claim]:
         if block.kind == "row":
             # A row cites by an id of its own, as in source tables; it is not part of the claim.
             cells = ["" if _ROW_LABEL_RE.fullmatch(c.shown) and i == 0 else c.shown
-                     for i, c in enumerate(block.cells)]
+                     for i, c in enumerate(block.lines)]
             if block.header or block.table != table_number:
                 table_number, table_headers = block.table, cells
                 continue
@@ -796,7 +797,7 @@ def _extract_version_content(
 
         for block in record_blocks(mined):
             if block.kind == "row":
-                cells = [cell.shown for cell in block.cells]
+                cells = [cell.shown for cell in block.lines]
                 if block.header or block.table != table_number:
                     flush_table()
                     table_number, table_headers, table_anchor = block.table, cells, block.anchor

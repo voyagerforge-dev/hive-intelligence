@@ -42,7 +42,8 @@ class Span:
     """One line of a block, without link targets and comments."""
 
     source: str
-    """Markdown marks kept, so that they still bound the identifiers next to them."""
+    """What identifiers are scanned in. An emphasis mark is a space here, because an `_` left
+    beside a name would hide it."""
     shown: str
     """The text a reader sees."""
     code_only: bool = False
@@ -53,11 +54,11 @@ class Block:
     kind: str
     """`text`, `item` (a list item), `row` (a table row) or `heading`."""
     lines: tuple[Span, ...]
+    """A table row has one for each cell, so that nothing is matched across a cell boundary."""
     headings: tuple[str, ...]
     """The titles of the headings this block sits under, outermost first."""
     anchor: str | None
     """The `{#anchor}` of the nearest heading above."""
-    cells: tuple[Span, ...] = ()
     table: int = 0
     header: bool = False
     link_only: bool = False
@@ -121,8 +122,8 @@ def _spans(parser: MarkdownIt, content: str, env: dict[str, Any]) -> tuple[list[
                     source.append(token.content)
                 shown.append(token.content)
                 has_words = has_words or any(ch.isalnum() for ch in token.content)
-            else:
-                source.append(token.markup)
+            elif token.markup:
+                source.append(" ")
 
     add(children)
     end_line()
@@ -212,9 +213,8 @@ class _Reader:
                 line = _ITEM_PREFIX.sub("", line)
             if number == 1 or not line:
                 continue
-            whole, _ = _spans(parser, line, env)
             if "|" not in line:
-                self._add("text", whole)
+                self._add("text", _spans(parser, line, env)[0])
                 continue
             inner = line.removeprefix("|")
             if inner.endswith("|") and not inner.endswith("\\|"):
@@ -223,4 +223,4 @@ class _Reader:
             for cell in _CELL_BREAK.split(inner):
                 spans, _ = _spans(parser, cell.strip().replace("\\|", "|"), env)
                 cells.append(Span(spans[0].source.strip(), spans[0].shown.strip()))
-            self._add("row", whole, cells=tuple(cells), table=self._tables, header=number == 0)
+            self._add("row", cells, table=self._tables, header=number == 0)

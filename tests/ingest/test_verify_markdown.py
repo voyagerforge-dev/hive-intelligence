@@ -58,6 +58,7 @@ NOT_STATED = {
         "Also widgets/table/order_status_codes@v2.1~0a1b2c3d.\n"
     ),
     "template-placeholders": "Use <fake_client_name> and &lt;fake_site_name&gt; here.\n",
+    "emphasised-placeholder": "Use _<fake_client_name>_ here.\n",
 }
 
 
@@ -92,6 +93,22 @@ STATED = {
         "````\n```\n````\n\nProse names INVENTED_AFTER_LONG_Q.\n", ["INVENTED_AFTER_LONG_Q"]
     ),
     "escaped-underscores": ("Set INVENTED\\_ESCAPED\\_Q.", ["INVENTED_ESCAPED_Q"]),
+    "underscore-emphasis": (
+        "Set _INVENTED_ITALIC_Q_ and __invented_bold_col__ first.",
+        ["INVENTED_ITALIC_Q", "invented_bold_col"],
+    ),
+    "compact-table-after-a-citation": (
+        f"|Source|Queue|\n|---|---|\n|{RECORD}|INVENTED_BESIDE_CITE_Q|\n",
+        ["INVENTED_BESIDE_CITE_Q"],
+    ),
+    "compact-table-after-a-url": (
+        "|Link|Queue|\n|---|---|\n|https://h.example|INVENTED_BESIDE_URL_Q|\n",
+        ["INVENTED_BESIDE_URL_Q"],
+    ),
+    "comment-marks-in-separate-cells": (
+        "| A | B | C |\n|---|---|---|\n| <!-- | INVENTED_BETWEEN_Q | --> |\n",
+        ["INVENTED_BETWEEN_Q"],
+    ),
     "bare-url-path": ("Call https://h.example/api/v1/invented.", ["/api/v1/invented"]),
     "sentence-above-a-rule": ("Set INVENTED_RULED_Q first.\n---\n", ["INVENTED_RULED_Q"]),
     "text-in-an-html-block": (
