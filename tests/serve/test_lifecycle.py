@@ -41,6 +41,10 @@ def call(served, tool, **arguments):
     return reply.structured_content["result"]
 
 
+def next_day():
+    return (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+
+
 def ids(rows):
     return {row["id"] for row in rows}
 
@@ -68,7 +72,7 @@ def test_no_tool_offers_an_ended_card_as_current(tmp_path, indexed):
 
 
 def test_a_shared_card_stays_current_until_its_end_date(tmp_path):
-    tomorrow = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+    tomorrow = next_day()
     write(tmp_path, {"kite/old": f"status: superseded\nuntil: {tomorrow}"})
     served = settings(tmp_path)
 
@@ -95,9 +99,11 @@ def test_a_live_shared_card_is_not_hidden_by_its_dates(tmp_path):
     ("kite/local", "it was replaced. No current shared card says that it replaces this one."),
     (f"{NOTE}/gone", "it was retired. No current card says that it replaces this one."),
     (f"{NOTE}/old", f"it was replaced. Read instead: `{NOTE}/new`."),
+    # Only an approved correction applies, so none of the others is the one to read.
     ("kite/fixes/old", "it was replaced. Read instead: `kite/fixes/new`."),
 ])
 def test_a_direct_read_of_an_ended_card_names_the_current_one(tmp_path, card_id, says):
+    tomorrow = next_day()
     write(tmp_path, {
         "kite/first": "status: superseded",
         "kite/second": "status: superseded\nsupersedes: [kite/first]",
@@ -107,7 +113,11 @@ def test_a_direct_read_of_an_ended_card_names_the_current_one(tmp_path, card_id,
         "kite/loop-a": "status: superseded\nsupersedes: [kite/loop-b]",
         "kite/loop-b": "status: superseded\nsupersedes: [kite/loop-a]",
         "kite/local": "status: superseded",
-        "kite/fixes/old": "type: correction\ncorrects: kite/third\nstatus: superseded",
+        "kite/fixes/old": f"type: correction\ncorrects: kite/third\nstatus: superseded\nuntil: {tomorrow}",
+        "kite/fixes/no-status": "type: correction\ncorrects: kite/third\nsupersedes: [kite/fixes/old]",
+        "kite/fixes/declined": "type: correction\ncorrects: kite/third\nstatus: declined\nsupersedes: [kite/fixes/old]",
+        "kite/fixes/later": (f"type: correction\ncorrects: kite/third\nstatus: superseded\nuntil: {tomorrow}\n"
+                             "supersedes: [kite/fixes/old]"),
         "kite/fixes/new": "type: correction\ncorrects: kite/third\nstatus: approved\nsupersedes: [kite/fixes/old]",
         f"{NOTE}/gone": "status: retired",
         f"{NOTE}/old": "status: superseded",

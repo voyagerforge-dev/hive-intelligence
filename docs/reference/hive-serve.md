@@ -114,7 +114,8 @@ All ten ledger tools derive `owner` from `IDENTITY_HEADER` (never a tool paramet
 
 One rule (`src/hive/serve/lifecycle.py`) decides for shared cards and project notes alike. A card with
 `status: superseded` or `status: retired` is no longer current, unless its `until` date is still to
-come: a card whose replacement starts tomorrow is current today.
+come: a card whose replacement starts tomorrow is current today. A correction has no such date: it
+applies only while its status is `approved`.
 
 | Request | What it gives |
 |---|---|
@@ -144,7 +145,7 @@ over the scoped candidate set with zero model calls:
 - **Date and status filtering:** Skips project notes in `draft`/`pending` status or outside their
   `since` (inclusive) / `until` (exclusive) date bounds, and every
   [replaced or retired card](#replaced-and-retired-cards). The dates and any other status of a
-  shared concept card are not read.
+  live shared concept card are not read.
 - **Stopwords:** Queries made solely of English function words return `[]`.
 
 ## Records

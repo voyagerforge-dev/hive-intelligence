@@ -1,7 +1,7 @@
 """Whether a card is current on a day, and which current card replaced one that is not.
 
-Every retrieval tool asks here, so that search, the listing, a bundle and a direct read cannot
-disagree about the same card.
+Every retrieval tool asks here, so that search, the listing, a bundle and a direct read agree on
+which cards are replaced or retired. Only search also leaves out drafts and notes outside their dates.
 """
 from __future__ import annotations
 
@@ -52,9 +52,12 @@ def is_dated(card: dict) -> bool:
 
 def exclusion(card: dict, day: date) -> str | None:
     """Why search leaves this card out on `day`, or None."""
+    status = card.get("status")
+    if card.get("type") == "correction":
+        # As `corrections_by_target`: approval alone makes a correction apply, whatever its dates.
+        return None if status == "approved" else "not_approved"
     if not is_dated(card):
         return None
-    status = card.get("status")
     if status is not None and not isinstance(status, str):
         return "invalid_status"
     if status in NOT_CURRENT_STATUSES:

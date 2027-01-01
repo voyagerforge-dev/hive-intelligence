@@ -201,9 +201,10 @@ def register_retrieval(mcp: MCPServer, corpus: Corpus, *, semantic: SemanticLaye
         "how does Y work") instead of listing the whole catalogue; then load the ids you
         want with `resolve` / `get_card`. Optionally scope by `product`, or by `client` to
         search that client's current memory and issue cards alongside the shared ones.
-        Pass `as_of` as YYYY-MM-DD to search that client's notes current on that date.
-        Each hit includes the stored `status` and the note's `since` and `until` dates.
-        Replaced and retired cards, shared or the client's, are not returned.
+        Replaced and retired cards, shared or the client's, are not returned. Pass `as_of` as
+        YYYY-MM-DD to apply that, and the dates of the client's notes, as of that date.
+        Each hit includes the stored `status` and its `since` and `until` dates; a shared card
+        has `until` only when its replacement or retirement is still to come.
 
         Returns a plain list of hits on a keyless deployment. When the optional semantic layer
         is configured it returns `{"hits": [...], "ranking": "jev"|"deterministic_fallback",
