@@ -1,0 +1,36 @@
+# Copy to corpus-policy.yaml at the top of the corpus repository: the rules that
+# `hive corpus check` and `hive corpus eval-refs` hold its cards to. Every key is optional and the
+# values shown are the defaults unless a comment says otherwise. An unknown key is refused.
+# See docs/reference/hive-corpus.md.
+
+cards:
+  require: any            # none, any, or product (at least one card under concepts/)
+  citations: true         # resolve every record id a card cites
+  skip: [index.md, log.md]
+
+products:                 # cards under concepts/<product>/
+  types: [concept, correction, dbobject]
+  statuses: [approved, draft, superseded]
+  statusless_types: [dbobject]
+  extra_statuses: {}      # more statuses for one product, such as {widgets: [generated]}
+  no_client_names: []     # card types that must not name a declared client
+
+clients:                  # cards under clients/<client>/memory/
+  types: [memory, issue]
+  statuses: [approved, draft, superseded]
+  strict_layout: false    # true: everything under clients/ must be a memory card
+  require_product: false
+  require_memory: false   # true: every declared client needs a memory card
+  # How each client card proves it was reviewed. Off unless given.
+  # provenance:
+  #   approved_note: "notes-repository/notes/{client}/"
+  #   hive_review: true
+
+forbidden_text:
+  patterns: [email, url, ticket-number, long-number]   # or {name: ..., regex: ...}
+  in_product_types: []    # such as [correction]
+  in_client_cards: false
+
+eval:
+  client_queries: false   # true: a question may carry a client and expect client cards
+  allow_empty: false      # true: a corpus with no question sets yet passes

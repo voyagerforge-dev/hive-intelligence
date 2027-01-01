@@ -1,0 +1,21 @@
+# The settings that write the worked examples in this folder:
+#   hive corpus skills --settings skills/example-settings.yaml --out skills
+# A corpus keeps its own as corpus-skills.yaml. See docs/reference/hive-corpus.md.
+connector: Hive
+product: Manhattan WMOS/SCALE
+product_short: WMOS/SCALE
+subject: Manhattan WMOS/SCALE, warehouse and supply-chain operations, or a client's configured system
+regimes: >-
+  Some Manhattan configurations are mutually exclusive per site: OPS (Order Planning Strategy) vs
+  Traditional replenishment/tasking/fulfilment are either-or, as are different products/platforms.
+issue_journal: true
+records: true
+schema_cards: true
+tracking: notes
+examples:
+  topic: '"wave allocation" or "WMOS architecture"'
+  focus: '"just wave-driven replenishment"'
+  learn: '"I want to learn Replenishment"'
+  source: some-doc.md
+  symptom: '"the morning wave stopped allocating - what would you check first?"'
+  routine: a wave run, a batch trigger

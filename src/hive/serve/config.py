@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     # per-result token cap and spilled to a file, forcing chunked re-reads.
     max_chars: int = 40000
     resolve_depth: int = 1
+    # The corpus folder that holds corpus-manifest.yaml. Optional: it makes the manifest
+    # required, and its schema one this engine supports. The folders served are still the ones
+    # below, which a deployment may stage under other names.
+    corpus_dir: str = ""
     # The corpus concept cards. No default, deliberately, and the reason is the same one
     # LEDGER_DSN has: the previous default, `../../concepts`, was resolved against the
     # *working directory* of the process, so two identically configured deployments

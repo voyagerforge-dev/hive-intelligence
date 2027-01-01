@@ -57,6 +57,8 @@ class CorpusProfile:
     #: Canonical facet values. Validators gate card frontmatter on these, so an empty set
     #: means "do not validate this facet" rather than "reject everything".
     card_products: tuple[str, ...] = ()
+    #: The clients a corpus declares. `hive corpus check` refuses cards of any other.
+    clients: tuple[str, ...] = ()
     #: Display titles for product facets, used when generating index pages.
     product_titles: dict[str, str] = field(default_factory=dict)
     #: Filename prefixes shared by most documents, stripped before a title is shown to a
@@ -121,7 +123,12 @@ def load_profile(explicit: str | None = None,
             exclude=tuple(spec.get("exclude") or ()),
         )
 
+    clients = raw.get("clients") or []
+    if not isinstance(clients, list):
+        raise ValueError(f"{path}: clients must be a list of names")  # noqa: TRY004 - as above
+
     return CorpusProfile(
+        clients=tuple(str(x) for x in clients),
         areas=areas,
         subareas=subareas,
         guide_topics={str(k): str(v) for k, v in (raw.get("guide_topics") or {}).items()},

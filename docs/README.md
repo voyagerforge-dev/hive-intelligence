@@ -33,6 +33,8 @@ than repeating them.
 
 - [Configuration](reference/configuration.md) - Environment variables for each job and the
   corpus-path rules.
+- [hive corpus](reference/hive-corpus.md) - The corpus manifest and policy, card checks, the engine
+  pin, and skills written from a corpus's settings.
 - [hive ingest](reference/hive-ingest.md) - CLI subcommands, MCP tools, safety rules, escalation
   ladder, plus `hive apispec` and `hive dbparse`.
 - [hive-reader](../tooling/hive-reader/README.md) - Self-hosted GPU container for document and

@@ -23,6 +23,7 @@ Several env vars keep historical names so upgrades do not silently start with de
 | Variable | Default | Notes |
 |---|---|---|
 | `CONCEPTS_DIR` | empty | **Required.** Concept cards directory; startup refuses if unset or missing |
+| `CORPUS_DIR` | empty | Optional corpus repository folder; when set, startup needs a [`corpus-manifest.yaml`](hive-corpus.md#the-manifest-and-the-schema-number) with a supported schema there |
 | `CLIENTS_DIR` | empty | Optional client cards and client records; empty disables client scope cleanly |
 | `RECORDS_DIR` | empty | Optional shared records (`<product>/` folders); invalid or empty tree refuses at startup |
 | `ASSETS_DIR` | empty | Optional external image dir; must be disjoint from corpus/records dirs |
@@ -132,9 +133,17 @@ Neither job has `config.py`, an env example, or environment settings. Pass all i
 command line; see [API specifications](hive-ingest.md#api-specifications) and
 [Database schemas](hive-ingest.md#database-schemas).
 
+## hive corpus
+
+| Variable | Default | Notes |
+|---|---|---|
+| `CORPUS_DIR` | empty | The corpus repository folder for [`hive corpus`](hive-corpus.md); `--root` overrides it. Neither set refuses |
+
+The other rules come from files in the corpus, not from the environment.
+
 ## Where the corpus is
 
-The corpus (`CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`, `EVAL_DIR`,
+The corpus (`CORPUS_DIR`, `CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`, `EVAL_DIR`,
 `CARD_CORPUS_ROOT`) lives in a separate repository from this engine. Nothing derives a corpus path
 by walking up from `__file__`, and no env example may hold a personal home-directory path.
 
@@ -145,6 +154,6 @@ nothing validates, and it must be exported to have any effect. It is not `CARD_C
 Every consumer validates its corpus path at the point of use and refuses an unset, empty, or
 missing directory naming the setting. `Path("")` resolves to `Path(".")` (the working directory),
 so empty values are checked explicitly before touching `pathlib`. Where a setting is optional
-(`CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`), empty means **off** at the shared boundary, never
+(`CORPUS_DIR` for serving, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`), empty means **off** at the shared boundary, never
 the working directory. Emptiness checks count real items (for example loaded cards via
 `load_index`, not raw `*.md` files that could be `index.md` alone).

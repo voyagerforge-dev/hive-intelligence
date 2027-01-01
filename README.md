@@ -103,6 +103,7 @@ parsers.
 | [Parse database schemas](docs/reference/hive-ingest.md#database-schemas) | `pip install "vf-hive[dbparse]"` | `hive dbparse` |
 | [Parse API specifications](docs/reference/hive-ingest.md#api-specifications) | `pip install vf-hive` | `hive apispec` |
 | [Lint, index and export cards](docs/reference/hive-gen.md) | `pip install vf-hive` | `hive cards`, `hive index generate` |
+| [Check a corpus, pin the engine and write skills](docs/reference/hive-corpus.md) | `pip install vf-hive` | `hive corpus` |
 
 Releases after 0.12.0 ship as `vf-hive`. To install from a checkout, run `pip install ".[serve]"`
 at the repository root, with the extra for your job. Releases up to 0.12.0 shipped as separate
@@ -121,7 +122,7 @@ Read [docs/README.md](docs/README.md) for the full map, or pick your path:
 
 - **Evaluate Hive (5 minutes):** [Why Hive over traditional RAG](docs/concepts/why-hive-over-rag.md), [How Hive works](docs/concepts/how-hive-works.md), and [Cards and light ontology](docs/concepts/cards.md).
 - **Build and operate a corpus:** [Getting started](docs/guides/getting-started.md), [Building a corpus](docs/guides/building-a-corpus.md), [Serving cards](docs/guides/serving-cards.md), and [Evaluating a corpus](docs/guides/evaluating-a-corpus.md).
-- **Look up CLI, MCP, and config:** [Configuration](docs/reference/configuration.md), [hive ingest](docs/reference/hive-ingest.md), [hive serve](docs/reference/hive-serve.md), [hive app](docs/reference/hive-app.md), and [hive-gen](docs/reference/hive-gen.md).
+- **Look up CLI, MCP, and config:** [Configuration](docs/reference/configuration.md), [hive ingest](docs/reference/hive-ingest.md), [hive serve](docs/reference/hive-serve.md), [hive app](docs/reference/hive-app.md), [hive-gen](docs/reference/hive-gen.md), and [hive corpus](docs/reference/hive-corpus.md).
 - **Maintainers and contributors:** [Engine distribution](docs/architecture/engine-distribution.md), [Diagram style](docs/reference/diagram-style.md), [CONTRIBUTING.md](CONTRIBUTING.md), [ROADMAP.md](ROADMAP.md), [GOVERNANCE.md](GOVERNANCE.md), [SUPPORT.md](SUPPORT.md), and [SECURITY.md](SECURITY.md).
 
 ## Development and licence

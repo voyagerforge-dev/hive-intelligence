@@ -130,6 +130,9 @@ dependencies = [
 ]
 ```
 
+A corpus repository states its version in an `engine` dependency group, which
+[`hive corpus pin`](../reference/hive-corpus.md#pin-and-install) checks.
+
 `vf-hive` starts at the first release after 0.12.0. Check the installed version at runtime with
 `hive --version`. Releases up to 0.12.0 shipped as separate `vf-hive-*` distributions;
 [Deprecated packages](../deprecated.md#old-distribution-names) says how to move from them.

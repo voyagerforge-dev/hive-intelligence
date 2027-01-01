@@ -79,7 +79,8 @@ def test_every_public_card_tool_is_a_subcommand():
     on_disk = {f"hive.gen.scripts.{p.stem}" for p in (SOURCE / "hive/gen/scripts").glob("*.py")
                if not p.stem.startswith("_")}
     assert on_disk
-    assert on_disk == {module for _, names in GROUPS.values() for module in names.values()}
+    assert on_disk == {module for _, names in GROUPS.values() for module in names.values()
+                       if module.startswith("hive.gen.")}
 
 
 @pytest.fixture(scope="module")

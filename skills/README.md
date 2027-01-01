@@ -35,20 +35,25 @@ with no plugin to install. A plugin is still how assistants without that support
 - `hive-serve` serves the skills in the folder its `SKILLS_DIR` names, which a deployment keeps
   in its corpus with its own vocabulary. See [Skills](../docs/reference/hive-serve.md#skills).
 
-**These are worked examples, not neutral templates.** They are written for the Manhattan WMOS/SCALE
-support practice Hive was first built for, except for `contribute/` and `review/`, which use the generic Notes
-connector. The other skills name that vendor's products, and `hive/` names one product's
-configuration regimes (OPS versus Traditional). The retrieval procedure they describe is general;
-the nouns are not. A deployment in another domain replaces the
-vocabulary in its own fork of this directory rather than copying the bodies out; nothing in the
-card model or the test fixtures requires these nouns. Generalising the skills upstream so that step
-is unnecessary is still open work. See
-[known limitations](../docs/concepts/how-hive-works.md#known-limitations).
+## Four skills are written from settings
 
-A deployment fork inherits this directory the same way it inherits `src/` and `docs/`:
-by merging `upstream`. That is the whole point of putting them here. A skill fixed once is
-fixed for every deployment on the next merge, instead of being fixed in one plugin
-repository and quietly rotting in the others.
+`hive/`, `diagnose-an-issue/`, `plan-an-implementation/` and `learn-a-topic/` are outputs, not
+sources. Their shared text is in
+[`src/hive/corpus/skill_templates/`](../src/hive/corpus/skill_templates), and
+[`hive corpus skills`](../docs/reference/hive-corpus.md#skills) fills it from a corpus's settings.
+A corpus in any domain states its own names and its own sections in its settings, so it copies no
+skill. A skill fixed in a template is fixed for every corpus that runs the command again.
+
+The copies here are written from [`example-settings.yaml`](example-settings.yaml), for the Manhattan
+WMOS/SCALE support practice Hive was first built for. Do not edit them. Edit the template or the
+settings, then run:
+
+```bash
+hive corpus skills --settings skills/example-settings.yaml --out skills
+```
+
+A test fails when these copies and the command's output differ. `contribute/` and `review/` have no
+template: edit them here and in the Hive App's copies.
 
 ## Naming
 

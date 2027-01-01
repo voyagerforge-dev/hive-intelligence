@@ -30,16 +30,12 @@ multi-turn deep evaluation, and Skills over MCP:
 - **Optional semantic layer:** An off-by-default System One layer reorders deterministic read
   candidates behind a calibration gate ([Calibrating the semantic layer](docs/guides/calibrating-the-semantic-layer.md)).
 - **Separate corpus repository:** This repository holds the engine only.
+- **Corpus tools:** [`hive corpus`](docs/reference/hive-corpus.md) checks a corpus by its own
+  policy, pins and installs the engine, and writes the assistant skills from the corpus's settings.
 
 ## Active directions
 
 Each item states the problem it solves so a reader can verify when it is done.
-
-### Generalise the skills vocabulary
-
-Four skills under `skills/` still contain domain-specific product names in their descriptions.
-Making the vocabulary configurable so new deployments do not fork `skills/` is open work. See
-[skills/README.md](skills/README.md).
 
 ### Calibrate the semantic layer thresholds
 

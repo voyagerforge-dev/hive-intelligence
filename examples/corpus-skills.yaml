@@ -1,0 +1,27 @@
+# Copy to corpus-skills.yaml at the top of the corpus repository. `hive corpus skills` writes the
+# four assistant skills from it, into the folder that SKILLS_DIR then names. Only `product` is
+# required; the other values shown are the defaults. An unknown key is refused.
+# See docs/reference/hive-corpus.md#skills.
+
+product: Widget Manager        # what the corpus is about, as a person would say it
+connector: Hive                # the name the assistant knows the connector by
+# product_short: WM
+# subject: Widget Manager and its integrations   # what the base skill is used for
+regimes: Some products and platforms are mutually exclusive per site.
+
+issue_journal: true            # client issue cards: a journal of past tickets
+records: true                  # find_records and get_record
+schema_cards: true             # find_db_objects
+tracking: notes                # notes, courses, or none for a read-only connector
+
+# examples:
+#   topic: '"how returns work" or "the intake architecture"'
+#   focus: '"just the intake flow"'
+#   learn: '"I want to learn intake"'
+
+# A skill may take its own description, and sections that only this corpus needs. The section
+# files are Markdown, beside this file.
+# skills:
+#   diagnose-an-issue:
+#     description: Use when a widget line stops.
+#     extra: [skill-sections/line-stops.md]
