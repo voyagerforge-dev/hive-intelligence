@@ -6,6 +6,7 @@
     requests.yaml       the name and folder of each request in the API client's collection
     checks.yaml         rules that stop or warn before a request is sent
     values.yaml         tables the expressions read as `lookup`
+    tree.yaml           areas and processes that list the variants
     examples/*.yaml     payloads the recipes must reproduce
 """
 from __future__ import annotations
@@ -44,6 +45,9 @@ STEP_KEYS = {"id", "title", "why", "operation", "request", "body", "query", "hea
              "sources", "docs", "flags"}
 RULE_KEYS = {"id", "level", "when", "text", "step", "operation", "recipe", "for", "always"}
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
+AREA_KEYS = {"id", "title", "processes"}
+PROCESS_KEYS = {"id", "title", "entries"}
+ENTRY_KEYS = {"title", "summary", "recipe", "variant"}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
@@ -56,6 +60,7 @@ class Folder:
     rules: tuple[dict, ...]
     lookup: Mapping[str, Any]
     examples: tuple[dict, ...]
+    tree: tuple[dict, ...] = ()
     _covered: dict[Key, list[dict]] | None = None
     _proofs: dict[tuple[str, str], dict] = field(default_factory=dict)
 
@@ -63,6 +68,15 @@ class Folder:
         if recipe_id not in self.recipes:
             raise RecipeError(f"no recipe {recipe_id!r}. The recipes are {', '.join(self.recipes)}")
         return self.recipes[recipe_id]
+
+    def process_of(self, recipe_id: str, variant: str) -> tuple[dict, dict] | None:
+        """(area, process) of the first entry of the tree that builds this variant."""
+        for area in self.tree:
+            for process in area["processes"]:
+                for entry in process["entries"]:
+                    if entry.get("recipe") == recipe_id and entry.get("variant") == variant:
+                        return area, process
+        return None
 
     def proof(self, recipe_id: str, variant: str) -> dict[str, dict]:
         """{step id: proof} of one variant, computed on first use."""
@@ -90,7 +104,8 @@ def _plain(node: Any) -> Any:
 def _files(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
     """The files of the folder that exist. A link is followed only once it is known to stay inside."""
     base = root.resolve()
-    paths = [root / f"{name}.yaml" for name in ("environments", "fragments", "requests", "checks", "values")]
+    paths = [root / f"{name}.yaml"
+             for name in ("environments", "fragments", "requests", "checks", "values", "tree")]
     for folder in ("recipes", "examples"):
         paths.extend(sorted((root / folder).glob("*.yaml")))
     for path in paths:
@@ -262,6 +277,41 @@ def _rules(doc: Any) -> tuple[dict, ...]:
     return tuple(rules)
 
 
+def _branches(entries: Any, known: set[str], below: str, where: str) -> list[dict]:
+    """The areas of the tree, or the processes of one area: each with an id, a title and a list below it."""
+    if not isinstance(entries, list) or not entries:
+        raise RecipeError(f"{where}: is a list")
+    _unique(entries, "entry", where)
+    for entry in entries:
+        here = f"{where}: {entry['id']}"
+        only_keys(entry, known, here)
+        if not entry.get("title") or not isinstance(entry.get(below), list) or not entry[below]:
+            raise RecipeError(f"{here}: needs a title and {below}")
+    return entries
+
+
+def _tree(doc: Any, recipes: Mapping[str, dict]) -> tuple[dict, ...]:
+    if not doc:
+        return ()
+    only_keys(doc, {"areas"}, "tree.yaml")
+    areas = _branches(doc.get("areas"), AREA_KEYS, "processes", "tree.yaml: areas")
+    for area in areas:
+        where = f"tree.yaml: {area['id']}"
+        for process in _branches(area["processes"], PROCESS_KEYS, "entries", where):
+            for entry in process["entries"]:
+                here = f"{where}: {process['id']}: {entry.get('title')}"
+                only_keys(entry, ENTRY_KEYS, here)
+                recipe_id, variant = entry.get("recipe"), entry.get("variant")
+                if not entry.get("title"):
+                    raise RecipeError(f"{here}: an entry needs a title")
+                if recipe_id is None and variant is None:
+                    if not entry.get("summary"):
+                        raise RecipeError(f"{here}: an entry without a recipe needs a summary that says why")
+                elif recipe_id not in recipes or variant not in [v["id"] for v in recipes[recipe_id]["variants"]]:
+                    raise RecipeError(f"{here}: names no recipe and variant of this folder")
+    return tuple(areas)
+
+
 def read_folder(root: Path) -> Folder:
     """The folder at `root`, checked. Raises RecipeError naming the file at fault."""
     if not root.is_dir():
@@ -299,9 +349,10 @@ def read_folder(root: Path) -> Folder:
                 if not isinstance(doc, dict):
                     raise RecipeError(f"{where}: not a mapping")
                 examples.append(dict(doc, file=where))
-        return Folder(environments, {recipe["id"]: recipe for recipe in recipes}, operations,
+        by_id = {recipe["id"]: recipe for recipe in recipes}
+        return Folder(environments, by_id, operations,
                       str(requests.get("collection") or ""), _rules(docs.get("checks.yaml")),
-                      docs.get("values.yaml") or {}, tuple(examples))
+                      docs.get("values.yaml") or {}, tuple(examples), _tree(docs.get("tree.yaml"), by_id))
     except (KeyError, TypeError, AttributeError) as error:
         # A value of the wrong shape, such as a text where a mapping belongs.
         raise RecipeError(f"the folder has a value of the wrong shape ({type(error).__name__}: {error})") from None

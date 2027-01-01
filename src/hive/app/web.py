@@ -27,7 +27,7 @@ from hive.gen.records import RecordError
 from hive.serve.resolver import client_of_id
 from hive.serve.retrieval import may_read
 
-from . import app_pages, browse, export, history
+from . import app_pages, browse, export, history, request_pages
 from .backup import backup_late
 from .cards import STATE_LABELS, CardState
 from .config import Settings, timezone
@@ -86,6 +86,13 @@ def build_http_app(settings: Settings) -> FastAPI:
         # Before the corpus opens: the served folders may be the export's own.
         export.prepare(settings.publication_export)
     corpus, skills = open_app_corpus(settings), app_skills(settings)
+    # Requests is a section only where client folders exist to hold recipes.
+    clients_dir = corpus.clients_dir if corpus else ""
+    sections = SECTIONS
+    if clients_dir:
+        order = list(SECTIONS.items())
+        after_ask = list(SECTIONS).index("ask") + 1
+        sections = dict([*order[:after_ask], ("requests", request_pages.SECTION), *order[after_ask:]])
     mcp = build_mcp(settings, store, corpus, skills) if secret or oauth else None
     interactive = build_mcp(settings, store, corpus, skills) if mcp else None
     transport = (ReviewTransport(connector_app(mcp, settings, interactive=False),
@@ -246,7 +253,7 @@ def build_http_app(settings: Settings) -> FastAPI:
 
     def shell(request: Request, user: Identity, template: str, status: int = 200,
               **context: Any) -> Response:
-        return page(request, template, status, sections=SECTIONS, can_manage=is_admin(user),
+        return page(request, template, status, sections=sections, can_manage=is_admin(user),
                     csrf=request.session.get("csrf"), **context)
 
     def settings_page(request: Request, user: Identity, *, status: int = 200,
@@ -733,6 +740,10 @@ def build_http_app(settings: Settings) -> FastAPI:
         if asset is None:
             return Response(status_code=404)
         return Response(asset.data, media_type=asset.mime_type)
+
+    if clients_dir:
+        request_pages.register_request_pages(app, clients_dir, reader=reader, shell=shell,
+                                             csrf_matches=csrf_matches)
 
     def render_section(request: Request, section: str, project: str | None) -> Response:
         if section not in SECTIONS:

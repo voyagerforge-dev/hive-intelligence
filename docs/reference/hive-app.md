@@ -54,8 +54,9 @@ claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
 
 - **Read-only web pages:** **Knowledge** (reviewed cards, records and database objects), **Ask**
   (the same search `find_concepts` and `find_records` give an assistant, with no written answer),
-  **Notes** (waiting and declined cards), **Card** (approval trail and
-  clarifications), card **History** and **Compare** (the versions of a published card and the lines
+  **Requests** ([the exact text of API requests](request-recipes.md#the-requests-page), with a client
+  folder; it saves and sends nothing), **Notes** (waiting and declined cards), **Card** (approval trail
+  and clarifications), card **History** and **Compare** (the versions of a published card and the lines
   that changed), **Overview** (queue counts, wait medians, **Reviewers reached**, and backup/digest
   alarms), and **Contributors** (7/30/90-day approved card counts with CSV export; toggleable in
   **Settings > Contributors**). Decisions are recorded only through the assistant connector.
@@ -65,7 +66,7 @@ claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
   `HIVE_APP_ADMIN_GROUP` manages projects and approval routes (1 to 4 levels) in **Settings** but
   cannot bypass project group membership.
 - **Who reads the corpus:** Every signed-in person reads the shared cards and records. Client notes,
-  records and pictures are read only by the members of that folder's project, on every page and
+  records, pictures and request recipes are read only by the members of that folder's project, on every page and
   tool. A `client` argument selects among the caller's own projects and never adds one. Another
   project's card answers like a missing card.
 
@@ -124,6 +125,9 @@ The work ledger and personal memory tools are not served here. A skill that uses
 `list_request_recipes`, `describe_request` and `build_request` give the exact text of the API
 requests that a project's [request recipes](request-recipes.md) describe, for its members only. They
 appear when `HIVE_APP_CLIENTS_DIR` is set. They send nothing.
+
+The same recipes have a [Requests page](request-recipes.md#the-requests-page) in the web UI, where a
+signed-in member copies the text and saves it as a curl script or Postman files.
 
 ### Filing and review tools (16)
 

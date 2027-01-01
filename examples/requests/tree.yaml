@@ -1,0 +1,19 @@
+# The processes a consultant looks for, and the variants that make the data of each.
+areas:
+  - id: inbound
+    title: Inbound
+    processes:
+      - id: receive-shipment
+        title: Receive a shipment
+        entries:
+          - {title: Standard shipment, recipe: inbound-shipment, variant: standard}
+          - {title: Urgent shipment, recipe: inbound-shipment, variant: urgent}
+          - title: Shipment from a paper note
+            summary: Type it in the warehouse system. The example API takes no paper note.
+  - id: stock
+    title: Stock
+    processes:
+      - id: cartons
+        title: Put stock in cartons
+        entries:
+          - {title: Loose stock in cartons, recipe: cartons, variant: loose}

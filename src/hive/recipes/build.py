@@ -252,7 +252,7 @@ def _address(folder: Folder, path: str, query: Mapping | None) -> str:
     return url
 
 
-def _request_name(folder: Folder, step: Mapping) -> dict | None:
+def request_name(folder: Folder, step: Mapping) -> dict | None:
     operation = step["operation"]
     rows = [row for row in folder.operations
             if row["method"] == operation["method"] and row["path"] == operation["path"]]
@@ -378,6 +378,20 @@ def _rule_checks(folder: Folder, recipe: Mapping, chain: list[Request], skipped:
     return out
 
 
+def secret_variables(env: Environment) -> set[str]:
+    """The variables of an environment whose value only the API client holds."""
+    return {row["key"] for row in env.values if row["type"] == "secret" or names_secret(row["key"])} | {"token"}
+
+
+def check_variables(folder: Folder, env: Environment, variables: Mapping[str, str]) -> None:
+    """A variable a person may set: one the environments know, whose value is no secret."""
+    refuse_secrets(dict(variables), "variables")
+    secret = secret_variables(env)
+    for name in variables:
+        if name not in folder.environments.names or name in secret:
+            raise RecipeError(f"variables cannot set {name!r}")
+
+
 def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *,
           values: Mapping[str, Any] | None = None, counters: Mapping[str, Any] | None = None,
           settings: Mapping[str, str] | None = None, steps: Mapping[str, bool] | None = None,
@@ -392,7 +406,7 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
     variables = dict(variables or {})
     if view not in VIEWS:
         raise RecipeError(f"view is one of {', '.join(VIEWS)}")
-    for name, typed in (("values", given), ("settings", settings), ("variables", variables)):
+    for name, typed in (("values", given), ("settings", settings)):
         refuse_secrets(typed, name)
     environments = folder.environments
     env = environments.get(environment or environments.default)
@@ -402,11 +416,8 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
     if unknown := set(steps) - optional:
         raise RecipeError(f"no optional step {', '.join(sorted(unknown))}. "
                           f"The optional steps are {', '.join(sorted(optional)) or 'none'}")
-    secret_names = {row["key"] for row in env.values
-                    if row["type"] == "secret" or names_secret(row["key"])} | {"token"}
-    for name in variables:
-        if name not in environments.names or name in secret_names:
-            raise RecipeError(f"variables cannot set {name!r}")
+    secret_names = secret_variables(env)
+    check_variables(folder, env, variables)
     filled = env.resolved() | {k: str(v) for k, v in variables.items() if v}
     extra = {"env": _env_context(env), "lookup": folder.lookup, "settings": settings}
     now = now or datetime.now(UTC)
@@ -493,7 +504,7 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
             add("check", f"{at}No environment value fills {{{{{name}}}}} on {env.label}. "
                          f"Set it in the API client before you send.", number)
         proof = _proof(step, request.body, proofs.get(step["id"]))
-        named = _request_name(folder, step)
+        named = request_name(folder, step)
         if named is None and folder.operations:
             add("check", _unnamed(folder, step), number)
         if proof:

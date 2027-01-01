@@ -1,0 +1,63 @@
+{% extends 'shell.html' %}
+{% block title %}Requests{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">{{ 'Project section' if current else 'Workspace section' }}</p>
+  <h1>Requests</h1>
+  <p>Build the exact request text to paste into your API client{% if current %} for {{ current.name }}{% endif %}. Hive sends nothing.</p>
+</div>
+{% if recipes %}
+<form class="search" role="search" action="{{ prefix }}/requests" method="get">
+  <label class="visually-hidden" for="q">Search recipes</label>
+  <input id="q" type="search" name="q" value="{{ query }}" maxlength="200" placeholder="A process, a record or a request name">
+  <button class="primary" type="submit">{{ icon('ask', 17) }} Search</button>
+</form>
+{% endif %}
+{% macro entries(client, rows) %}
+<ul class="recipe-list">
+  {% for entry in rows %}
+  <li>
+    {% if entry.recipe %}
+    <a class="text-link" href="/projects/{{ client }}/requests/{{ entry.recipe | urlencode }}?variant={{ entry.variant | urlencode }}">{{ entry.title }}</a>
+    {% else %}<span>{{ entry.title }}</span> <span class="badge">No request</span>{% endif %}
+    {% if entry.summary %}<p>{{ entry.summary }}</p>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+{% for group in groups %}
+  {% if not current %}<h2 class="group-heading">{{ project_names.get(group.client, group.client) }}</h2>{% endif %}
+  {% if group.problem %}<p class="panel note" role="alert">{{ group.problem }}</p>
+  {% else %}
+    {% for area in group.areas %}
+    <details class="panel recipe-area"{% if query or (groups | length == 1 and group.areas | length <= 3) %} open{% endif %}>
+      <summary><span>{{ area.title }}</span> <span class="badge">{{ area.count }}</span></summary>
+      {% for process in area.processes %}
+      <section>
+        <h3>{{ process.title }}</h3>
+        {{ entries(group.client, process.entries) }}
+      </section>
+      {% endfor %}
+    </details>
+    {% endfor %}
+    {% if group.others %}
+    <section class="panel recipe-area recipe-others">
+      <h3>{{ 'Other recipes' if group.areas else 'Recipes' }}</h3>
+      {{ entries(group.client, group.others) }}
+    </section>
+    {% endif %}
+  {% endif %}
+{% endfor %}
+{% if not found %}
+<section class="empty panel" aria-labelledby="empty-title">
+  <span class="empty-icon">{{ icon('requests', 25) }}</span>
+  {% if recipes %}
+  <h2 id="empty-title">Nothing matched</h2>
+  <p>Try other words, or <a class="text-link" href="{{ prefix }}/requests">show every recipe</a>.</p>
+  {% else %}
+  <h2 id="empty-title">{{ sections.requests[2] }}</h2>
+  <p>{{ sections.requests[3] }}</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

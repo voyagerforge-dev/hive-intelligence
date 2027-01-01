@@ -1,0 +1,228 @@
+{% extends 'shell.html' %}
+{% block title %}{{ recipe_title or 'Requests' }}{% endblock %}
+{% macro copy(target, label) -%}
+<button type="button" class="subtle copy" data-copy="{{ target }}" hidden>{{ label }}</button>
+{%- endmacro %}
+{% macro control(name, shown_name, id, item, given_name, reset) %}
+<div class="field">
+  <div class="field-head">
+    <label for="{{ id }}">{{ item.label }}{% if item.required %} <span class="hint">required</span>{% endif %}</label>
+    {% if item.given %}<button type="submit" class="subtle reset" name="action" value="reset:{{ reset }}" aria-label="Use the default of {{ item.label }}">Use the default</button>{% endif %}
+  </div>
+  {% if item.options is defined %}
+  <select id="{{ id }}" name="{{ name }}">
+    {% for option in item.options %}<option value="{{ option.value }}"{% if option.value == item.value %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
+  </select>
+  {% elif item.kind == 'boolean' %}
+  <input type="hidden" name="{{ name }}" value="off">
+  <input id="{{ id }}" class="check" type="checkbox" name="{{ name }}" value="on"{% if item.value == 'true' %} checked{% endif %}>
+  {% elif item.lines %}
+  <textarea id="{{ id }}" name="{{ name }}" rows="3" spellcheck="false">
+{{ item.value }}</textarea>
+  {% else %}
+  <input id="{{ id }}" type="text" name="{{ name }}" value="{{ item.value }}" spellcheck="false"{% if item.kind == 'number' %} inputmode="decimal"{% endif %}>
+  {% endif %}
+  {% if item.help %}<small>{{ item.help }}</small>{% endif %}
+  {% if item.given %}<small>Your value</small>{% elif item.source %}<small>From {{ item.source }}</small>{% endif %}
+  {% if shown_name %}<input type="hidden" name="{{ shown_name }}" value="{{ item.value }}">{% endif %}
+  {% if item.given and given_name %}<input type="hidden" name="given" value="{{ given_name }}">{% endif %}
+</div>
+{% endmacro %}
+{% block content %}
+<div class="page-heading">
+  <p class="breadcrumb"><a href="{{ prefix }}/requests">Requests</a>{% if process %} / {{ process.title }}{% endif %}</p>
+  <h1>{{ recipe_title or 'Requests' }}</h1>
+  {% if summary %}<p>{{ summary }}</p>{% endif %}
+</div>
+{% if unusable %}<p class="panel note" role="alert">{{ unusable }}</p>
+{% else %}
+{% if variants | length > 1 %}
+<nav class="filters" aria-label="Variants">
+  {% for item in variants %}<a href="?{{ item.query }}"{% if item.id == variant %} aria-current="page"{% endif %}>{{ item.title }}</a>{% endfor %}
+</nav>
+{% endif %}
+<form id="request-form" class="request-form" method="post" autocomplete="off"
+      action="{{ prefix }}/requests/{{ recipe_id | urlencode }}?variant={{ variant | urlencode }}"
+      data-storage="{{ slug }}:{{ environment }}" data-restore="{{ 'yes' if new_environment else 'no' }}"
+      data-keep="{{ 'no' if problem else 'yes' }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="built_environment" value="{{ environment }}">
+  {# Enter in a text field presses the first submit button, which must be this one. #}
+  <button type="submit" id="build" class="visually-hidden" name="action" value="build" tabindex="-1" aria-hidden="true">Build requests</button>
+  <div class="request-columns">
+    <div class="request-inputs">
+      <section class="panel request-panel" aria-label="Environment">
+        <div class="field">
+          <label for="environment">Environment</label>
+          <select id="environment" name="environment" data-build>
+            {% for item in environments %}<option value="{{ item.name }}"{% if item.name == environment %} selected{% endif %}>{{ item.label }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="view">Request text</label>
+          <select id="view" name="view" data-build>
+            <option value="variables"{% if view == 'variables' %} selected{% endif %}>Variables, for your API client</option>
+            <option value="values"{% if view == 'values' %} selected{% endif %}>Environment values filled in</option>
+          </select>
+        </div>
+        {% if production %}<p class="form-error" role="alert">This is a production environment. Read every warning before you send a request.</p>{% endif %}
+      </section>
+      {% if form.fields %}
+      <section class="panel request-panel" aria-labelledby="values-title">
+        <h2 id="values-title">Values</h2>
+        {% for item in form.fields %}
+        {% if item.setting is defined %}
+          <div class="field">
+            <label for="setting-{{ item.setting }}">{{ item.label }}{% if item.required %} <span class="hint">required</span>{% endif %}</label>
+            <input id="setting-{{ item.setting }}" type="text" name="setting.{{ item.setting }}" value="{{ item.value }}" spellcheck="false" data-keep>
+            {% if item.help %}<small>{{ item.help }}</small>{% endif %}
+            <small>A setting of this environment. This browser remembers it.</small>
+          </div>
+        {% else %}
+          {{ control('field.' ~ item.id, 'shown.' ~ item.id, 'field-' ~ item.id, item, item.id, item.id) }}
+        {% endif %}
+        {% endfor %}
+      </section>
+      {% endif %}
+      {% for table in form.tables %}
+      <section class="panel request-panel" aria-labelledby="table-{{ table.id }}">
+        <h2 id="table-{{ table.id }}">{{ table.label }}</h2>
+        {% if table.help %}<p>{{ table.help }}</p>{% endif %}
+        <input type="hidden" name="rows.{{ table.id }}" value="{{ table.rows | length }}">
+        {% if table.given %}<input type="hidden" name="given" value="{{ table.id }}">{% endif %}
+        {% for row in table.rows %}
+        {% set at = loop.index0 %}
+        <fieldset class="table-row">
+          <legend>Row {{ loop.index }}</legend>
+          <input type="hidden" name="row.{{ table.id }}.{{ at }}.origin" value="{{ row.origin if row.origin is not none else '' }}">
+          {% for cell in row.cells %}
+          {% set path = table.id ~ '.' ~ at ~ '.' ~ cell.id %}
+          {{ control('row.' ~ path, 'shownrow.' ~ path, 'cell-' ~ table.id ~ '-' ~ at ~ '-' ~ cell.id, cell, path, path) }}
+          {% endfor %}
+          <button type="submit" class="subtle" name="action" value="remove:{{ table.id }}:{{ at }}">Remove row {{ loop.index }}</button>
+        </fieldset>
+        {% endfor %}
+        <div class="button-row">
+          <button type="submit" class="subtle bordered" name="action" value="add:{{ table.id }}">Add a row</button>
+          {% if table.given %}<button type="submit" class="subtle" name="action" value="reset:{{ table.id }}">Use the default rows</button>{% endif %}
+        </div>
+      </section>
+      {% endfor %}
+      {% if form.steps %}
+      <fieldset class="panel request-panel">
+        <legend>Optional steps</legend>
+        {% for step in form.steps %}
+        <label class="choice">
+          <input type="hidden" name="step.{{ step.id }}" value="off">
+          <input class="check" type="checkbox" name="step.{{ step.id }}" value="on"{% if step.on %} checked{% endif %} data-build>
+          {{ step.label }}
+        </label>
+        {% endfor %}
+      </fieldset>
+      {% endif %}
+      {% if form.counters %}
+      <section class="panel request-panel" aria-labelledby="counters-title">
+        <h2 id="counters-title">Next free numbers</h2>
+        <p>New record ids continue from these. This browser remembers them for {{ environment }}.</p>
+        {% for counter in form.counters %}
+        <div class="field">
+          <label for="counter-{{ counter.prefix }}">{{ counter.prefix }}</label>
+          <input id="counter-{{ counter.prefix }}" type="text" inputmode="numeric" name="counter.{{ counter.prefix }}" value="{{ counter.value }}" data-keep>
+        </div>
+        {% endfor %}
+      </section>
+      {% endif %}
+      {% if form.variables %}
+      <details class="panel request-panel">
+        <summary>Environment values</summary>
+        <p>Fill one the environment leaves empty. It goes into the filled-in text and the environment file.</p>
+        {% for item in form.variables %}
+        <div class="field">
+          <label for="variable-{{ item.name }}">{{ item.name }}</label>
+          <input id="variable-{{ item.name }}" type="text" name="variable.{{ item.name }}" value="{{ item.value }}" placeholder="{{ item.default }}" spellcheck="false">
+        </div>
+        {% endfor %}
+      </details>
+      {% endif %}
+      <button type="submit" class="primary" name="action" value="build">Build requests</button>
+    </div>
+    <div class="request-results">
+      <p class="panel note stale-note" role="status" hidden>You changed a value. Build the requests again before you copy.</p>
+      <p class="visually-hidden" role="status" id="copy-status"></p>
+      {% if notice %}<p class="panel note" role="status">{{ notice }}</p>{% endif %}
+      {% if problem %}<p class="panel note problem" role="alert">{{ problem }}</p>{% endif %}
+      {% if built %}
+      <section class="panel request-panel" aria-labelledby="checks-title">
+        <h2 id="checks-title">Before you send</h2>
+        <ul class="checks">
+          {% for check in built.checks %}
+          <li><span class="badge{% if check.kind == 'stop' %} attention{% endif %}">{{ check.kind | capitalize }}</span> <span>{{ check.text }}</span></li>
+          {% endfor %}
+        </ul>
+        {% if built.blocked %}<p class="form-error">The bodies are withheld until every stop is cleared.</p>{% endif %}
+      </section>
+      <ol class="request-steps">
+        {% for item in requests %}
+        <li class="panel request-panel">
+          <h2>{{ item.step }}. {{ item.title }}</h2>
+          {% if item.why %}<p>{{ item.why }}</p>{% endif %}
+          {% if item.production %}<p class="{{ 'form-error' if item.production.kind == 'warning' else 'production-note' }}">{{ item.production.text }}</p>{% endif %}
+          {% if item.request %}
+          <div class="copy-head"><h3>Request in your collection</h3>{{ copy('name-' ~ item.step, 'Copy name') }}</div>
+          <p class="collection-name">{{ ([item.request.collection] + item.request.folder) | select | join(' / ') }} / <span id="name-{{ item.step }}">{{ item.request.name }}</span></p>
+          {% endif %}
+          <div class="copy-head"><h3>Method and address</h3>{{ copy('url-' ~ item.step, 'Copy address') }}</div>
+          <div class="address"><span class="badge">{{ item.method }}</span> <code id="url-{{ item.step }}">{{ item.url }}</code></div>
+          {% if item.header_text %}
+          <div class="copy-head"><h3>Headers</h3>{{ copy('headers-' ~ item.step, 'Copy headers') }}</div>
+          <pre class="code" id="headers-{{ item.step }}">{{ item.header_text }}</pre>
+          {% endif %}
+          {% if item.body is not none %}
+          <div class="copy-head"><h3>Body</h3>{{ copy('body-' ~ item.step, 'Copy body') }}</div>
+          <pre class="code" id="body-{{ item.step }}" tabindex="0">{{ item.body }}</pre>
+          {% elif item.has_body %}<p>Body withheld.</p>
+          {% else %}<p>This request has no body.</p>{% endif %}
+          {% if item.proof %}
+          <details class="proof">
+            <summary>{{ item.proof.label }}</summary>
+            {% if item.proof.unproven or item.proof.open %}
+            <ul>
+              {% for row in item.proof.unproven %}<li><code>{{ row.path }}</code> {{ row.text }}</li>{% endfor %}
+              {% for row in item.proof.open %}<li><code>{{ row.path }}</code> {{ row.text }}</li>{% endfor %}
+            </ul>
+            {% else %}<p>Every field of this body has its proof.</p>{% endif %}
+          </details>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+      {% if built.next_counters %}
+      <section class="panel request-panel">
+        {% for prefix, number in built.next_counters.items() %}<input type="hidden" name="next.{{ prefix }}" value="{{ number }}">{% endfor %}
+        <p>After you send these requests, move on so that the next build takes new ids.</p>
+        <button type="submit" class="subtle bordered" name="action" value="advance">I sent them: use new ids</button>
+      </section>
+      {% endif %}
+      {% if curl %}
+      <details class="panel request-panel">
+        <summary>curl commands</summary>
+        <div class="copy-head"><p>One command for each request. The token is yours to fill in.</p>{{ copy('curl', 'Copy curl') }}</div>
+        <pre class="code" id="curl" tabindex="0">{{ curl }}</pre>
+      </details>
+      {% endif %}
+      {% endif %}
+      <section class="panel request-panel" aria-labelledby="files-title">
+        <h2 id="files-title">Postman files</h2>
+        <div class="button-row">
+          <button type="submit" class="subtle bordered" name="action" value="collection"{% if not built or built.blocked %} disabled{% endif %}>Collection</button>
+          {% if process and process.count > 1 %}<button type="submit" class="subtle bordered" name="action" value="process">Whole process ({{ process.count }} variants)</button>{% endif %}
+          <button type="submit" class="subtle bordered" name="action" value="environment">Environment</button>
+        </div>
+        <p>The collection uses the variables of the environment file. The token there is empty: fill it in Postman.{% if process and process.count > 1 %} The whole process takes the defaults of the other variants and names in its description any it leaves out.{% endif %}</p>
+      </section>
+    </div>
+  </div>
+</form>
+<script src="/static/requests.js" defer></script>
+{% endif %}
+{% endblock %}
