@@ -77,8 +77,8 @@ already serves them and refuses to start on a second copy.
 
 Every session also receives short MCP `instructions`
 ([`connector-instructions.md`](../../src/hive/app/connector-instructions.md)). They say how to
-search, name both skills, give the card's types and front matter, and keep the filing and review
-rules, so an assistant without Skills support still files only after a yes and decides only on the
+search and how to build request text, name both skills, give the card's types and front matter, and
+keep the filing and review rules, so an assistant without Skills support still files only after a yes and decides only on the
 reviewer's word.
 
 ### Connector authentication

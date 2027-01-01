@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
 
@@ -35,12 +35,19 @@ _ENV = _Environment(undefined=ChainableUndefined)
 
 
 def _shifted(value: object, minutes: int) -> dict[str, str] | None:
-    """The date and time of an ISO instant in a zone `minutes` from UTC."""
+    """The date and time of an ISO instant in a zone `minutes` from UTC. One without a zone is UTC."""
     try:
-        moment = datetime.fromisoformat(str(value)) + timedelta(minutes=minutes)
+        moment = datetime.fromisoformat(str(value))
     except ValueError:
         return None
+    if moment.tzinfo:
+        moment = moment.astimezone(UTC)
+    moment += timedelta(minutes=minutes)
     return {"date": moment.strftime("%Y-%m-%d"), "time": moment.strftime("%H:%M")}
+
+
+# What an expression or a text can raise from the folder's own data.
+_FAILURES = (TemplateError, TypeError, ValueError, KeyError, ZeroDivisionError, OverflowError, re.error)
 
 
 _ENV.filters["shifted"] = _shifted
@@ -62,14 +69,14 @@ def _template(source: str):
 def evaluate(source: str, context: Mapping[str, Any]) -> Any:
     try:
         return _expression(source)(**context)
-    except (TemplateError, TypeError, ValueError, KeyError, ZeroDivisionError) as error:
+    except _FAILURES as error:
         raise RecipeError(f"the expression {source!r} failed: {error}") from None
 
 
 def fill(source: str, context: Mapping[str, Any]) -> str:
     try:
         return _template(source).render(context).strip()
-    except (TemplateError, TypeError, ValueError, KeyError, ZeroDivisionError) as error:
+    except _FAILURES as error:
         raise RecipeError(f"the text {source!r} failed: {error}") from None
 
 

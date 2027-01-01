@@ -58,6 +58,9 @@ empty, so nobody sends half of a chain.
 - A file that stores a token, a private key or a login inside an address is refused. The error names
   the file and the key, never the value.
 - A variable listed under `blank` must stay empty in the folder.
+- A variable, header or query value whose name says it is a secret, such as `apiKey`, is written as a
+  `{{variable}}` and never as text. `build_request` does not fill such a variable.
+- A key the folder does not know is refused, so a misspelt safeguard is not dropped in silence.
 - A stack with `production: true` takes no `samples` and no `data`, so a person types each value.
   The default environment may not be production.
 - On production, each request that can change data carries the warning. A `POST` that ends in
@@ -159,8 +162,8 @@ rules:
     text: The quantity must be above 0.
 ```
 
-A rule with `step` or `operation` also sees `body`, `step` and `requests`. `recipe` limits it to
-some recipes, and `for: [{as: line, in: body.Lines}]` evaluates it once per item. Rules wait while a
+A rule with `step` or `operation` also sees `body`, `step` and `requests`. `recipe`, a list of ids,
+limits it to those recipes, and `for: [{as: line, in: body.Lines}]` evaluates it once per item. Rules wait while a
 value is missing, because a body with holes would be reported twice. `always: true` runs a rule
 anyway.
 

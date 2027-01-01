@@ -15,7 +15,7 @@ from urllib.parse import quote
 from hive.recipes import RecipeError
 from hive.recipes.environments import VARIABLE, Environment
 from hive.recipes.expr import evaluate, fill
-from hive.recipes.guard import refuse_secrets
+from hive.recipes.guard import names_secret, refuse_secrets
 from hive.recipes.load import Folder
 from hive.recipes.proof import label, norm, under
 from hive.recipes.render import (
@@ -147,6 +147,11 @@ def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime, ids: _Ids) 
     return out
 
 
+def _typed(field: Mapping, value: Any) -> Any:
+    """A value as an expression reads it. An empty one stays as it is, so that it joins to text as ""."""
+    return value if field["kind"] == "table" or is_empty(value) else coerce(field["kind"], value)
+
+
 @dataclass
 class _Values:
     values: dict[str, Any]
@@ -181,8 +186,9 @@ def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, set
     for field in fields:
         name = field["id"]
         if field.get("default_expr") and name not in given and name not in fixed:
-            scope = {**extra, **{f["id"]: values.get(f["id"]) for f in fields}, **fixed}
-            values[name] = evaluate(field["default_expr"], dict(scope, default=values.get(name)))
+            scope = {**extra, **{f["id"]: _typed(f, values.get(f["id"])) for f in fields}, **fixed}
+            values[name] = evaluate(field["default_expr"],
+                                    dict(scope, default=_typed(field, values.get(name))))
     return _Values(values, sources, ids)
 
 
@@ -396,7 +402,8 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
     if unknown := set(steps) - optional:
         raise RecipeError(f"no optional step {', '.join(sorted(unknown))}. "
                           f"The optional steps are {', '.join(sorted(optional)) or 'none'}")
-    secret_names = {row["key"] for row in env.values if row["type"] == "secret"} | {"token"}
+    secret_names = {row["key"] for row in env.values
+                    if row["type"] == "secret" or names_secret(row["key"])} | {"token"}
     for name in variables:
         if name not in environments.names or name in secret_names:
             raise RecipeError(f"variables cannot set {name!r}")
@@ -570,7 +577,9 @@ def describe(folder: Folder, recipe_id: str, variant: str, environment: str = ""
         elif source == "setting":
             out["setting"] = entry["setting"]
         elif entry["kind"] == "table":
-            out["columns"] = [shown(column) for column in entry["columns"]]
+            out["columns"] = [
+                shown(column) | ({"counter": column["new_id"]["prefix"]} if column.get("new_id") else {})
+                for column in entry["columns"]]
             out["default"] = held.values[name]
         else:
             out["default"] = held.values[name]

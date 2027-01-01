@@ -349,7 +349,7 @@ def coverage(examples: Sequence[Mapping]) -> dict[Key, list[dict]]:
             varies = None
         base = {"title": example.get("title"), "match": match, "evidence": evidence,
                 "kind": example.get("kind") or "documentation", "deviations": _deviations(example)}
-        mapped = {norm(path) for path in example.get("map") or {}}
+        mapped = {prefix + norm(path) for path in example.get("map") or {}}
         key = (str(example.get("recipe")), str(example.get("variant")), str(example.get("step")))
         out.setdefault(key, []).append(dict(base, varies=varies, proves=proves,
                                             mapped=mapped if varies is None else None))
@@ -359,7 +359,7 @@ def coverage(examples: Sequence[Mapping]) -> dict[Key, list[dict]]:
                              mapped=None, proves=None)
             elif match == "mapped":
                 entry = dict(base, varies=None, proves=None,
-                             mapped=mapped - {norm(path) for path in cover.get("without") or []})
+                             mapped=mapped - {prefix + norm(path) for path in cover.get("without") or []})
             else:
                 entry = dict(base, varies=varies, mapped=None, proves=proves)
             for variant in cover.get("variants") or []:

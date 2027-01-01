@@ -3,7 +3,7 @@
 Jobs with settings read them from the environment or a local `.env` file. The commented examples
 are `examples/serve.env.example`, `examples/app.env.example` and `examples/gen.env.example`. Each
 job's `config.py` (or `hive_reader/settings.py`) is authoritative.
-`hive dbparse`, `hive apispec`, `hive ingest` and `hive store` have no settings file. They take
+`hive dbparse`, `hive apispec`, `hive ingest`, `hive store` and `hive recipes` have no settings file. They take
 CLI flags and read the few environment variables listed below, which must be exported.
 
 For deprecated package settings (`hive-prep`, `hive-author`, `hive-zendesk`, and deprecated

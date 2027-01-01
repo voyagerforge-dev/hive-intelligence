@@ -7,7 +7,9 @@ import pytest
 
 from hive.recipes import RecipeError
 from hive.recipes.build import build, describe
+from hive.recipes.expr import evaluate
 from hive.recipes.load import load, read_folder
+from hive.recipes.template import coerce
 
 from .conftest import SAMPLE, change
 
@@ -152,6 +154,9 @@ def test_describe_says_where_each_value_comes_from(sample):
     ({"view": "curl"}, "view is one of"),
     ({"counters": {"SHP": "next"}}, "the counter SHP is the next free number"),
     ({"values": {"quantity": "many"}}, "'many' is not a number"),
+    ({"values": {"quantity": "nan"}}, "'nan' is not a number"),
+    ({"values": {"quantity": True}}, "True is not a number"),
+    ({"values": {"note": {"a": 1}}}, "is not one text value"),
 ])
 def test_an_input_the_recipe_does_not_take_is_refused(sample, options, words):
     with pytest.raises(RecipeError, match=words):
@@ -196,6 +201,65 @@ def test_a_variant_may_fix_a_field_of_the_form(folder_copy):
     assert (body["Lines"][0]["Quantity"], body["Note"]) == (50, "for 50")
     described = describe(folder, "inbound-shipment", "urgent", "sandbox-QA", now=NOW)
     assert "quantity" not in [field["id"] for field in described["fields"]]
+
+
+def test_describe_names_the_counter_of_a_table_column(sample):
+    table = describe(sample, "cartons", "loose", now=NOW)["fields"][0]
+    assert {column["id"]: column.get("counter") for column in table["columns"]} == {
+        "carton_id": "CTN", "item_id": None, "quantity": None, "serial": None}
+
+
+@pytest.mark.parametrize(("value", "kind"), [(5, "list"), ({"a": 1}, "list")])
+def test_a_value_that_is_no_list_is_refused_for_a_list(value, kind):
+    with pytest.raises(RecipeError, match="is not a list"):
+        coerce(kind, value)
+
+
+def test_a_computed_default_reads_a_typed_number_as_a_number(folder_copy):
+    change(folder_copy, "recipes/inbound-shipment.yaml", '{id: note, label: Note, kind: text, default: ""}',
+           '{id: note, label: Note, kind: text, default_expr: "\'next \' ~ (quantity + 1)"}')
+    result = shipment(load(folder_copy), values={"quantity": "3"})
+    assert json.loads(result["requests"][0]["body"])["Note"] == "next 4"
+
+
+def test_a_secret_named_variable_is_not_filled(folder_copy):
+    change(folder_copy, "environments.yaml", '{key: facility, value: ""}', '{key: apiKey, value: ""}')
+    with pytest.raises(RecipeError, match="variables cannot set 'apiKey'"):
+        shipment(load(folder_copy), variables={"apiKey": "abc123"})
+
+
+def test_a_mapped_payload_proves_the_fields_of_the_item_it_is_compared_with(folder_copy):
+    (folder_copy / "examples" / "shipment-standard.yaml").write_text("""\
+title: One line of a shipment
+source: Made up for this test.
+recipe: inbound-shipment
+variant: standard
+step: create
+match: mapped
+body_wrapper: Lines
+map: {ItemId: item, Quantity: count}
+payload: {item: SAMPLE-WIDGET, count: 10}
+covers:
+  - {variants: [urgent], form: {quantity: ""}, without: [Quantity]}
+""")
+    folder = load(folder_copy)
+    unproven = {variant: [row["path"] for row in
+                          shipment(folder, variant=variant)["requests"][0]["proof"]["unproven"]]
+                for variant in ("standard", "urgent")}
+    assert unproven == {
+        "standard": ["ShipmentId", "Priority", "ExpectedAt", "Attributes.Customer"],
+        "urgent": ["ShipmentId", "Priority", "ExpectedAt", "Lines[].Quantity", "Attributes.Customer"]}
+
+
+def test_a_time_with_a_zone_is_shifted_from_utc():
+    assert evaluate("'2030-01-01T08:00:00+05:30' | shifted(60)", {}) == {"date": "2030-01-01",
+                                                                          "time": "03:30"}
+
+
+@pytest.mark.parametrize("source", ["'a' is matching('(')", "'2030-01-01T08:00:00' | shifted(10**12)"])
+def test_an_expression_that_cannot_run_is_refused_and_named(source):
+    with pytest.raises(RecipeError, match="failed"):
+        evaluate(source, {})
 
 
 def test_describe_gives_each_option_with_the_words_to_ask_with(folder_copy):

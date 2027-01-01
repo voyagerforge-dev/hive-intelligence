@@ -114,6 +114,13 @@ def test_a_link_to_another_projects_folder_gives_nothing(app, corpus):
     assert built(app, "list_request_recipes", {}, group="team-gamma") == {"projects": []}
 
 
+def test_a_project_folder_that_links_to_another_project_gives_nothing(app, corpus):
+    (corpus / "clients" / "gamma").symlink_to(corpus / "clients" / "beta")
+    assert built(app, "list_request_recipes", {}, group="team-gamma") == {"projects": []}
+    words = refusal(app, "build_request", SHIPMENT | {"client": "gamma"}, group="team-gamma")
+    assert words.endswith("it has no request recipes.")
+
+
 def test_a_folder_that_cannot_be_used_is_named_and_not_shown(app, corpus):
     path = corpus / "clients" / "alpha" / "requests" / "environments.yaml"
     path.write_text(path.read_text().replace('{key: token, value: "", type: secret}',

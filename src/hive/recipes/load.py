@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import copy
+import os
 import re
 import threading
 from collections.abc import Iterator, Mapping
@@ -22,10 +23,10 @@ from typing import Any
 import yaml
 
 from hive.core.corpus import within
-from hive.recipes import RecipeError
+from hive.recipes import RecipeError, only_keys, only_lists
 from hive.recipes.environments import Environments, parse_environments
 from hive.recipes.expr import check_syntax
-from hive.recipes.guard import refuse_secrets
+from hive.recipes.guard import SECRET_HEADER, refuse_secrets, refuse_written_secrets
 from hive.recipes.proof import Key, coverage, prove
 from hive.recipes.render import RESERVED
 
@@ -33,6 +34,15 @@ KINDS = ("text", "number", "date", "select", "boolean", "list", "table")
 COLUMN_KINDS = ("text", "number", "date", "select", "boolean", "list")
 LEVELS = ("stop", "check", "note")
 RECIPE_KEYS = {"id", "order", "title", "summary", "form", "variants", "derived", "steps"}
+COLUMN_KEYS = {"id", "label", "kind", "help", "options", "required", "required_when", "new_id",
+               "new_id_when", "default", "default_expr", "now"}
+FIELD_KEYS = (COLUMN_KEYS - {"required_when", "new_id_when"}) | {
+    "columns", "rows", "default_for", "sample", "sample_for", "setting", "ask", "from_step", "only", "except"}
+VARIANT_KEYS = {"id", "title", "summary", "values", "defaults", "samples"}
+STEP_KEYS = {"id", "title", "why", "operation", "request", "body", "query", "headers", "optional", "each",
+             "as", "when", "derived", "attributes", "only", "except", "post_response_vars", "request_vars",
+             "sources", "docs", "flags"}
+RULE_KEYS = {"id", "level", "when", "text", "step", "operation", "recipe", "for", "always"}
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
@@ -77,17 +87,26 @@ def _plain(node: Any) -> Any:
     return node
 
 
-def _files(root: Path) -> Iterator[Path]:
-    for name in ("environments", "fragments", "requests", "checks", "values"):
-        yield root / f"{name}.yaml"
+def _files(root: Path) -> Iterator[tuple[Path, os.stat_result]]:
+    """The files of the folder that exist. A link is followed only once it is known to stay inside."""
+    base = root.resolve()
+    paths = [root / f"{name}.yaml" for name in ("environments", "fragments", "requests", "checks", "values")]
     for folder in ("recipes", "examples"):
-        yield from sorted((root / folder).glob("*.yaml"))
+        paths.extend(sorted((root / folder).glob("*.yaml")))
+    for path in paths:
+        where = path.relative_to(root).as_posix()
+        try:
+            if not within(path, base):
+                raise RecipeError(f"{where}: links outside the recipe folder")
+            if path.is_file():
+                yield path, path.stat()
+        # RuntimeError is how Python before 3.13 reports a link that leads to itself.
+        except (OSError, RuntimeError) as error:
+            raise RecipeError(f"{where}: cannot be read ({type(error).__name__})") from None
 
 
 def _read(path: Path, root: Path) -> Any:
     where = path.relative_to(root).as_posix()
-    if not within(path, root.resolve()):
-        raise RecipeError(f"{where}: links outside the recipe folder")
     try:
         doc = _plain(yaml.safe_load(path.read_text(encoding="utf-8")))
     except yaml.YAMLError as error:
@@ -143,7 +162,17 @@ def _unique(entries: list, what: str, where: str) -> None:
         seen.add(name)
 
 
+def _check_derived(derived: Mapping | None, where: str) -> None:
+    for name, rule in (derived or {}).items():
+        if isinstance(rule, dict):
+            if "expr" in rule:
+                check_syntax(rule["expr"])
+            only_lists(rule, ("first",), f"{where}: derived {name}")
+
+
 def _check_field(entry: dict, kinds: tuple[str, ...], where: str) -> None:
+    only_keys(entry, FIELD_KEYS if kinds == KINDS else COLUMN_KEYS, f"{where}: {entry['id']}")
+    only_lists(entry, ("only", "except"), f"{where}: {entry['id']}")
     if entry.get("kind") not in kinds or not entry.get("label"):
         raise RecipeError(f"{where}: {entry['id']} needs a label and a kind of {', '.join(kinds)}")
     if entry["id"] in RESERVED:
@@ -151,6 +180,8 @@ def _check_field(entry: dict, kinds: tuple[str, ...], where: str) -> None:
     if any(not isinstance(option, dict) or "value" not in option for option in entry.get("options") or []):
         raise RecipeError(f"{where}: {entry['id']}: each option is a mapping with a value")
     new_id = entry.get("new_id")
+    if isinstance(new_id, dict):
+        only_keys(new_id, {"prefix", "digits", "offset"}, f"{where}: {entry['id']}: new_id")
     if new_id and not (isinstance(new_id, dict) and new_id.get("prefix") and isinstance(new_id.get("digits"), int)):
         raise RecipeError(f"{where}: {entry['id']}: new_id needs a prefix and digits")
     for key in ("default_expr", "new_id_when", "required_when"):
@@ -169,6 +200,7 @@ def _check_recipe(recipe: dict, where: str) -> None:
     for key, what in (("form", "field"), ("variants", "variant"), ("steps", "step")):
         _unique(recipe[key], what, where)
     fields = {entry["id"]: entry for entry in recipe["form"]}
+    _check_derived(recipe.get("derived"), where)
     for entry in recipe["form"]:
         _check_field(entry, KINDS, where)
         if entry["kind"] == "table":
@@ -179,6 +211,7 @@ def _check_recipe(recipe: dict, where: str) -> None:
                 _check_field(column, COLUMN_KINDS, f"{where}: {entry['id']}")
     # A variant's `defaults` and `samples` are the field's default_for and sample_for, written at the variant.
     for variant in recipe["variants"]:
+        only_keys(variant, VARIANT_KEYS, f"{where}: variant {variant['id']}")
         for key, target in (("defaults", "default_for"), ("samples", "sample_for")):
             for name, value in (variant.get(key) or {}).items():
                 if name not in fields or variant["id"] in (fields[name].get(target) or {}):
@@ -187,6 +220,12 @@ def _check_recipe(recipe: dict, where: str) -> None:
                 fields[name][target] = dict(fields[name].get(target) or {}, **{variant["id"]: value})
     for step in recipe["steps"]:
         here = f"{where}: step {step['id']}"
+        only_keys(step, STEP_KEYS, here)
+        only_lists(step, ("only", "except"), here)
+        only_keys(step.get("operation") or {}, {"method", "path"}, f"{here}: operation")
+        only_keys(step.get("optional") or {}, {"label", "default"}, f"{here}: optional")
+        refuse_written_secrets(step.get("headers") or {}, f"{here}: headers", SECRET_HEADER)
+        refuse_written_secrets(step.get("query") or {}, f"{here}: query")
         operation = step.get("operation") or {}
         if operation.get("method") not in METHODS or not str(operation.get("path", "")).startswith("/"):
             raise RecipeError(f"{here}: operation needs a method and a path")
@@ -196,23 +235,27 @@ def _check_recipe(recipe: dict, where: str) -> None:
             raise RecipeError(f"{here}: each names no table field")
         if step.get("when"):
             check_syntax(step["when"])
-        for name, rule in (step.get("derived") or {}).items():
-            if isinstance(rule, dict) and "expr" in rule:
-                check_syntax(rule["expr"])
+        _check_derived(step.get("derived"), here)
         for attribute in step.get("attributes") or []:
+            only_keys(attribute, {"name", "value", "target", "when", "only", "except"}, f"{here}: attribute")
+            only_lists(attribute, ("only", "except"), f"{here}: attribute")
             if not attribute.get("name") or "value" not in attribute or not attribute.get("target"):
                 raise RecipeError(f"{here}: an attribute needs a name, a value and a target")
 
 
 def _rules(doc: Any) -> tuple[dict, ...]:
+    only_keys(doc or {}, {"rules"}, "checks.yaml")
     rules = (doc or {}).get("rules") or []
     for position, rule in enumerate(rules):
         here = f"checks.yaml: rule {rule.get('id', position + 1)}"
+        only_keys(rule, RULE_KEYS, here)
+        only_lists(rule, ("recipe", "for"), here)
         if rule.get("level", "stop") not in LEVELS or not rule.get("when") or not rule.get("text"):
             raise RecipeError(f"{here}: needs when, text and a level of {', '.join(LEVELS)}")
         check_syntax(rule["when"])
         check_syntax(rule["text"], text=True)
         for loop in rule.get("for") or []:
+            only_keys(loop, {"as", "in"}, f"{here}: for")
             if not loop.get("as") or not loop.get("in"):
                 raise RecipeError(f"{here}: `for` needs as and in")
             check_syntax(loop["in"])
@@ -223,12 +266,13 @@ def read_folder(root: Path) -> Folder:
     """The folder at `root`, checked. Raises RecipeError naming the file at fault."""
     if not root.is_dir():
         raise RecipeError(f"{root.name} is not a directory")
-    docs = {path.relative_to(root).as_posix(): _read(path, root) for path in _files(root) if path.is_file()}
+    docs = {path.relative_to(root).as_posix(): _read(path, root) for path, _ in _files(root)}
     if not docs.get("environments.yaml"):
         raise RecipeError("environments.yaml is missing or empty")
     try:
         environments = parse_environments(docs["environments.yaml"], "environments.yaml")
         fragments = docs.get("fragments.yaml") or {}
+        only_keys(fragments, {"form", "steps"}, "fragments.yaml")
         recipes = []
         for where, doc in docs.items():
             if where.startswith("recipes/"):
@@ -243,8 +287,10 @@ def read_folder(root: Path) -> Folder:
         if len({recipe["id"] for recipe in recipes}) != len(recipes):
             raise RecipeError("two recipes have one id")
         requests = docs.get("requests.yaml") or {}
+        only_keys(requests, {"collection", "operations"}, "requests.yaml")
         operations = tuple(requests.get("operations") or [])
         for row in operations:
+            only_keys(row, {"method", "path", "name", "folder"}, "requests.yaml: operations")
             if not {"method", "path", "name"} <= set(row):
                 raise RecipeError("requests.yaml: an operation needs method, path and name")
         examples = []
@@ -267,8 +313,7 @@ _lock = threading.Lock()
 
 def load(root: Path) -> Folder:
     """`read_folder`, kept until a file of the folder changes."""
-    signature = tuple((path.as_posix(), stat.st_mtime_ns, stat.st_size)
-                      for path in _files(root) if path.is_file() for stat in (path.stat(),))
+    signature = tuple((path.as_posix(), stat.st_mtime_ns, stat.st_size) for path, stat in _files(root))
     with _lock:
         held = _cache.get(root)
     if held and held[0] == signature:

@@ -30,10 +30,16 @@ Environment = Annotated[str, Field(description="An environment name. Empty takes
 
 
 def _folder_of(clients_dir: Path, client: str) -> Path | None:
+    if client in ("", "..") or Path(client).name != client:
+        return None
     folder = clients_dir / client / REQUESTS
-    # A link from one project's folder into another's would show recipes to the wrong members.
-    if folder.is_dir() and within(folder, (clients_dir / client).resolve()):
-        return folder
+    # A link out of the project's own folder, that folder itself included, would show recipes to the
+    # wrong members. So only `clients_dir` is resolved: the project's name must survive in the path.
+    try:
+        if folder.is_dir() and within(folder, clients_dir.resolve() / client):
+            return folder
+    except (OSError, RuntimeError) as error:
+        raise RecipeError(f"the recipe folder cannot be read ({type(error).__name__})") from None
     return None
 
 
@@ -59,10 +65,10 @@ def register_requests(mcp: MCPServer, clients_dir: str,
         # One answer for "no such project" and "not yours", so that a name tells nothing.
         if client not in await projects(ctx):
             raise ToolError(NO_PROJECT)
-        path = _folder_of(root, client)
-        if path is None:
-            raise ToolError(NO_PROJECT)
         with refusals(RecipeError):
+            path = _folder_of(root, client)
+            if path is None:
+                raise ToolError(NO_PROJECT)
             return await run_in_threadpool(load, path)
 
     @mcp.tool(title="List request recipes",
@@ -76,10 +82,10 @@ def register_requests(mcp: MCPServer, clients_dir: str,
             raise ToolError(NO_PROJECT)
         out = []
         for name in sorted(mine if not client else {client}):
-            path = _folder_of(root, name)
-            if path is None:
-                continue
             try:
+                path = _folder_of(root, name)
+                if path is None:
+                    continue
                 out.append({"client": name, **_listing(await run_in_threadpool(load, path))})
             except RecipeError as error:
                 out.append({"client": name, "problem": f"The recipes cannot be used: {error}"})

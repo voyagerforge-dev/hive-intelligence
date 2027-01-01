@@ -25,16 +25,24 @@ def _probe(field: Mapping) -> Any:
 def _build_filled(folder: Folder, recipe: Mapping, variant: str, environment: str) -> None:
     """Build with every required value given, so that each rule of checks.yaml is evaluated."""
     described = describe(folder, recipe["id"], variant, environment)
+    form = {field["id"]: field for field in recipe["form"]}
     values: dict[str, Any] = {}
+    counters: dict[str, int] = {}
+    settings: dict[str, str] = {}
     for field in described["fields"]:
         if field["kind"] == "table":
-            values[field["id"]] = [{column["id"]: _probe(column) for column in field["columns"]}]
+            # A column that always takes a new id is left to its counter.
+            values[field["id"]] = [{column["id"]: _probe(column) for column in form[field["id"]]["columns"]
+                                    if not column.get("new_id") or column.get("new_id_when")}]
+            counters |= {column["counter"]: 1 for column in field["columns"] if "counter" in column}
+        elif "counter" in field:
+            counters[field["counter"]] = 1
+        elif "setting" in field:
+            settings[field["setting"]] = "SAMPLE"
         elif field["required"] and field.get("default") in (None, ""):
             values[field["id"]] = _probe(field)
-    counters = {field["counter"]: 1 for field in described["fields"] if "counter" in field}
-    settings = {field["setting"]: "SAMPLE" for field in described["fields"] if "setting" in field}
     build(folder, recipe["id"], variant, environment, values=values, counters=counters,
-          settings=settings)
+          settings=settings, steps={step["id"]: True for step in described["optional_steps"]})
 
 
 def problems_of(folder: Folder) -> list[str]:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from hive.recipes import RecipeError
@@ -15,6 +16,9 @@ _STORED = (
     ("a login inside an address", re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/@:{}]+:[^\s/@{}]+@", re.IGNORECASE)),
 )
 _SECRET_NAME = re.compile(r"password|passwd|secret|token|api[_-]?key", re.IGNORECASE)
+SECRET_HEADER = re.compile(_SECRET_NAME.pattern + r"|authorization|cookie", re.IGNORECASE)
+# A `{{variable}}` of the API client or a `${field}` of the recipe: the folder does not hold the value.
+_REFERENCE = re.compile(r"\{\{[A-Za-z_][A-Za-z0-9_]*\}\}|\$\{[A-Za-z_][A-Za-z0-9_.]*\}")
 
 
 def refuse_secrets(node: Any, where: str, path: str = "") -> None:
@@ -29,6 +33,13 @@ def refuse_secrets(node: Any, where: str, path: str = "") -> None:
         for what, pattern in _STORED:
             if pattern.search(node):
                 raise RecipeError(f"{where}: {path} stores {what}. A recipe folder holds no secrets.")
+
+
+def refuse_written_secrets(pairs: Mapping, where: str, names: re.Pattern = _SECRET_NAME) -> None:
+    """Refuse a secret-named key whose value is written out, naming the key and never the value."""
+    for key, value in pairs.items():
+        if names.search(str(key)) and value not in (None, "") and not _REFERENCE.search(str(value)):
+            raise RecipeError(f"{where}: {key} stores a secret. A recipe folder holds no secrets.")
 
 
 def names_secret(key: str) -> bool:

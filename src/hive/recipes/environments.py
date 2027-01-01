@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from hive.recipes import RecipeError
-from hive.recipes.guard import names_secret
+from hive.recipes import RecipeError, only_keys, only_lists
+from hive.recipes.guard import SECRET_HEADER, names_secret, refuse_written_secrets
 
 VARIABLE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
 CHANGE_WARNING = "This request changes production data."
@@ -66,10 +66,15 @@ class Environments:
 def parse_environments(doc: Any, where: str) -> Environments:
     if not isinstance(doc, dict) or not doc.get("stacks") or not doc.get("variables"):
         raise RecipeError(f"{where}: needs variables, stacks and default")
+    only_keys(doc, {"default", "blank", "base", "warnings", "variables", "headers", "stacks"}, where)
+    only_keys(doc.get("default") or {}, {"stack", "environment"}, f"{where}: default")
+    only_keys(doc.get("warnings") or {}, {"change", "read"}, f"{where}: warnings")
+    only_lists(doc, ("blank",), where)
     blank = set(doc.get("blank") or [])
     base = doc.get("base") or "envurl"
     variables = []
     for row in doc["variables"]:
+        only_keys(row, {"key", "value", "type", "enabled"}, f"{where}: variables")
         key, value = row.get("key"), row.get("value", "")
         if not key or not isinstance(value, str):
             raise RecipeError(f"{where}: a variable has a key and a text value")
@@ -84,10 +89,13 @@ def parse_environments(doc: Any, where: str) -> Environments:
     names = {row["key"] for row in variables}
     pairs: dict[str, Environment] = {}
     for stack in doc["stacks"]:
+        only_keys(stack, {"name", "production", "values", "environments"}, f"{where}: stacks")
         production = stack.get("production", False)
         if not stack.get("name") or not isinstance(production, bool) or not stack.get("environments"):
             raise RecipeError(f"{where}: a stack has a name, environments and maybe production")
         for entry in stack["environments"]:
+            only_keys(entry, {"name", "values", "samples", "data"},
+                      f"{where}: stack {stack['name']}: environments")
             name = f"{stack['name']}-{entry.get('name')}"
             if not entry.get("name") or name in pairs:
                 raise RecipeError(f"{where}: an environment of {stack['name']} has no name or is twice")
@@ -100,6 +108,8 @@ def parse_environments(doc: Any, where: str) -> Environments:
                 raise RecipeError(f"{where}: {name} sets no such variable: {', '.join(sorted(unknown))}")
             if stored := sorted(set(fill) & blank):
                 raise RecipeError(f"{where}: {name}: {', '.join(stored)} must stay empty")
+            refuse_written_secrets(fill, f"{where}: {name}")
+            refuse_written_secrets(entry.get("samples") or {}, f"{where}: {name}: samples")
             values = []
             for row in variables:
                 value = str(fill.get(row["key"], row["value"]))
@@ -117,6 +127,7 @@ def parse_environments(doc: Any, where: str) -> Environments:
     components = {found[1]: row["key"] for row in variables
                   if (found := component.fullmatch(row["value"]))}
     warnings = doc.get("warnings") or {}
+    refuse_written_secrets(doc.get("headers") or {}, f"{where}: headers", SECRET_HEADER)
     headers = tuple((str(key), str(value)) for key, value in (doc.get("headers") or {}).items())
     return Environments(default, pairs, base, components, frozenset(names),
                         warnings.get("change") or CHANGE_WARNING, warnings.get("read") or READ_NOTE,

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -126,6 +127,8 @@ def coerce(kind: str, value: Any) -> Any:
     if kind == "list":
         if value in (None, "", []):
             return None
+        if not isinstance(value, (str, list)):
+            raise RecipeError(f"{value!r} is not a list")
         parts = re.split(r"[\n,]", value) if isinstance(value, str) else value
         return [str(part).strip() for part in parts if str(part).strip()] or None
     if kind == "boolean":
@@ -134,12 +137,17 @@ def coerce(kind: str, value: Any) -> Any:
         return bool(value)
     if value is None or value == "":
         return None
+    if isinstance(value, (dict, list)):
+        raise RecipeError(f"{value!r} is not one {kind} value")
     if kind == "number":
         try:
             number = float(value)
-            return int(number) if number.is_integer() else number
         except (TypeError, ValueError, OverflowError):
             raise RecipeError(f"{value!r} is not a number") from None
+        # A boolean would pass as 0 or 1, and a body cannot hold NaN or Infinity.
+        if isinstance(value, bool) or not math.isfinite(number):
+            raise RecipeError(f"{value!r} is not a number")
+        return int(number) if number.is_integer() else number
     return value if isinstance(value, str) else str(value)
 
 
