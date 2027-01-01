@@ -19,9 +19,8 @@ corpus, which a consumer supplies and this repository does not contain. The synt
 fixture corpus under tests/serve/fixtures/corpus stands in for one.
 
 Every step is a real operation with a real result: DDL parsed into cards, atomic markdown
-validated, a card bundle resolved across cross-links, a folder of files entered in a ledger,
-and the old names reached through their last releases. A step the supplied corpus cannot
-exercise is skipped by name, and the verdict printed at the end is
+validated, a card bundle resolved across cross-links, a folder of files entered in a ledger.
+A step the supplied corpus cannot exercise is skipped by name, and the verdict printed at the end is
 derived from the steps that ran rather than written in advance, so it cannot claim more than
 the run did. A released distribution that no step exercised makes that verdict INCOMPLETE and
 the exit code non-zero, so the gate above this one cannot pass on it either.
@@ -417,41 +416,6 @@ def step7_apispec(work: Path, expect_version: str) -> None:
     check(p.returncode == 0, f"hive apispec check reads the records back (exit {p.returncode})")
 
 
-# A module of each old import name, and the one it must now be.
-OLD_MODULES = {
-    "hivegen": ("card", "hive.gen.card"),
-    "hiveserve": ("resolver", "hive.serve.resolver"),
-    "hiveapp": ("web", "hive.app.web"),
-    "hiveingest": ("cli", "hive.ingest.cli"),
-    "hivedbparse": ("run", "hive.dbparse.run"),
-    "hiveapispec": ("cli", "hive.apispec.cli"),
-}
-RETIRED = ("hiveauthor", "hivezendesk")
-
-
-def step8_old_names(work: Path) -> None:
-    old = {dist: module for dist, module in distributions().items()
-           if module in OLD_MODULES or module in RETIRED}
-    step("8. the last releases of the old names: their imports and commands", *old)
-    for dist, module in old.items():
-        scripts = sorted(ep.name for ep in md.distribution(dist).entry_points
-                         if ep.group == "console_scripts")
-        check(bool(scripts), f"{dist} installed {len(scripts)} command(s)")
-        if module in OLD_MODULES:
-            name, now = OLD_MODULES[module]
-            check(importlib.import_module(f"{module}.{name}") is importlib.import_module(now),
-                  f"{module}.{name} is {now}")
-        for script in scripts:
-            p = subprocess.run([str(Path(sys.executable).parent / script), "--help"],
-                               capture_output=True, text=True, check=False, cwd=str(work))
-            if module in RETIRED:
-                check(p.returncode != 0 and "is retired" in p.stderr,
-                      f"{script} says it is retired: {p.stderr.strip()[:200]}")
-            else:
-                check(p.returncode == 0,
-                      f"{script} --help exits 0 ({p.returncode}) {p.stderr[-300:]}")
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -479,7 +443,6 @@ def main() -> int:
         step5_app(work, args.expect_version)
         step6_ingest(work, args.expect_version)
         step7_apispec(work, args.expect_version)
-        step8_old_names(work)
 
     print()
     for s in steps:

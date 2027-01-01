@@ -43,7 +43,6 @@ on:
     paths:
       - 'pyproject.toml'
       - 'tooling/hive-prep/pyproject.toml'
-      - 'oldnames/**'
       - 'tools/**'
       - '.github/workflows/release.yml'
       - 'LICENSE'
@@ -175,17 +174,13 @@ jobs:
   # at the foot of this file is how that is found out before a tag rather than during one.
   #
   # The order they arrived in was PyPI's doing: at most three publishers may be PENDING at
-  # once ("You can't register more than 3 pending trusted publishers at once"), and one stops
-  # being pending only once its project has actually published. So `vf-hive-gen`,
-  # `vf-hive-prep` and `vf-hive-serve` went out at 0.5.0 - a run `report` failed on purpose,
-  # naming the two that could not - and only then could `vf-hive-dbparse` and
-  # `vf-hive-zendesk` be registered, at 0.6.0. `vf-hive-author` is the sixth and repeats it:
-  # its publisher must be registered and its `pypi-vf-hive-author` environment created BEFORE
-  # the first tag that carries it, or the job earns a 403 and a GitHub environment that
-  # misrepresents itself as configured. 0.5.0 stays a three-of-five release forever: a gap
-  # can only be closed by a new version, never by re-running that tag. `vf-hive` needs the same
-  # before the first tag that carries it. Every name but `vf-hive` and `vf-hive-prep` is the last
-  # release of an old distribution: those jobs go once that release is out.
+  # once ("You can't register more than 3 pending trusted publishers at once"), and a publisher
+  # stops being pending once its project exists. A project exists once its first upload lands, or
+  # once `trusted-publisher-check` below exchanges a token for a new name. That is why 0.5.0 is a
+  # three-of-five release forever: a gap can only be closed by a new version, never by re-running
+  # that tag. A new name needs its pending publisher and its environment BEFORE the first tag that
+  # carries it, or its job earns a 403 and a GitHub environment that misrepresents itself as
+  # configured. The set is `vf-hive` and `vf-hive-prep` now.
   #
   # `fail-fast: false` is load-bearing twice over. One distribution's upload failing must not
   # cancel another's mid-flight - a cancelled upload is the single thing this workflow must
@@ -202,24 +197,8 @@ jobs:
         include:
           - package: vf-hive
             environment: pypi-vf-hive
-          - package: vf-hive-gen
-            environment: pypi-vf-hive-gen
           - package: vf-hive-prep
             environment: pypi-vf-hive-prep
-          - package: vf-hive-serve
-            environment: pypi-vf-hive-serve
-          - package: vf-hive-dbparse
-            environment: pypi-vf-hive-dbparse
-          - package: vf-hive-zendesk
-            environment: pypi-vf-hive-zendesk
-          - package: vf-hive-author
-            environment: pypi-vf-hive-author
-          - package: vf-hive-app
-            environment: pypi-vf-hive-app
-          - package: vf-hive-apispec
-            environment: pypi-vf-hive-apispec
-          - package: vf-hive-ingest
-            environment: pypi-vf-hive-ingest
     # A required reviewer, if one is ever wanted, is configured per environment, so approving
     # one approves one distribution rather than the release.
     environment: ${{ matrix.environment }}
@@ -364,6 +343,9 @@ jobs:
   # HTTP 200 from every one of them is the proof. A refusal is a `needs-decision`, not
   # something to fix here: re-registering a publisher happens on PyPI, by a human, and the
   # failing job prints the exact four fields to re-register it with.
+  #
+  # For a name PyPI does not have yet, a 200 also means the exchange created its PyPI project, so
+  # this job is how a new name is claimed before its first tag. It still uploads nothing.
   trusted-publisher-check:
     name: trusted publisher check ${{ matrix.package }}
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.trusted_publisher_check }}
@@ -380,24 +362,8 @@ jobs:
         include:
           - package: vf-hive
             environment: pypi-vf-hive
-          - package: vf-hive-gen
-            environment: pypi-vf-hive-gen
           - package: vf-hive-prep
             environment: pypi-vf-hive-prep
-          - package: vf-hive-serve
-            environment: pypi-vf-hive-serve
-          - package: vf-hive-dbparse
-            environment: pypi-vf-hive-dbparse
-          - package: vf-hive-zendesk
-            environment: pypi-vf-hive-zendesk
-          - package: vf-hive-author
-            environment: pypi-vf-hive-author
-          - package: vf-hive-app
-            environment: pypi-vf-hive-app
-          - package: vf-hive-apispec
-            environment: pypi-vf-hive-apispec
-          - package: vf-hive-ingest
-            environment: pypi-vf-hive-ingest
     # The environment name is a matched field, so the check has to run in the environment it is
     # asking about - and running here means a required reviewer, if one is ever added, gates
     # this exactly as it gates the publish.

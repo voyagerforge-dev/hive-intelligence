@@ -80,7 +80,7 @@ request and reports a single aggregate check, `ci-ok`.
 [`tools/ci_detect_services.py`](tools/ci_detect_services.py) selects the project matrix. The
 projects are `.` (the `vf-hive` package), `tooling/hive-prep` and `tooling/hive-reader`:
 
-- A change in `src/`, `tests/`, `scripts/`, `deploy/`, `examples/` or `oldnames/` selects `.`. A
+- A change in `src/`, `tests/`, `scripts/`, `deploy/` or `examples/` selects `.`. A
   code, test or build file inside a `tooling/` project selects that project.
 - The CI workflow itself, a `pyproject.toml` at the root, or another CI-relevant input outside a
   project selects **every** project.
@@ -110,9 +110,8 @@ green on its pull request can still redden `main` - if that happens, it is a fix
 request, not a re-run.
 
 [`release.yml`](.github/workflows/release.yml) also runs on pull requests that touch packaging
-(the release `pyproject.toml` files, `oldnames/**`, `tools/**`, `LICENSE`, `NOTICE`), where it
-builds the wheels and
-installs them somewhere clean. It never publishes anything from a pull request.
+(the release `pyproject.toml` files, `tools/**`, `LICENSE`, `NOTICE`), where it builds the wheels
+and installs them somewhere clean. It never publishes anything from a pull request.
 
 Please get CI green before asking for a look.
 

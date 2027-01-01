@@ -11,20 +11,19 @@
 # `hive` is vf-hive, the engine: everything under src/. `hive-prep` stays its own distribution
 # until its legacy Office formats have a replacement, because its PDF library is AGPL.
 #
-# The rest are the last releases of the old names, under oldnames/. They hold no code and depend
-# on vf-hive at the same version. Once that release is out, their folders, their names here and
-# their jobs in .github/workflows/release.yml go.
+# The last releases of the old names (vf-hive-gen and the rest) shipped at 0.13.0 and are no
+# longer built from this repository; docs/deprecated.md says how to keep them.
 #
 # Sourced, never executed, so it carries no shebang; the directive below names the shell
 # to check it as, and says the array is read by the scripts that source it, not here.
 # shellcheck shell=bash disable=SC2034
-RELEASED_PACKAGES=(hive hive-prep hive-gen hive-serve hive-app hive-ingest hive-dbparse hive-apispec hive-author hive-zendesk)
+RELEASED_PACKAGES=(hive hive-prep)
 
 # The folder that holds the pyproject.toml of one of them, from the repository root.
 package_dir() {
   case "$1" in
     hive) echo . ;;
     hive-prep) echo tooling/hive-prep ;;
-    *) echo "oldnames/$1" ;;
+    *) echo "unknown released package: $1" >&2; return 1 ;;
   esac
 }

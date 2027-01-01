@@ -72,7 +72,6 @@ def test_package_for_path(packages: list[str]) -> None:
     "scripts/corpus/run_pipeline.sh",
     "deploy/serve/Dockerfile",
     "examples/serve.env.example",
-    "oldnames/hive-gen/pyproject.toml",
 ])
 def test_a_file_of_the_engine_selects_exactly_the_engine(path, packages: list[str]) -> None:
     assert classify_changed_paths([path], packages) == ["."]

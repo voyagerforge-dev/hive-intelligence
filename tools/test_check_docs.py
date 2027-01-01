@@ -386,10 +386,10 @@ def test_version_pins_historical_prose_ok(checker, tmp_path):
 
 
 # --- Released set -----------------------------------------------------------
-# The intent of each: the release is one distribution `vf-hive` beside `vf-hive-prep`, plus the
-# last release of each old name under `oldnames/`, and the docs and issue forms say so.
+# The intent of each: the release is one distribution `vf-hive` beside `vf-hive-prep`, and the
+# README and issue forms say so.
 
-RELEASED = ["hive", "hive-prep", "hive-serve"]
+RELEASED = ["hive", "hive-prep"]
 
 
 def _forms(*dists: str) -> dict[str, str]:
@@ -400,19 +400,14 @@ def _forms(*dists: str) -> dict[str, str]:
     }
 
 
-def _tree(**changes: str) -> dict[str, str]:
-    """A release tree of RELEASED that the check passes, with `changes` by short name."""
-    files = {
-        "README.md": 'pip install "vf-hive[serve]"\npip install vf-hive-prep\n',
-        "docs/deprecated.md": "| `vf-hive-serve` | `vf-hive[serve]` |\n",
+def _tree(readme: str = 'pip install "vf-hive[serve]"\npip install vf-hive-prep\n') -> dict[str, str]:
+    """A release tree of RELEASED that the check passes, with `readme` as its README."""
+    return {
+        "README.md": readme,
         "pyproject.toml": _pyproject("vf-hive"),
         "tooling/hive-prep/pyproject.toml": _pyproject("vf-hive-prep"),
-        "oldnames/hive-serve/pyproject.toml": _pyproject("vf-hive-serve"),
         **_forms("vf-hive", "vf-hive-prep"),
     }
-    names = {"readme": "README.md", "deprecated": "docs/deprecated.md"}
-    files.update({names[key]: text for key, text in changes.items()})
-    return files
 
 
 def test_released_set_complete_is_clean(checker, tmp_path):
@@ -422,7 +417,7 @@ def test_released_set_complete_is_clean(checker, tmp_path):
 
 def test_released_set_readme_must_advertise_the_engine_by_its_whole_name(checker, tmp_path):
     """`pip install vf-hive-prep` is not advertising `vf-hive`."""
-    _write(tmp_path, _tree(readme="pip install vf-hive-prep\n"))
+    _write(tmp_path, _tree("pip install vf-hive-prep\n"))
     problems = checker.check_released_set(RELEASED, "0.7.0")
     assert problems == ["README does not advertise `pip install vf-hive`"]
 
@@ -434,23 +429,9 @@ def test_released_set_issue_form_must_offer_the_engine_by_its_whole_name(checker
     assert "feature_request.yml distribution dropdown is missing vf-hive" in problems
 
 
-def test_released_set_old_name_must_be_on_the_deprecated_page(checker, tmp_path):
-    _write(tmp_path, _tree(deprecated="# Deprecated packages\n"))
-    problems = checker.check_released_set(RELEASED, "0.7.0")
-    assert problems == ["docs/deprecated.md does not name the old distribution vf-hive-serve"]
-
-
-def test_released_set_flags_an_old_name_left_out_of_the_release(checker, tmp_path):
-    """A folder under oldnames/ that no release publishes would strand the people on that name."""
-    _write(tmp_path, {**_tree(), "oldnames/hive-app/pyproject.toml": _pyproject("vf-hive-app")})
-    problems = checker.check_released_set(RELEASED, "0.7.0")
-    assert any("the release set does not" in p and "hive-app" in p for p in problems)
-
-
 def test_released_set_allows_documented_standalone_container_service(checker, tmp_path):
     _write(tmp_path, {
-        **_tree(readme='pip install "vf-hive[serve]"\npip install vf-hive-prep\n'
-                       "tooling/hive-reader\n"),
+        **_tree('pip install "vf-hive[serve]"\npip install vf-hive-prep\ntooling/hive-reader\n'),
         "tooling/hive-reader/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
         "tooling/hive-reader/Dockerfile": "FROM scratch\n",
     })
@@ -546,14 +527,6 @@ def test_links_package_readme_broken_relative_flagged(checker, tmp_path):
     checker.SCANNED_MD = []
     problems = checker.check_links()
     assert any("tooling/hive-reader/README.md:1: broken link" in p for p in problems)
-
-
-def test_links_old_name_readme_broken_relative_flagged(checker, tmp_path):
-    """The README of a last release is what someone on the old name reads."""
-    _write(tmp_path, {"oldnames/hive-serve/README.md": "See [move](../../docs/missing.md).\n"})
-    checker.SCANNED_MD = []
-    problems = checker.check_links()
-    assert any("oldnames/hive-serve/README.md:1: broken link" in p for p in problems)
 
 
 def test_links_package_readme_broken_self_blob_and_anchor_flagged(checker, tmp_path):

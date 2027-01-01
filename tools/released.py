@@ -33,8 +33,8 @@ def released_packages() -> list[str]:
 def distributions() -> dict[str, str]:
     """Distribution name -> the module it installs, for every released package.
 
-    Both follow from the released name by convention: `hive-gen` ships as `vf-hive-gen` and
-    imports as `hivegen`. tools/build-release.sh derives the distribution name the same way
+    Both follow from the released name by convention: `hive-prep` ships as `vf-hive-prep` and
+    imports as `hiveprep`. tools/build-release.sh derives the distribution name the same way
     and checks it against each wheel's recorded metadata Name, which is what keeps the
     convention true rather than merely assumed.
     """

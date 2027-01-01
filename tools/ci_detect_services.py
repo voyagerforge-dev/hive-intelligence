@@ -29,7 +29,7 @@ from pathlib import Path
 _PACKAGE_DIR_RE = re.compile(r"^(?:\.|[a-z][a-z0-9/-]{1,127})$")
 
 ENGINE = "."
-_ENGINE_FOLDERS = ("src/", "tests/", "scripts/", "deploy/", "examples/", "oldnames/")
+_ENGINE_FOLDERS = ("src/", "tests/", "scripts/", "deploy/", "examples/")
 
 # CI-relevant under a package root (and, outside one, as shared full-matrix inputs).
 # uv.lock is intentional: dependabot / lock-only dependency PRs must select the package.
