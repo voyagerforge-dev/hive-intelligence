@@ -59,7 +59,6 @@ def test_corpus_dir_requires_a_manifest_and_a_folder(root, tmp_path):
 
 
 def test_the_server_reads_corpus_dir_from_the_environment(root, monkeypatch):
-    declare(root, 2)
     monkeypatch.setenv("CORPUS_DIR", str(root))
     assert Settings(_env_file=None).corpus_dir == str(root)
 
@@ -81,7 +80,23 @@ def test_the_schema_command_answers_for_a_script(source, root, capsys, monkeypat
         ask()
 
 
-def test_an_empty_manifest_path_is_refused(root, monkeypatch):
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_manifest_path_names_the_flag(value, root, capsys, monkeypatch):
     monkeypatch.chdir(root)
-    with pytest.raises(SystemExit, match="there is no such file"):
-        schema.main(["--manifest", ""])
+    with pytest.raises(SystemExit) as refused:
+        schema.main(["--manifest", value])
+    assert refused.value.code == 2
+    assert "--manifest is empty" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("folder", ['""', '"."', "../cards", "/srv/cards", "C:/cards",
+                                    '"cards\\\\shared"'])
+def test_a_manifest_alone_may_not_name_a_folder_outside_the_corpus(folder, root, monkeypatch):
+    """The sync script and the server read the manifest without opening its folders."""
+    text = f"schema: 1\nfolders: {{concepts: concepts, records: {folder}}}\n"
+    write(root, "corpus-manifest.yaml", text)
+    with pytest.raises(SystemExit, match="folders.records: .*must name a folder inside the corpus"):
+        serve(root)
+    monkeypatch.setattr("sys.stdin", io.StringIO(text))
+    with pytest.raises(SystemExit, match="folders.records: .*must name a folder inside the corpus"):
+        schema.main(["--manifest", "-"])

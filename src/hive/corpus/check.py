@@ -77,6 +77,7 @@ class _Check:
     rev: str
     history: str | None = None
     errors: list[str] = field(default_factory=list)
+    with_memory: set[str] = field(default_factory=set)
     product_cards: int = 0
     client_cards: int = 0
 
@@ -149,6 +150,7 @@ class _Check:
     def client_card(self, path: Path, client: str) -> None:
         rules = self.policy.clients
         self.client_cards += 1
+        self.with_memory.add(client)
         fm = _frontmatter(path)
         if not fm:
             self.fail(path, "missing or invalid frontmatter")
@@ -228,7 +230,7 @@ class _Check:
             self.errors.append(f"git history is required to check card provenance: {self.history}")
         if policy.clients.require_memory:
             for client in self.clients:
-                if not (corpus.clients and any((corpus.clients / client / MEMORY).glob("*.md"))):
+                if client not in self.with_memory:
                     self.errors.append(f"{client}: declared client has no memory cards")
         if policy.cards.require == "product" and not self.product_cards:
             self.errors.append("no product cards found")
@@ -270,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rev", default="HEAD",
                         help="commit whose history proves Hive review provenance (default HEAD)")
     args = parser.parse_args(argv)
-    if args.rev.startswith("-"):
+    if not args.rev.strip() or args.rev.startswith("-"):
         parser.error("--rev must name a commit")
     corpus = open_corpus(corpus_root(args.root))
     policy = load_policy(corpus.root)

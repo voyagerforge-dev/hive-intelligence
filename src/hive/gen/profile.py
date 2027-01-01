@@ -123,12 +123,14 @@ def load_profile(explicit: str | None = None,
             exclude=tuple(spec.get("exclude") or ()),
         )
 
-    clients = raw.get("clients") or []
-    if not isinstance(clients, list):
-        raise ValueError(f"{path}: clients must be a list of names")  # noqa: TRY004 - as above
+    clients = raw.get("clients")
+    if clients is None:
+        clients = []
+    if not isinstance(clients, list) or not all(isinstance(x, str) for x in clients):
+        raise ValueError(f"{path}: clients must be a list of names")
 
     return CorpusProfile(
-        clients=tuple(str(x) for x in clients),
+        clients=tuple(clients),
         areas=areas,
         subareas=subareas,
         guide_topics={str(k): str(v) for k, v in (raw.get("guide_topics") or {}).items()},

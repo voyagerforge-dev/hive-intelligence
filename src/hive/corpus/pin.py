@@ -203,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--installed", metavar="PYTHON",
                       help="also check that PYTHON's environment is the pin")
     args = parser.parse_args(argv)
+    if args.installed is not None and not args.installed.strip():
+        parser.error("--installed is empty")
     versions, requirements, problems = read_pin(corpus_root(args.root))
     if args.installed is not None and not problems:
         problems = installed_problems(args.installed, versions)

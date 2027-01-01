@@ -148,13 +148,15 @@ as `<out>/<name>/SKILL.md`. Point `SKILLS_DIR` at the folder, and `hive serve`
 the settings or the Hive version. It writes over those four files and leaves other skills alone.
 
 [The example settings](../../examples/corpus-skills.yaml) show every key. `product` is the only
-required one. Set the others to match what the corpus serves:
+required one. Set the others to match what the corpus serves.
 
 | Setting | Effect when off or changed |
 |---|---|
 | `issue_journal: false` | No text about client `issue` cards |
 | `records: false` | No text about `find_records` and `get_record` |
 | `schema_cards: false` | No text about `find_db_objects` |
+| `assets: true` | Text about `get_asset`, for a server with `ASSETS_DIR` |
+| `regimes: <a sentence>` | The skills forbid blending configuration regimes; without it they name product and platform only |
 | `tracking: notes` | Tracked courses, and a short note on a diagnosis or a plan |
 | `tracking: courses` | Tracked courses when the connector serves the tools, and no notes |
 | `tracking: none` | A read-only connector: no courses and no notes |

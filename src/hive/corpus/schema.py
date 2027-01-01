@@ -24,6 +24,8 @@ def main(argv: list[str] | None = None) -> int:
                        help="a manifest alone, such as `git show <rev>:corpus-manifest.yaml`; "
                             "- reads standard input")
     args = parser.parse_args(argv)
+    if args.manifest is not None and not args.manifest.strip():
+        parser.error("--manifest is empty")
     if args.manifest is None:
         manifest = open_corpus(corpus_root(args.root)).manifest
     elif args.manifest == "-":

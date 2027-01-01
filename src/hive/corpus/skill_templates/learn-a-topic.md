@@ -40,6 +40,6 @@ This connector is read-only and keeps no learning ledger. Progress is not saved 
 {{/issue_journal}}{{extra}}
 ## Non-negotiables
 - Cite each card's `sources:`; if the cards don't cover it, say so.
-- Respect regime/product/platform and client isolation - teach vanilla product behaviour unless the learner is explicitly learning a specific client's flow (then scope to that client's cards).{{#issue_journal}} A journal entry is always client-scoped; never use one when teaching a topic generically.{{/issue_journal}}
+- Respect {{#regime}}regime/{{/regime}}product/platform and client isolation - teach vanilla product behaviour unless the learner is explicitly learning a specific client's flow (then scope to that client's cards).{{#issue_journal}} A journal entry is always client-scoped; never use one when teaching a topic generically.{{/issue_journal}}
 {{^tracked}}- Do not call objective or memory tools. This connector does not serve them.
 {{/tracked}}

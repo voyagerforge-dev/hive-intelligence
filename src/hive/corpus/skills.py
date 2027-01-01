@@ -57,11 +57,14 @@ class Settings(Strict):
     product_short: str = ""
     # What the base skill is used for; by default the product.
     subject: str = ""
-    # The sentence that says what must never be blended.
-    regimes: str = "Some products and platforms are mutually exclusive per site."
+    # The sentence that names the configuration regimes that must never be blended. Empty for a
+    # corpus whose cards carry no `regime`.
+    regimes: str = ""
     issue_journal: bool = True
     records: bool = True
     schema_cards: bool = True
+    # Diagrams and pictures that get_asset loads, which a server has only with ASSETS_DIR.
+    assets: bool = False
     # notes: tracked courses, and short notes on diagnoses and plans. courses: tracked courses
     # when the tools are served. none: a read-only connector with no ledger.
     tracking: Literal["notes", "courses", "none"] = "notes"
@@ -112,6 +115,7 @@ def render(name: Name, settings: Settings, source: Path) -> str:
     own = settings.skills.get(name, SkillSettings())
     flags = {"issue_journal": settings.issue_journal, "records": settings.records,
              "schema_cards": settings.schema_cards, "tracked": settings.tracking != "none",
+             "assets": settings.assets, "regime": bool(settings.regimes.strip()),
              "tracking_notes": settings.tracking == "notes",
              "tracking_none": settings.tracking == "none"}
     examples = settings.examples
@@ -144,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
     where.add_argument("--settings", metavar="FILE", help="a settings file alone")
     parser.add_argument("--out", required=True, metavar="DIR", help="where the skills are written")
     args = parser.parse_args(argv)
+    if args.settings is not None and not args.settings.strip():
+        parser.error("--settings is empty")
     source = (Path(args.settings) if args.settings is not None
               else corpus_root(args.root) / SETTINGS_NAME)
     if not args.out.strip():

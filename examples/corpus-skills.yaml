@@ -7,11 +7,13 @@ product: Widget Manager        # what the corpus is about, as a person would say
 connector: Hive                # the name the assistant knows the connector by
 # product_short: WM
 # subject: Widget Manager and its integrations   # what the base skill is used for
-regimes: Some products and platforms are mutually exclusive per site.
+# Set regimes when cards carry a `regime` field; without it the skills name no regime.
+# regimes: Wave picking and waveless picking are mutually exclusive per site.
 
 issue_journal: true            # client issue cards: a journal of past tickets
 records: true                  # find_records and get_record
 schema_cards: true             # find_db_objects
+assets: false                  # get_asset, for a server with ASSETS_DIR
 tracking: notes                # notes, courses, or none for a read-only connector
 
 # examples:

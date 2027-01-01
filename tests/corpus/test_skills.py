@@ -36,16 +36,36 @@ GUIDANCE = {
     "issue_journal": ("Issue cards", "journal", "prior issue"),
     "records": ("get_record", "find_records"),
     "schema_cards": ("find_db_objects",),
+    "assets": ("get_asset",),
 }
 
 
 @pytest.mark.parametrize("setting", GUIDANCE)
 def test_a_switched_off_behaviour_is_in_no_skill(setting, tmp_path):
-    on = "".join(built(tmp_path / "on").values())
+    on = "".join(built(tmp_path / "on", **{setting: True}).values())
     off = "".join(built(tmp_path / "off", **{setting: False}).values())
     for words in GUIDANCE[setting]:
         assert words in on
         assert words not in off
+
+
+@pytest.mark.parametrize("regimes", [None, "", "  "])
+def test_a_corpus_without_regimes_is_told_of_none(regimes, tmp_path):
+    texts = built(tmp_path, **({} if regimes is None else {"regimes": regimes}))
+    for name, text in texts.items():
+        assert "regime" not in text, name
+        assert "product/platform" in text, name
+
+
+def test_a_corpus_with_regimes_is_told_never_to_blend_them(tmp_path):
+    for name, text in built(tmp_path, regimes="Wave and waveless sites differ.").items():
+        assert "regime/product/platform" in text, name
+        if name == "hive":
+            assert "Wave and waveless sites differ." in text
+
+
+def test_asset_guidance_is_off_unless_a_corpus_asks(tmp_path):
+    assert "get_asset" not in "".join(built(tmp_path).values())
 
 
 def test_a_read_only_connector_is_told_to_open_no_objective(tmp_path):
@@ -111,6 +131,15 @@ def test_settings_that_cannot_be_obeyed_write_nothing(settings, message, tmp_pat
         built(tmp_path, **settings)
     assert message in str(refused.value)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_settings_path_names_the_flag(value, tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as refused:
+        skills.main(["--settings", value, "--out", str(tmp_path / "out")])
+    assert refused.value.code == 2
+    assert "--settings is empty" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("argv", "setting"), [

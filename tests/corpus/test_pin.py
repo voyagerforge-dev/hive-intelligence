@@ -134,7 +134,7 @@ def test_an_empty_corpus_path_names_the_setting(tmp_path, monkeypatch):
 
 def _environment(where: Path, version: str, *, code: bool = True) -> str:
     """A virtualenv that holds the metadata of vf-hive at `version`, and its package if `code`."""
-    venv.create(where, with_pip=False)
+    venv.create(where, with_pip=False, symlinks=os.name != "nt")
     python = where / "bin/python"
     site = Path(subprocess.run(
         [python, "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
@@ -186,6 +186,14 @@ def test_a_missing_package_or_interpreter_is_refused(tmp_path, capsys, monkeypat
     assert "could not be run" in err
 
 
+@pytest.mark.parametrize("value", ["", "   "])
+def test_an_empty_interpreter_path_names_the_flag(value, tmp_path, capsys):
+    with pytest.raises(SystemExit) as refused:
+        run(pinned(tmp_path, ONLY_HIVE), capsys, "--installed", value)
+    assert refused.value.code == 2
+    assert "--installed is empty" in capsys.readouterr().err
+
+
 # -- install ----------------------------------------------------------------------------------
 
 
@@ -228,6 +236,8 @@ def test_install_builds_a_new_environment_at_the_pin(tmp_path, index, capfd, mon
     assert capfd.readouterr().out.strip().splitlines()[-1] == python
     assert github.read_text() == f"ENGINE_PYTHON={python}\n"
     assert not (root / ".engine-venv/left-over").exists()
+    # A copied interpreter cannot find libpython on a relocatable Python build.
+    assert Path(python).is_symlink()
     assert subprocess.run([python, "-c", "import hive"], check=False).returncode == 0
 
 

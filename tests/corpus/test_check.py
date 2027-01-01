@@ -161,6 +161,27 @@ def test_the_open_rules_keep_a_clients_tools_and_documents(tmp_path, capsys):
     assert "3 product cards, 2 client cards" in out
 
 
+def _memory_required(tmp_path: Path) -> Path:
+    root = corpus(tmp_path / "corpus", {**OPEN, "clients": {"require_memory": True}})
+    (root / "clients/acme/memory/bin-colour.md").unlink()
+    return root
+
+
+def test_a_skipped_file_is_not_a_clients_memory(tmp_path, capsys):
+    root = _memory_required(tmp_path)
+    write(root, "clients/acme/memory/README.md", "Not a card.\n")
+    code, out = run(root, capsys)
+    assert code == 1
+    assert "acme: declared client has no memory cards" in out
+
+
+def test_a_card_deeper_in_the_memory_folder_is_a_clients_memory(tmp_path, capsys):
+    root = _memory_required(tmp_path)
+    card(root, "clients/acme/memory/2026/bin-colour.md")
+    code, out = run(root, capsys)
+    assert code == 0, out
+
+
 def test_index_and_log_files_are_not_cards(tmp_path, capsys):
     root = reviewed(tmp_path)
     write(root, "concepts/widgets/index.md", "- [Intake](intake.md)\n")
@@ -333,9 +354,10 @@ def test_a_corpus_inside_another_repository_is_refused(tmp_path, capsys):
     assert "not a git repository root" in out
 
 
-def test_a_revision_that_looks_like_an_option_is_refused(tmp_path, capsys):
+@pytest.mark.parametrize("rev", ["--all", "", "   "])
+def test_a_revision_that_is_blank_or_an_option_is_refused(rev, tmp_path, capsys):
     with pytest.raises(SystemExit) as refused:
-        run(reviewed(tmp_path), capsys, "--rev=--all")
+        run(reviewed(tmp_path), capsys, f"--rev={rev}")
     assert refused.value.code == 2
     assert "--rev must name a commit" in capsys.readouterr().err
 
@@ -395,6 +417,10 @@ def _folders(**changes):
     ("corpus-profile.yaml", None, "there is no such file"),
     ("corpus-profile.yaml", "facets: {product: [widgets]}\nclients: acme\n", "list of names"),
     ("corpus-profile.yaml", "facets: {product: [widgets]}\nclients: [Acme Inc]\n", "[a-z0-9-]"),
+    ("corpus-profile.yaml", "facets: {product: [widgets]}\nclients: false\n", "list of names"),
+    ("corpus-profile.yaml", "facets: {product: [widgets]}\nclients: 0\n", "list of names"),
+    ("corpus-profile.yaml", "facets: {product: [widgets]}\nclients: ''\n", "list of names"),
+    ("corpus-profile.yaml", "facets: {product: [widgets]}\nclients: [123]\n", "list of names"),
 ])
 def test_a_file_that_cannot_be_obeyed_is_refused(name, text, message, tmp_path):
     root = corpus(tmp_path / "corpus", OPEN)

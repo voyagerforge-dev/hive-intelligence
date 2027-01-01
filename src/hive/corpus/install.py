@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     if target.exists():
         # A virtualenv left from an earlier pin must not be what a job runs against.
         shutil.rmtree(target)
-    venv.create(target, with_pip=True)
+    venv.create(target, with_pip=True, symlinks=os.name != "nt")
     python = str((target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")).absolute())
     pip = [python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
     for command in ([*pip, "--upgrade", "pip"], [*pip, *requirements]):

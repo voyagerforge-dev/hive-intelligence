@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import NoReturn
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from hive.core.corpus import require_dir, within
 
@@ -60,6 +60,17 @@ class Folders(Strict):
     records: str | None = None
     eval: str | None = None
 
+    @field_validator("concepts", "clients", "records", "eval")
+    @classmethod
+    def _inside(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        relative = PurePosixPath(value)
+        if (not relative.parts or relative.is_absolute() or ".." in relative.parts or "\\" in value
+                or PureWindowsPath(value).drive):
+            raise ValueError(f"{value!r} must name a folder inside the corpus")
+        return value
+
 
 class Manifest(Strict):
     number: int = Field(alias="schema")
@@ -95,10 +106,7 @@ class Corpus:
 
 
 def _folder(root: Path, key: str, value: str) -> Path:
-    relative = PurePosixPath(value)
     source = root / MANIFEST_NAME
-    if not relative.parts or relative.is_absolute() or ".." in relative.parts or "\\" in value:
-        refuse(source, f"folders.{key}: {value!r} must name a folder inside the corpus")
     path = root / value
     if not path.is_dir():
         refuse(source, f"folders.{key}: {value} is not a directory in the corpus")
