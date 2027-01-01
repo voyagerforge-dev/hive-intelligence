@@ -37,10 +37,10 @@ GROUPS = {
     "index": ("build the indexes of a corpus", {
         "generate": "hive.gen.scripts.index_generate",
     }),
-    "cards": ("check, stamp and draft cards", {
+    "cards": ("check, stamp, draft and export cards", {
         name: f"hive.gen.scripts.{name.replace('-', '_')}"
         for name in ("citation-lint", "conformance-pass", "correction-from-issue",
-                     "corrections-lint", "facet-pass", "memory-conflict-score",
+                     "corrections-lint", "export-notes", "facet-pass", "memory-conflict-score",
                      "memory-from-issue", "memory-lint", "pr-conflict-gate")
     }),
 }

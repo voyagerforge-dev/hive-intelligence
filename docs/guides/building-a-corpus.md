@@ -189,6 +189,9 @@ dropped-caveat warnings alongside the deterministic Exact-ID Existence Gate. Opt
 `hive cards facet-pass` if you configured a closed `FACET_TAXONOMY_PATH` and a calibrated System One
 model.
 
+To read the approved shared cards in a map or progress tool, write them as linked notes with
+[`hive cards export-notes`](../reference/hive-gen.md#linked-notes).
+
 ## Keep the corpus true
 
 Knowledge ages. Never edit an established concept card silently to hide a rule change, and never

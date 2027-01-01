@@ -11,7 +11,7 @@ reader, System One contract, and the post-promote card commands. Package `hive.g
 
 ## Card commands
 
-All ten commands ship inside the `vf-hive` wheel and need no extra. Every command validates its
+All eleven commands ship inside the `vf-hive` wheel and need no extra. Every command validates its
 corpus directory through `hive.core.corpus.require_dir` and refuses unset, empty, or missing
 directories before writing anything.
 
@@ -22,6 +22,7 @@ directories before writing anything.
 | `hive index generate` | Deterministic, LLM-free | Regenerate root `index.md` (the only file holding `okf_version`) and per-product `index.md` |
 | `hive cards corrections-lint` | Deterministic, LLM-free | Lint `correction` cards and validate `corrects:` / `supersedes:` chains |
 | `hive cards memory-lint` | Deterministic, LLM-free | Lint client `memory` cards, validate `supersedes:` chains, and list same-client conflict candidates |
+| `hive cards export-notes` | Deterministic, LLM-free | Write approved shared cards as Markdown notes with `[[links]]`, grouped by taxonomy area, with an `index.md` |
 | `hive cards correction-from-issue` | Deterministic, LLM-free | Parse a forge issue body into a `correction` card (path-traversal guarded) |
 | `hive cards memory-from-issue` | Deterministic, LLM-free | Parse a forge issue body into a `memory` card (`ISSUE_AUTHOR`, path-traversal guarded) |
 | `hive cards facet-pass` | Opt-in System One | Stamp closed-taxonomy `facets:` onto concept cards; **off** unless `TYPESAFE_API_KEY` and `FACET_TAXONOMY_PATH` are both set and the model has a declared calibration posture |
@@ -80,6 +81,50 @@ records.
   records (ignoring stubs strictly under 400 frontmatter-stripped body bytes when record text is
   accessible; multiple element citations into one document count once). Split dense cards using
   `hive ingest plan-splits`.
+
+## Linked notes
+
+```bash
+hive cards export-notes <corpus_dir> <notes_dir>
+```
+
+Writes a corpus as plain Markdown notes with `[[links]]`, for a tool that draws a map of the cards
+or tracks progress through them. `<corpus_dir>` is the corpus root, the folder that holds
+`concepts/`. `<notes_dir>` must be new or empty and outside the corpus. The command calls no model
+and needs no network. The same corpus always gives the same files.
+
+**What is exported.** Every `concept` and `correction` card under `concepts/` with
+`status: approved`. A card with no `status` is not approved. A correction of a card that is not
+exported is left out with it. `clients/` is never read, and database
+objects (`db/` folders) are never written. The command reads the folder layout and not Git, so a
+plain Markdown export that keeps this layout reads the same way.
+
+**Layout.**
+
+```text
+<notes_dir>/
+  index.md                                  one `##` section per area, linking its notes
+  concepts/<product>/<area>/<card>.md
+  concepts/<product>/<area>/corrections/<card>.md
+  concepts/<product>/<card>.md              a card that no taxonomy puts in an area
+```
+
+A card's area comes from the taxonomy files at the corpus root that list its file name:
+`taxonomy.<product>.<area>.yaml` for one product, or `taxonomy.<area>.yaml` for all of them. A file
+named `*.draft.yaml` is ignored. If two taxonomies list a card, the first by file name wins. A
+correction sits in the area of the card it corrects.
+
+**Notes.** Each note keeps `id` (the card id, which stays the same when a card moves between areas),
+`title`, `type`, `description`, `product` and `tags`, followed by the card's text. The card's
+`related`, `links` and `corrects` fields become the `## Linked cards` list, and a corrected card
+links back to its correction. The `## Related` list that `conformance-pass` generates is replaced by
+it. Other text is copied as it is, so `[[...]]` written in a card's own text stays, and a tool may
+count it as a link that leads nowhere.
+
+**Links that are left out or refused.** A link names a card by its id. A link to a database object
+or to a card that is not exported, such as a draft, is left out, and the command prints how many. A
+link to a client card, or to anything that is not a card id under `concepts/`, stops the run. The
+message names each such link and nothing is written.
 
 ## Deprecated model stages
 

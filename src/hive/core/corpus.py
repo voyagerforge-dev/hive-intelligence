@@ -21,8 +21,11 @@ rejects it would replace one wrong answer with another.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from pathlib import Path
+
+import yaml
 
 CONCEPTS = "concepts"
 CLIENTS = "clients"
@@ -59,6 +62,21 @@ def require_dir(value: str, *, setting: str, what: str) -> Path:
             f"{setting}={value} is not a directory (resolved to {path.resolve()}), "
             f"so {what} cannot be read.\n{_WHY_NO_DEFAULT}")
     return path
+
+
+_FRONTMATTER = re.compile(
+    r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL)
+
+
+def split_card(text: str) -> tuple[dict, str]:
+    """(frontmatter, body) of a card; no frontmatter gives ({}, text)."""
+    # Only a leading mapping is metadata; scalar paragraphs between thematic breaks are prose.
+    match = _FRONTMATTER.match(text)
+    if match is not None:
+        fm = yaml.safe_load(match[1])
+        if isinstance(fm, dict):
+            return fm, text[match.end():]
+    return {}, text
 
 
 def client_card_type(parts: Sequence[str]) -> str | None:
