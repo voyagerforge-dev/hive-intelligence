@@ -381,8 +381,9 @@ def record_roots(records_dir: object = "", clients_dir: object = "",
             if folder is not None and any((folder / d).is_dir() for d in KINDS.values()):
                 roots.append(Root(folder, None))
     if client is not None:
-        # As for memory cards, a CLIENTS_DIR that names no directory, such as a /dev/null
-        # mount, holds nothing of a client. It is not refused: shared records stay readable.
+        # As for memory cards, a CLIENTS_DIR that names no directory holds nothing of a client. A
+        # read does not refuse it, so shared records stay readable; `hive serve` refuses it at
+        # startup.
         clients = _setting_path(clients_dir)
         if clients is not None and clients.is_dir() and _CLIENT.fullmatch(client):
             folder = _own_folder(clients.resolve(), client)

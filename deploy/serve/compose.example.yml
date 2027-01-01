@@ -4,7 +4,7 @@
 # in this repository. See docs/concepts/how-hive-works.md#product-and-deployment-boundary for why.
 #
 #   CORPUS_DIR   directory of OKF concept cards to serve. Required.
-#   CLIENTS_DIR  directory of client-scoped memory cards and records. Optional; omit the mount to
+#   CLIENTS_DIR  directory of client-scoped memory cards and records. Optional; leave it unset to
 #                disable.
 #   RECORDS_DIR  shared records. Optional, and not mounted below: to serve them, add a read-only
 #                volume and set RECORDS_DIR to its container path in hive-serve.env.
@@ -61,6 +61,10 @@ services:
     # the ledger password, so treat it as a secret. With TOOL_PROFILE=retrieval nothing reads the
     # ledger: leave LEDGER_DSN out, and ledger-db and the depends_on above can go as well.
     env_file: [./hive-serve.env]
+    environment:
+      # The image sets CLIENTS_DIR=/data/clients, and hive-serve refuses to start when that is no
+      # directory. Empty turns client memory off when no clients folder is mounted below.
+      CLIENTS_DIR: ${CLIENTS_DIR:+/data/clients}
 
     volumes:
       # Card corpus, read-only and read live. No rebuild is needed when cards change; whatever keeps
@@ -70,7 +74,7 @@ services:
       # Client-scoped memory and records. Scoped at serve time: those of the client selected on a
       # request never arrive alongside another client's. That is retrieval scope, NOT access
       # control - the client is chosen by the caller, and anyone who can read this directory can
-      # read all of it. Omit this mount if you are using neither.
+      # read all of it. Leave CLIENTS_DIR unset if you are using neither.
       - ${CLIENTS_DIR:-/dev/null}:/data/clients:ro
 
     ports:

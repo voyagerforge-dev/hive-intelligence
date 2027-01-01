@@ -148,9 +148,8 @@ def test_a_genuinely_unset_clients_dir_disables_client_memory_rather_than_readin
         tmp_path, monkeypatch):
     """CLIENTS_DIR is legitimately optional, so its fix is off - not a refusal.
 
-    `.env.example` and `docs/reference/configuration.md` both promise it is never a
-    startup refusal, so the relative default is wrong here for the same reason and the
-    right value is empty: `clients_base` already reads empty as off at every door.
+    The relative default is wrong here for the same reason, and the right value is empty:
+    `clients_base` already reads empty as off at every door.
     """
     from hive.serve.resolver import clients_base
 
@@ -170,6 +169,19 @@ def test_a_genuinely_unset_clients_dir_disables_client_memory_rather_than_readin
     assert clients_base(settings.clients_dir) is None
     # And it is still a working server: optional means optional.
     assert build_mcp(Settings(_env_file=None, concepts_dir=str(concepts)), lambda: None)
+
+
+@pytest.mark.parametrize("given", ["gone", "a-file"])
+def test_mcp_door_refuses_a_clients_dir_that_is_not_a_directory(given, tmp_path):
+    """Bug: the server started without client memory, and searches missed client cards silently."""
+    (tmp_path / "concepts").mkdir()
+    (tmp_path / "a-file").write_text("")
+    clients = tmp_path / given
+
+    with pytest.raises(SystemExit) as exc:
+        build_mcp(Settings(concepts_dir=str(tmp_path / "concepts"), clients_dir=str(clients)),
+                  lambda: None)
+    assert f"CLIENTS_DIR={clients} is not a directory" in str(exc.value)
 
 
 def _two_client_world(tmp_path):

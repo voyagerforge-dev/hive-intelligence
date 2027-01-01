@@ -28,6 +28,9 @@ EXPOSE 8000
 # behaviour (the retrieval profile above never reads it). OKF_DATA_DIR is no longer
 # the ledger, only non-ledger scratch, and is renamed here so a stale mount at /data/ledger
 # fails visibly rather than being silently written to.
+#
+# CLIENTS_DIR is optional, and `hive serve` refuses one that is no directory: mount the clients
+# folder at /data/clients, or set CLIENTS_DIR empty to run without client memory.
 ENV TRANSPORT=http \
     HOST=0.0.0.0 \
     PORT=8000 \

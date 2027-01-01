@@ -116,7 +116,9 @@ cryptography="$(printf '%s\n' "$installed" | sed -nE 's/^cryptography==//p')"
 echo "  no parser of another job, and cryptography $cryptography"
 
 say "6. that search server over HTTP, against the real Postgres ledger"
-export CONCEPTS_DIR=/corpus/concepts CLIENTS_DIR=/corpus/clients HOST=127.0.0.1 PORT=8000
+clients=""
+[ ! -d /corpus/clients ] || clients=/corpus/clients   # optional in a corpus; empty is off
+export CONCEPTS_DIR=/corpus/concepts CLIENTS_DIR="$clients" HOST=127.0.0.1 PORT=8000
 echo "\$ CONCEPTS_DIR=$CONCEPTS_DIR LEDGER_DSN=postgresql://hive:***@${LEDGER_DSN#*@} /tmp/light/bin/hive serve --http &"
 /tmp/light/bin/hive serve --http >/tmp/serve.log 2>&1 &
 serve_pid=$!
