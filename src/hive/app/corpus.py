@@ -40,7 +40,7 @@ def _require_apart(corpus: Corpus) -> None:
     A project's members alone may read its client folder, which holds only if no shared card or
     record can be found in it.
     """
-    clients = Path(corpus.clients_dir).resolve()
+    clients = Path(corpus.clients_dir).expanduser().resolve()
     for name, value in (("CONCEPTS_DIR", corpus.concepts_dir), ("RECORDS_DIR", corpus.records_dir)):
         if not str(value):
             continue
@@ -62,6 +62,11 @@ def app_skills(settings: Settings) -> SkillCatalog:
         raise SystemExit(f"{PREFIX}SKILLS_DIR={settings.skills_dir}: {error}") from None
 
 
+def client_folders(projects: list[dict]) -> frozenset[str]:
+    """The client folders that the members of `projects` may read: one named for each."""
+    return frozenset(project["slug"] for project in projects)
+
+
 def member_projects(store: Store, user: Identity) -> frozenset[str]:
-    """The client folders `user` may read: those named for a project they are a member of."""
-    return frozenset(project["slug"] for project in store.projects(user))
+    """The client folders `user` may read now."""
+    return client_folders(store.projects(user))

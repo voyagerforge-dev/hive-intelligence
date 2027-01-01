@@ -181,7 +181,8 @@ def test_authorization_response_names_this_server(connector):
     ("native", "http://127.0.0.1:52000/callback"), ("web", REDIRECT),
 ])
 def test_registration_accepts_either_application_type(connector, application_type, redirect):
-    """MCP clients state `application_type` when they register themselves."""
+    """Every assistant the docs support must connect, and MCP clients state `application_type`
+    when they register themselves."""
     browser, _, _ = connector
     dynamic(browser, redirect, application_type=application_type)
 

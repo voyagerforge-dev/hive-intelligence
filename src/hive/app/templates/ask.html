@@ -20,20 +20,20 @@
   {% if group.cards %}
   <section class="report-section" aria-labelledby="cards-{{ loop.index }}">
     <{{ level }} id="cards-{{ loop.index }}">Cards <span class="badge">{{ group.cards | length }}</span></{{ level }}>
-    <ul class="notes">{% for row in group.cards %}{{ card_item(row, client_of(row.id), project_names, 'h3' if current else 'h4') }}{% endfor %}</ul>
+    <ul class="notes">{% for row in group.cards %}{{ card_item(row, client_of(row.id), project_names, 'h3' if current else 'h4', show_scope=current is not none) }}{% endfor %}</ul>
   </section>
   {% endif %}
   {% if group.records %}
   <section class="report-section" aria-labelledby="records-{{ loop.index }}">
     <{{ level }} id="records-{{ loop.index }}">Records <span class="badge">{{ group.records | length }}</span></{{ level }}>
-    <ul class="notes">{% for row in group.records %}{{ record_item(row, project_names, 'h3' if current else 'h4') }}{% endfor %}</ul>
+    <ul class="notes">{% for row in group.records %}{{ record_item(row, project_names, 'h3' if current else 'h4', show_scope=current is not none) }}{% endfor %}</ul>
   </section>
   {% endif %}
   {% endfor %}
   {% if database %}
   <section class="report-section" aria-labelledby="database">
     <h2 id="database">Database objects <span class="badge">{{ database | length }}</span></h2>
-    <ul class="notes">{% for row in database %}{{ card_item(row, None, project_names, 'h3') }}{% endfor %}</ul>
+    <ul class="notes">{% for row in database %}{{ card_item(row, None, project_names, 'h3', show_scope=false, show_kind=false) }}{% endfor %}</ul>
   </section>
   {% endif %}
   {% if not database and not (groups | selectattr('cards') | list) and not (groups | selectattr('records') | list) %}

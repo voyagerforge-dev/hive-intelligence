@@ -31,7 +31,7 @@ from .backup import backup_late
 from .cards import STATE_LABELS, CardState
 from .config import Settings, timezone
 from .connector_http import ConnectorOAuth
-from .corpus import app_skills, member_projects, open_app_corpus
+from .corpus import app_skills, client_folders, open_app_corpus
 from .db import Identity, ProjectUnavailable, Store
 from .digest import MAIL_OFF, Digests, Preferences
 from .mcp_app import ConnectorGate, ReviewTransport, build_mcp, connector_app
@@ -540,7 +540,7 @@ def build_http_app(settings: Settings) -> FastAPI:
         current = next((p for p in projects if p["slug"] == project), None)
         if project is not None and current is None:
             return Response(status_code=404)
-        scope = tuple(sorted(member_projects(store, user))) if project is None else (project,)
+        scope = tuple(sorted(client_folders(projects))) if project is None else (project,)
         context: dict[str, Any] = {
             "projects": projects, "current": current,
             "prefix": f"/projects/{project}" if project else "",
@@ -561,7 +561,8 @@ def build_http_app(settings: Settings) -> FastAPI:
             return found
         user, context, scope = found
         if corpus is None:
-            return render_section(request, "knowledge", request.path_params.get("project"))
+            return shell(request, user, "section.html", section="knowledge", **context,
+                         info=SECTIONS["knowledge"])
         here = f"{context['prefix']}/knowledge"
         rows: list[dict] = []
         previous = following = problem = None
@@ -597,7 +598,8 @@ def build_http_app(settings: Settings) -> FastAPI:
         user, context, scope = found
         project = request.path_params.get("project")
         if corpus is None:
-            return render_section(request, "ask", project)
+            return shell(request, user, "section.html", section="ask", **context,
+                         info=SECTIONS["ask"])
         query = q.strip()
         groups: list[dict] = []
         database: list[dict] = []

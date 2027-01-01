@@ -123,7 +123,7 @@ def _entry(version: Version, element: Element, section: str, title: str, preview
 
 def _cells(fields: dict) -> dict[str, str]:
     """The cells of a row that still hold text, as they read with every change accepted."""
-    shown = {str(k): " ".join(_accepted(v).split()) for k, v in fields.items()}
+    shown = {str(k): _collapse_cell(_accepted("" if v is None else v)) for k, v in fields.items()}
     return {k: v for k, v in shown.items() if v}
 
 
@@ -188,7 +188,7 @@ def _is_bulk_table(version: Version) -> bool:
     return version.kind == TABLE and _table_row_count(version) > BULK_TABLE_ROWS
 
 
-def _header_names(headers: object) -> list[str]:
+def header_names(headers: object) -> list[str]:
     """Extract unique column header labels from a sheet's `record.yaml` headers list."""
     names: list[str] = []
     seen: set[str] = set()
@@ -234,7 +234,7 @@ def _bulk_table_entries(version: Version) -> Iterator[tuple]:
         sheet_name = " ".join(_accepted(sheet.get("name") or sheet.get("id") or "").split())
         if sheet_name:
             sheet_names.append(sheet_name)
-        headers = _header_names(sheet.get("headers"))
+        headers = header_names(sheet.get("headers"))
         for header in headers:
             if header not in seen_headers:
                 seen_headers.add(header)

@@ -16,11 +16,12 @@
 {% if problem %}<p class="panel note" role="alert">{{ problem }}</p>
 {% elif rows %}
 <ul class="notes">
-  {% for row in rows %}{% if show == 'records' %}{{ record_item(row, project_names) }}{% else %}{{ card_item(row, row.client, project_names) }}{% endif %}{% endfor %}
+  {% for row in rows %}{% if show == 'records' %}{{ record_item(row, project_names) }}{% else %}{{ card_item(row, row.client, project_names, show_scope=show != 'database', show_kind=show != 'database') }}{% endif %}{% endfor %}
 </ul>
 {% if previous or next %}
 <nav class="filters pagination" aria-label="Pages">
-  {% if previous %}<a href="{{ previous }}">Previous</a>{% endif %}
+  {# Database objects page by a cursor, which only leads forward: back is the first page. #}
+  {% if previous %}<a href="{{ previous }}">{{ 'First page' if show == 'database' else 'Previous' }}</a>{% endif %}
   {% if next %}<a href="{{ next }}">Next</a>{% endif %}
 </nav>
 {% endif %}

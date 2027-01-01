@@ -72,8 +72,10 @@ def has_database_objects(corpus: Corpus) -> bool:
 def record_list(corpus: Corpus, scope: Sequence[str]) -> list[dict]:
     found = {}
     for client in (None, *scope):
-        for row in records.listing(corpus.records_dir, corpus.clients_dir, client):
-            found[row["id"]] = row
+        # Shared records are read once; each project then adds only its own.
+        shared = corpus.records_dir if client is None else ""
+        for row in records.listing(shared, corpus.clients_dir, client):
+            found[row["client"], row["id"]] = row
     return sorted(found.values(), key=lambda row: (row["client"] is None, row["name"].casefold(),
                                                    row["id"]))
 
@@ -91,9 +93,12 @@ def search(corpus: Corpus, query: str, client: str | None) -> dict:
 
 
 def _words(preview: object) -> object:
-    """A table row's preview is its cells; a page shows them as words."""
+    """A preview of cells, or of a table too large to index by row, shown as words."""
     if not isinstance(preview, dict):
         return preview
+    if preview.get("summary_only"):
+        sheets = ", ".join(sheet["name"] for sheet in preview["sheets"] if sheet["name"])
+        return f"{preview['row_count']:,} rows" + (f" in {sheets}" if sheets else "")
     return " · ".join(f"{name}: {value}" for name, value in preview.items())
 
 
@@ -180,6 +185,13 @@ def record(corpus: Corpus, record_id: str, client: str | None, offset: int) -> d
                         mode="full" if whole_document else "auto", table_format="json")
     if not found.get("found"):
         return None
+    if found.get("summary_only"):
+        # The assistant's hint names the record's files; a page says what it shows instead.
+        found["hint"] = ("This table is too large to show row by row. "
+                         "Only its sheets and column names are shown.")
+        found["header_names"] = records.header_names(found.get("headers"))
+        found["sheets"] = [{**sheet, "header_names": records.header_names(sheet.get("headers"))}
+                           for sheet in found.get("sheets") or []]
     # Only a section (its title) and a sheet (its name) come with words of their own.
     part = found.get("title") or found.get("name")
     if part is None and parsed.anchor:

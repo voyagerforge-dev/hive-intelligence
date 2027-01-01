@@ -17,10 +17,12 @@ from pydantic import SecretStr
 
 from hive.app.db import Identity, Store
 from hive.app.web import build_http_app
+from hive.core.corpus import BULK_TABLE_ROWS
 from hive.serve.config import Settings as ServeSettings
 from hive.serve.mcp_app import build_mcp as build_serve_mcp
 from tests.app.test_notes import PROXY_SECRET, mcp_request
 from tests.app.test_shell import Provider
+from tests.serve.test_exact_id_and_scoped_records import _write_table_record
 
 FIXTURES = Path(__file__).parents[1] / "serve" / "fixtures"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9"
@@ -58,6 +60,19 @@ def corpus(tmp_path_factory):
     beta_note.write_text(beta_note.read_text().replace("---\n", f"---\nassets:\n- {BETA_ASSET}\n", 1))
     (root / "assets/clients/beta").mkdir(parents=True)
     (root / "assets" / BETA_ASSET).write_bytes(PNG)
+    _write_table_record(
+        root / "records/widget", "widget", "paint-rates", "v1",
+        sheets=[{"id": "rates", "cite": "widget/table/paint-rates@v1#rates", "name": "Rates",
+                 "state": "visible", "rows": 1,
+                 "headers": [{"row": 1, "columns": {"A": "Code", "B": "Rate"}}]}],
+        rows=[{"id": "widget/table/paint-rates@v1#rates.r2", "sheet": "Rates", "row": 2,
+               "kind": "field", "fields": {"Code": "PAINT_RATE_01", "Rate": None}}])
+    _write_table_record(
+        root / "records/widget", "widget", "stock-extract", "v1",
+        sheets=[{"id": "stock", "cite": "widget/table/stock-extract@v1#stock", "name": "Stock Ledger",
+                 "state": "visible", "rows": BULK_TABLE_ROWS + 1,
+                 "headers": [{"row": 1, "columns": {"A": "SKU_CATALOG_CODE"}}]}],
+        rows=[])
     return root
 
 
@@ -239,6 +254,22 @@ def test_pages_list_and_show_the_persons_own_knowledge(app):
     assert "WID_GEAR_QUEUE" in shown(browser, "/projects/alpha/ask?q=WID_GEAR_QUEUE")
 
 
+def test_record_pages_show_rows_and_large_tables_in_plain_words(app):
+    """Bug: record pages drew an empty box, printed None and named the record's own files."""
+    browser = signed_in(app, "team-alpha")
+    record = "/knowledge/record?id=" + quote("widget/table/paint-rates@v1")
+    row = shown(browser, record + quote("#rates.r2"))
+    assert "PAINT_RATE_01" in row and row.count("<table") == 1 and "None" not in row
+    assert "None" not in shown(browser, record + quote("#rates"))
+    assert "None" not in shown(browser, "/ask?q=PAINT_RATE_01")
+    large = "/knowledge/record?id=" + quote("widget/table/stock-extract@v1")
+    for page in (shown(browser, large), shown(browser, large + quote("#stock"))):
+        assert "too large to show row by row" in page and "SKU_CATALOG_CODE" in page
+        assert "record.yaml" not in page and "rows.jsonl" not in page
+    found = shown(browser, "/ask?q=SKU_CATALOG_CODE")
+    assert "10,001 rows in Stock Ledger" in found and "summary_only" not in found
+
+
 def test_database_object_and_picture_pages(app):
     browser = signed_in(app, "team-beta")
     assert "run_id" in shown(browser, "/knowledge/card?id=widget/db/tables/calibration-log")
@@ -295,9 +326,12 @@ def test_app_without_a_corpus_only_reviews(settings, projects, monkeypatch):
     ({"clients_dir": "{root}/missing"}, "HIVE_APP_CLIENTS_DIR"),
     ({"clients_dir": "{root}/concepts/widget"}, "HIVE_APP_CLIENTS_DIR overlaps HIVE_APP_CONCEPTS_DIR"),
     ({"records_dir": "{root}/clients"}, "HIVE_APP_CLIENTS_DIR overlaps HIVE_APP_RECORDS_DIR"),
+    # Bug: a folder written with ~ was compared unexpanded, so the overlap passed.
+    ({"clients_dir": "~/concepts/widget"}, "HIVE_APP_CLIENTS_DIR overlaps HIVE_APP_CONCEPTS_DIR"),
     ({"skills_dir": "{root}/missing"}, "HIVE_APP_SKILLS_DIR"),
 ])
-def test_app_refuses_to_start_on_a_wrong_folder(settings, corpus, change, named):
+def test_app_refuses_to_start_on_a_wrong_folder(settings, corpus, change, named, monkeypatch):
+    monkeypatch.setenv("HOME", str(corpus))
     change = {key: value.format(root=corpus) for key, value in change.items()}
     with pytest.raises(SystemExit) as refused:
         build_http_app(served(settings, corpus, **change))
