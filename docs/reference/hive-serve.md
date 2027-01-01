@@ -149,7 +149,6 @@ kinds of fault:
 | An approved correction | It is not attached to the card it corrects | It is not attached |
 
 A file that is not UTF-8 text has no text to give, so a request for that card by its ID fails.
-`list_concepts` with `kind` `dbobject` lists a database object whose header cannot be read by its ID.
 
 The server log names each such card once, with the reason and, for broken YAML, the line.
 `GET /healthz` keeps status `200`, because the server works, and names the shared cards:
