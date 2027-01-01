@@ -266,6 +266,8 @@ def test_record_pages_show_rows_and_large_tables_in_plain_words(app):
     for page in (shown(browser, large), shown(browser, large + quote("#stock"))):
         assert "too large to show row by row" in page and "SKU_CATALOG_CODE" in page
         assert "record.yaml" not in page and "rows.jsonl" not in page
+    assert "10,001 rows" in shown(browser, large)
+    assert "1 row<" in browser.get("/knowledge/record?id=" + quote("widget/table/paint-rates@v1")).text
     found = shown(browser, "/ask?q=SKU_CATALOG_CODE")
     assert "10,001 rows in Stock Ledger" in found and "summary_only" not in found
 

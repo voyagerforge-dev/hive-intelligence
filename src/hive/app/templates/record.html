@@ -51,7 +51,7 @@
 {% if record.sheets %}
 <section class="panel settings-panel" aria-labelledby="sheets">
   <h2 id="sheets">Sheets</h2>
-  <ul class="project-list">{% for sheet in record.sheets %}<li><a class="text-link" href="{{ here }}{{ sheet.id | urlencode }}">{{ sheet.name }}</a>{% if sheet.rows is number %} · {{ sheet.rows }} rows{% endif %}{% if sheet.header_names %}<p>Columns: {{ sheet.header_names | join(', ') }}</p>{% endif %}</li>{% endfor %}</ul>
+  <ul class="project-list">{% for sheet in record.sheets %}<li><a class="text-link" href="{{ here }}{{ sheet.id | urlencode }}">{{ sheet.name }}</a>{% if sheet.rows is number %} · {{ '{:,}'.format(sheet.rows) }} {{ 'row' if sheet.rows == 1 else 'rows' }}{% endif %}{% if sheet.header_names %}<p>Columns: {{ sheet.header_names | join(', ') }}</p>{% endif %}</li>{% endfor %}</ul>
 </section>
 {% endif %}
 {% if record.edges %}
