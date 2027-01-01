@@ -154,7 +154,8 @@ database cards and manifests, and ingest run logs. `hive ingest`, `hive dbparse`
 - Unset, these jobs write where their flags say, as for a corpus kept in Git.
 - Set, the value must name a folder that exists and is not inside a Git work tree. An empty,
   missing or wrong value refuses with a message that names `CORPUS_STORE_DIR`.
-- `hive store` needs it and refuses when it is unset.
+- `hive store` needs it and refuses when it is unset. So does `hive index build` when `--snapshot`
+  is a name and not a path.
 - No command reads it from a `.env` file, and `hive serve` and Hive App do not read it.
 
 ## Where the corpus is

@@ -2,7 +2,8 @@
 
 Local ingest CLI and stdio MCP server. Package `hive.ingest`, installed with
 `pip install "vf-hive[ingest]"`. This reference also covers the two deterministic schema/API
-parsers: [`hive apispec`](#api-specifications) and [`hive dbparse`](#database-schemas).
+parsers: [`hive apispec`](#api-specifications) and [`hive dbparse`](#database-schemas). With a
+[corpus store](corpus-store.md), both can build without `--out`.
 
 Run `hive ingest <command> --help` for exhaustive flags. For the step-by-step workflow, see
 [Building a corpus](../guides/building-a-corpus.md).
@@ -17,9 +18,8 @@ hive ingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 ```
 
 - `--jobs-dir`: job store directory (default `$XDG_STATE_HOME/hive-ingest/jobs` or
-  `~/.local/state/hive-ingest/jobs`). Empty values are refused. With a
-  [corpus store](corpus-store.md), the default is `<store>/data/ingest-runs/` and a folder outside
-  `<store>/data` is refused.
+  `~/.local/state/hive-ingest/jobs`). Empty values are refused. A [corpus store](corpus-store.md)
+  changes the default to `<store>/data/ingest-runs/` and refuses a folder outside `<store>/data`.
 - `--reader-url` / `--reader-api-key-file`: unified GPU reader service
   ([`hive-reader`](../../tooling/hive-reader/README.md)); falls back to local Docling when omitted.
   Mutually exclusive with legacy `--docling-url` / `--docling-api-key-file`.
@@ -316,9 +316,6 @@ hive apispec build --src <specs-dir> --out <concepts>/<product> --product <produ
 hive apispec check --src <specs-dir> --out <concepts>/<product> [--plugin <rules.py>]
 ```
 
-With a [corpus store](corpus-store.md), `build` and `hive ingest apispec` can omit `--out`: records
-go to `<store>/data/concepts/<product>/db/` with id prefix `<product>`. `check` still needs `--out`.
-
 - **Layout:** `--out` is the parent of `db/`, and `--id-prefix` is its id below `concepts/`. Use
   `--out concepts/<product> --id-prefix <product>` so `find_db_objects` finds the manifest and
   `get_card` loads the ids. The default prefix `<product>/api` gives ids that resolve to no file.
@@ -350,5 +347,4 @@ hive dbparse --info-schema <columns.xlsx> --out <concepts>/<product>/db \
   `information_schema`, `performance_schema`, `sys`) automatically and stamps optional
   `--snapshot` labels.
 - **Placement:** Write output under `concepts/<product>/db/` so `hive serve` indexes it in the
-  on-demand `find_db_objects` tier rather than the concept browse list. With a
-  [corpus store](corpus-store.md), omit `--out` to write `<store>/data/concepts/<product>/db/`.
+  on-demand `find_db_objects` tier rather than the concept browse list.

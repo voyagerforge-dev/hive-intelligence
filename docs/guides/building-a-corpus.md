@@ -170,6 +170,9 @@ hive apispec build --src /path/to/specs --product <product>
 hive store build                              # dated snapshot with a SHA-256 for each file
 ```
 
+To serve reviewed cards kept in Git with a snapshot,
+[build the search index from both](../reference/corpus-store.md#serve-cards-and-a-snapshot-together).
+
 With the store set, leave `--jobs-dir` and `--out` out of the commands above. Use
 `--reference "$CORPUS_STORE_DIR/data"` to reuse the decisions of earlier jobs, so Step 5 needs no
 copy. To serve records, copy them out of the job folders as the

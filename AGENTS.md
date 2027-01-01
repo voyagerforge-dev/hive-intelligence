@@ -26,12 +26,13 @@ counter-example: nothing validates it because no command reads it for the raw tr
 the curation plan or the command argument. It is a corpus-profile lookup hint, read from the
 environment, so it must be **exported** to have any effect at all. See
 [docs/reference/configuration.md](docs/reference/configuration.md), section "Where the corpus is".
-`CORPUS_STORE_DIR` names the optional store outside Git for generated files (`hive.core.store`):
-unset leaves the generators' flags as they are, and set but empty or wrong refuses. A job that
-generates corpus data takes its output folder from `hive.core.store.output_folder`.
 `__file__` arithmetic is still right for a package's own files. The folder check, the shared folder
 names and bulk limits, path containment and the MCP helpers are in `hive.core`: use them, and never
 copy one into a job.
+
+`CORPUS_STORE_DIR` names the optional store outside Git for generated files (`hive.core.store`):
+unset leaves the generators' flags as they are, and set but empty or wrong refuses. A job that
+generates corpus data takes its output folder from `hive.core.store.output_folder`.
 
 The same rule covers `examples/*.env.example`: no absolute path under anyone's home directory. Those files
 are what a new operator copies, and a dead path there is invisible until it produces nothing.
@@ -53,8 +54,8 @@ Docker image and not as a wheel (no `[project]` table; tests install `requiremen
 settings are in `hive_reader/settings.py`).
 
 Where a job has settings, its `config.py` is the authority and `examples/` holds what an operator
-copies. `hive dbparse`, `hive apispec`, `hive ingest` and `hive store` have neither: they are configured on the
-command line (and `CORPUS_STORE_DIR`; `hive ingest` also reads its Jev key from
+copies. `hive dbparse`, `hive apispec`, `hive ingest` and `hive store` have neither: they are
+configured on the command line and `CORPUS_STORE_DIR` (`hive ingest` also reads its Jev key from
 `HIVE_INGEST_TYPESAFE_API_KEY` only).
 
 The optional semantic layer speaks one model-neutral System One judgment contract, shared by

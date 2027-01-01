@@ -29,7 +29,7 @@ _ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r"}
 _UNESCAPES = {escaped: plain for plain, escaped in _ESCAPES.items()}
 
 
-def _transient(name: str) -> bool:
+def is_transient(name: str) -> bool:
     """A lock, or a file or folder that a writer has not finished."""
     return (name == ".lock" or name.startswith((".writing-", ".hive-api-"))
             or name.endswith(".writing"))
@@ -39,7 +39,7 @@ def _raise(error: OSError) -> None:
     raise error
 
 
-def _walk(root: Path, skip: Callable[[str], bool] = lambda _: False) -> Iterator[tuple[str, Path]]:
+def walk(root: Path, skip: Callable[[str], bool] = lambda _: False) -> Iterator[tuple[str, Path]]:
     """Every entry below `root` that is not a folder, by its path from `root`. A link to a
     folder is an entry: it is never followed."""
     for folder, folders, names in os.walk(root, onerror=_raise):
@@ -50,16 +50,16 @@ def _walk(root: Path, skip: Callable[[str], bool] = lambda _: False) -> Iterator
             yield path.relative_to(root).as_posix(), path
 
 
-def _plain(path: Path) -> bool:
+def plain(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
 
 
-def _digest(path: Path) -> str:
+def digest_of(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _copy(source: Path, target: Path, mode: int) -> str:
+def copy_new(source: Path, target: Path, mode: int) -> str:
     """Copy into a new file and return the SHA-256 of the bytes that were written."""
     digest = hashlib.sha256()
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -73,8 +73,8 @@ def _copy(source: Path, target: Path, mode: int) -> str:
 def _live(data: Path) -> Iterator[tuple[str, Path]]:
     if not data.is_dir():
         return
-    for name, path in _walk(data, _transient):
-        if not _plain(path):
+    for name, path in walk(data, is_transient):
+        if not plain(path):
             raise StoreError(f"{path} is a link or not a regular file, and a snapshot holds "
                              "plain files only")
         yield name, path
@@ -112,11 +112,16 @@ def read_sums(snapshot: Path) -> dict[str, str]:
     return sums
 
 
-def find(store: Path, given: str) -> Path:
+def is_path(given: str) -> bool:
+    """Whether `given` names a snapshot by its path and not by its name in the store."""
+    return os.sep in given or (os.altsep is not None and os.altsep in given)
+
+
+def find(store: Path | None, given: str) -> Path:
     """The snapshot that `given` names: one of the store by its name, or a folder by its path,
-    such as a copy on another disk."""
-    is_path = os.sep in given or (os.altsep is not None and os.altsep in given)
-    snapshot = Path(given).expanduser() if is_path else store / SNAPSHOTS / given
+    such as a copy on another disk. Only a name needs the store."""
+    snapshot = Path(given).expanduser() if store is None or is_path(given) \
+        else store / SNAPSHOTS / given
     if not given.strip() or not (snapshot / SUMS).is_file():
         raise StoreError(f"{given!r} is no snapshot: {snapshot / SUMS} is not there")
     return snapshot
@@ -133,7 +138,7 @@ def _latest(snapshots: Path) -> tuple[Path, dict[str, str]] | None:
 
 def _link(source: Path, old: Path, digest: str, target: Path) -> bool:
     """Share the file of the snapshot before when it still holds the same bytes as `source`."""
-    if not _plain(old) or _digest(source) != digest or _digest(old) != digest:
+    if not plain(old) or digest_of(source) != digest or digest_of(old) != digest:
         return False
     try:
         os.link(old, target)
@@ -160,7 +165,7 @@ def build(store: Path) -> dict[str, object]:
             if before and known and _link(source, before[0] / name, known, target):
                 sums[name] = known
             else:
-                sums[name] = _copy(source, target, 0o400)
+                sums[name] = copy_new(source, target, 0o400)
             size += target.stat().st_size
         if not sums:
             raise StoreError(f"{data} holds no file, so there is nothing to snapshot")
@@ -178,10 +183,10 @@ def verify(snapshot: Path) -> dict[str, object]:
     """Read every file of a snapshot again. `digest` is that of SHA256SUMS: two copies of one
     snapshot have the same."""
     sums = read_sums(snapshot)
-    found = dict(_walk(snapshot))
+    found = dict(walk(snapshot))
     found.pop(SUMS, None)
     changed = sorted(n for n in sums.keys() & found.keys()
-                     if not _plain(found[n]) or _digest(found[n]) != sums[n])
+                     if not plain(found[n]) or digest_of(found[n]) != sums[n])
     missing = sorted(sums.keys() - found.keys())
     unlisted = sorted(found.keys() - sums.keys())
     return {"snapshot": snapshot.name, "files": len(sums),
@@ -195,7 +200,7 @@ def compare(before: Path, after: Path | None, store: Path) -> dict[str, object]:
     Two snapshots are compared by their checksum files alone."""
     old = read_sums(before)
     if after is None:
-        new = {name: _digest(path) for name, path in _live(store / DATA)}
+        new = {name: digest_of(path) for name, path in _live(store / DATA)}
     else:
         new = read_sums(after)
     added = sorted(new.keys() - old.keys())
@@ -227,7 +232,7 @@ def restore(snapshot: Path, folder: Path) -> dict[str, object]:
         if not within(target.parent, root) or any(p.exists() and not p.is_dir() for p in between):
             taken.append(name)
         elif target.is_symlink() or target.exists():
-            if not _plain(target) or _digest(target) != digest:
+            if not plain(target) or digest_of(target) != digest:
                 taken.append(name)
         else:
             wanted.append(name)
@@ -240,7 +245,7 @@ def restore(snapshot: Path, folder: Path) -> dict[str, object]:
         for part in Path(name).parts[:-1]:
             parent /= part
             parent.mkdir(mode=0o700, exist_ok=True)
-        if _copy(snapshot / name, root / name, 0o600) != sums[name]:
+        if copy_new(snapshot / name, root / name, 0o600) != sums[name]:
             (root / name).unlink()
             raise StoreError(f"{name!r} changed while it was restored")
     return {"snapshot": snapshot.name, "folder": str(root), "restored": len(wanted),
