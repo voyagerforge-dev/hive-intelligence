@@ -1,7 +1,8 @@
 # Building a corpus
 
 Use this workflow to turn raw documents, spreadsheets, diagrams, database schemas, and API
-specifications into a reviewed OKF corpus in Git. Every new corpus uses `hive ingest` (with
+specifications into a reviewed OKF corpus in Git. Generated files can stay outside Git in a
+[corpus store](#keep-generated-files-outside-git-optional). Every new corpus uses `hive ingest` (with
 optional `hive-reader`), deterministic schema/API parsers, `hive-gen` post-promote checks, and
 the Hive App connector for human review.
 
@@ -153,6 +154,26 @@ refuses a `db/` that `hive dbparse` wrote.
 
 `hive apispec` strips and masks credentials, runs a strict round-trip verification gate, and refuses
 to publish if any key or operation is left unparsed.
+
+## Keep generated files outside Git (optional)
+
+A [corpus store](../reference/corpus-store.md) is a folder outside Git for the files
+that Hive generates. Name an existing folder and export it before you run a generator:
+
+```bash
+export CORPUS_STORE_DIR=/path/to/store
+
+hive ingest scan /path/to/raw-folder          # the job goes to the store's data/ingest-runs/
+hive ingest apispec <job-id> --product <product>
+hive dbparse --src /path/to/ddl-tree --product <product>
+hive apispec build --src /path/to/specs --product <product>
+hive store build                              # dated snapshot with a SHA-256 for each file
+```
+
+With the store set, leave `--jobs-dir` and `--out` out of the commands above. Use
+`--reference "$CORPUS_STORE_DIR/data"` to reuse the decisions of earlier jobs, so Step 5 needs no
+copy. To serve records, copy them out of the job folders as the
+[reference](../reference/corpus-store.md) describes.
 
 ## Post-promote checks and typed links
 

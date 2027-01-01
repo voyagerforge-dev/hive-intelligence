@@ -7,6 +7,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from hive.apispec.run import RunError
+from hive.core.corpus import CONCEPTS
+from hive.core.store import SETTING, output_folder
 from hive.ingest import ledger, masking
 from hive.ingest.handlers.api import ApiHandler
 from hive.ingest.jobs import JobStore
@@ -41,7 +43,7 @@ def _unchanged(root: Path, entry: ledger.Entry) -> bool:
         return hashlib.file_digest(handle, "sha256").hexdigest() == entry["sha256"]
 
 
-def run_apispec(store: JobStore, job_id: str, out: str | os.PathLike[str], product: str,
+def run_apispec(store: JobStore, job_id: str, out: str | os.PathLike[str] | None, product: str,
                 id_prefix: str | None = None,
                 plugin: str | os.PathLike[str] | None = None) -> dict[str, object]:
     """Build the API records of a job into `<out>/db` and return the counts.
@@ -50,7 +52,15 @@ def run_apispec(store: JobStore, job_id: str, out: str | os.PathLike[str], produ
     scan is refused, because the ledger would then describe another file. A file that the run
     fails on becomes unhandled in the ledger, and the job is then refused: a further run would
     publish without that file.
+
+    With a corpus store, `out` may be None: the records then go to concepts/<product> of the
+    store, and their ids start with the product so that they resolve there.
     """
+    if out is None:
+        id_prefix = product if id_prefix is None else id_prefix
+    out = output_folder(None if out is None else os.fspath(out), CONCEPTS, product, option="--out")
+    if out is None:
+        raise ApiSpecError(f"--out is required unless {SETTING} is set")
     job = store.load(job_id)
     handler = ApiHandler()
     broken = [e for e in job.entries if e.get("failed_handler") == handler.name]

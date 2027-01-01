@@ -29,7 +29,9 @@ multi-turn deep evaluation, and Skills over MCP:
   stages are [deprecated](docs/deprecated.md); `hive-author` and `hive-zendesk` are retired.
 - **Optional semantic layer:** An off-by-default System One layer reorders deterministic read
   candidates behind a calibration gate ([Calibrating the semantic layer](docs/guides/calibrating-the-semantic-layer.md)).
-- **Separate corpus repository:** This repository holds the engine only.
+- **Corpus kept apart:** This repository holds the engine only. A corpus lives in the operator's
+  own storage: a Git repository, or a [corpus store](docs/reference/corpus-store.md)
+  outside Git for generated files.
 - **Corpus tools:** [`hive corpus`](docs/reference/hive-corpus.md) checks a corpus by its own
   policy, pins and installs the engine, and writes the assistant skills from the corpus's settings.
 
@@ -121,7 +123,7 @@ Revisit when all hold:
   If you want semantic search, embed the Markdown cards in your own index
   ([Using Hive alongside RAG](docs/concepts/why-hive-over-rag.md#using-hive-alongside-rag)).
 - **No hosted or managed service:** You run the engine on your own infrastructure.
-- **No corpus hosting:** Every corpus belongs in its operator's repository.
+- **No corpus hosting:** Every corpus belongs in its operator's own storage.
 - **No built-in answer generation:** Your assistant reasons; Hive supplies verified evidence.
 - **No new distribution channels:** PyPI wheels over Trusted Publishing remain the single release
   channel ([Engine distribution](docs/architecture/engine-distribution.md)).

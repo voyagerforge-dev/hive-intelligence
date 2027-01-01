@@ -37,6 +37,8 @@ than repeating them.
   pin, and skills written from a corpus's settings.
 - [hive ingest](reference/hive-ingest.md) - CLI subcommands, MCP tools, safety rules, escalation
   ladder, plus `hive apispec` and `hive dbparse`.
+- [Corpus store](reference/corpus-store.md) - Generated files outside Git, and dated snapshots with
+  `hive store`.
 - [hive-reader](../tooling/hive-reader/README.md) - Self-hosted GPU container for document and
   picture reading.
 - [hive serve](reference/hive-serve.md) - REST routes, MCP tools, resolver rules, records, visual

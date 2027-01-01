@@ -17,7 +17,9 @@ hive ingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 ```
 
 - `--jobs-dir`: job store directory (default `$XDG_STATE_HOME/hive-ingest/jobs` or
-  `~/.local/state/hive-ingest/jobs`). Empty values are refused.
+  `~/.local/state/hive-ingest/jobs`). Empty values are refused. With a
+  [corpus store](corpus-store.md), the default is `<store>/data/ingest-runs/` and a folder outside
+  `<store>/data` is refused.
 - `--reader-url` / `--reader-api-key-file`: unified GPU reader service
   ([`hive-reader`](../../tooling/hive-reader/README.md)); falls back to local Docling when omitted.
   Mutually exclusive with legacy `--docling-url` / `--docling-api-key-file`.
@@ -57,7 +59,7 @@ hive ingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | Page extracted shapes and pictures of a job |
 | `pictures <job> [--limit N]` | List waiting pictures with their local `view` paths for transcription |
 | `transcribe <job> <file.json>` | Submit picture transcriptions from a JSON list |
-| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`). For that layout pass `--id-prefix PROD`; the default gives ids that resolve to no file |
+| `apispec <job> [--out DIR] --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`). For that layout pass `--id-prefix PROD`; the default gives ids that resolve to no file. With a [corpus store](corpus-store.md), leave both out |
 
 ### 4. Corpus gaps, placement, typed links, splits, and verification
 
@@ -314,6 +316,9 @@ hive apispec build --src <specs-dir> --out <concepts>/<product> --product <produ
 hive apispec check --src <specs-dir> --out <concepts>/<product> [--plugin <rules.py>]
 ```
 
+With a [corpus store](corpus-store.md), `build` and `hive ingest apispec` can omit `--out`: records
+go to `<store>/data/concepts/<product>/db/` with id prefix `<product>`. `check` still needs `--out`.
+
 - **Layout:** `--out` is the parent of `db/`, and `--id-prefix` is its id below `concepts/`. Use
   `--out concepts/<product> --id-prefix <product>` so `find_db_objects` finds the manifest and
   `get_card` loads the ids. The default prefix `<product>/api` gives ids that resolve to no file.
@@ -345,4 +350,5 @@ hive dbparse --info-schema <columns.xlsx> --out <concepts>/<product>/db \
   `information_schema`, `performance_schema`, `sys`) automatically and stamps optional
   `--snapshot` labels.
 - **Placement:** Write output under `concepts/<product>/db/` so `hive serve` indexes it in the
-  on-demand `find_db_objects` tier rather than the concept browse list.
+  on-demand `find_db_objects` tier rather than the concept browse list. With a
+  [corpus store](corpus-store.md), omit `--out` to write `<store>/data/concepts/<product>/db/`.

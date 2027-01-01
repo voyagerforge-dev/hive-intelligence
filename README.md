@@ -104,6 +104,7 @@ parsers.
 | [Parse API specifications](docs/reference/hive-ingest.md#api-specifications) | `pip install vf-hive` | `hive apispec` |
 | [Lint, index and export cards](docs/reference/hive-gen.md) | `pip install vf-hive` | `hive cards`, `hive index generate` |
 | [Check a corpus, pin the engine and write skills](docs/reference/hive-corpus.md) | `pip install vf-hive` | `hive corpus` |
+| [Snapshot the corpus store](docs/reference/corpus-store.md), generated files outside Git | `pip install vf-hive` | `hive store` |
 
 Releases after 0.12.0 ship as `vf-hive`. To install from a checkout, run `pip install ".[serve]"`
 at the repository root, with the extra for your job. Releases up to 0.12.0 shipped as separate

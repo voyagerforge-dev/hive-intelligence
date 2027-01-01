@@ -1230,3 +1230,18 @@ def test_the_command_line_builds_and_checks(tmp_path, capsys):
     b.write(source / "broken.json", "{")
     assert main(["build", "--src", str(source), "--out", str(out), "--product", "widgets"]) == 1
     assert "broken.json" in capsys.readouterr().err
+
+
+# Intent, from the request for a corpus store: database cards and manifests go into it.
+def test_with_a_store_build_needs_no_out_folder(tmp_path, monkeypatch, capsys):
+    (tmp_path / "store").mkdir()
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "store"))
+    source = b.folder(tmp_path / "specs")
+    assert main(["build", "--src", str(source), "--product", "widgets"]) == 0
+    concepts = tmp_path / "store/data/concepts"
+    first = manifest(concepts / "widgets")[0]
+    assert (concepts / f"{first['id']}.md").is_file()
+    assert main(["build", "--src", str(source), "--product", "widgets",
+                 "--out", str(tmp_path / "corpus")]) == 1
+    assert "CORPUS_STORE_DIR" in capsys.readouterr().err
+    assert not (tmp_path / "corpus").exists()

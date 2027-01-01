@@ -12,6 +12,7 @@ from pathlib import Path
 
 from hive.apispec.model import SpecError
 from hive.apispec.run import RunError
+from hive.core.store import INGEST_RUNS, SETTING, StoreError, output_folder
 from hive.ingest import queues
 from hive.ingest.apispec import ApiSpecError, run_apispec
 from hive.ingest.bloat.restore import restore
@@ -61,7 +62,7 @@ from hive.ingest.verify import VerifyError, format_verify_report, verify_corpus_
 REFUSALS = (JobError, LedgerGateError, RoutingError, ClaimConflictError, ScanError,
             LadderError, LadderStopped, LadderBug, ReferenceError, ConverterUnavailable,
             ExtractError, DiagramError, TranscriptionError, ApiSpecError, RunError, SpecError,
-            PlacementError, LinkBuildError, LocalMlError, VerifyError)
+            PlacementError, LinkBuildError, LocalMlError, VerifyError, StoreError)
 
 
 def default_jobs_dir() -> Path:
@@ -75,7 +76,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version",
                         version=f"hive ingest {version('vf-hive')}")
     parser.add_argument("--jobs-dir", default=None,
-                        help=f"directory that holds ingest jobs (default {default_jobs_dir()})")
+                        help=f"directory that holds ingest jobs (default with {SETTING} set: "
+                             f"its data/{INGEST_RUNS}; else {default_jobs_dir()})")
     parser.add_argument("--reader-url", default="",
                         help="URL of the unified reader service; falls back to legacy "
                              "docling-serve or local Docling")
@@ -177,7 +179,8 @@ def _parser() -> argparse.ArgumentParser:
     api = commands.add_parser(
         "apispec", help="build API records from the files the api handler claimed in a job")
     api.add_argument("job")
-    api.add_argument("--out", required=True, help="folder that receives the db/ record tier")
+    api.add_argument("--out", help=f"folder that receives the db/ record tier; required unless "
+                                   f"{SETTING} is set, which gives concepts/<product> there")
     api.add_argument("--product", required=True, help="product the specifications belong to")
     api.add_argument("--id-prefix", help="record id of --out below concepts/ (default "
                                          "<product>/api)")
@@ -440,7 +443,8 @@ def _run(args: argparse.Namespace, store: JobStore) -> dict[str, object]:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        store = JobStore(default_jobs_dir() if args.jobs_dir is None else args.jobs_dir)
+        jobs = output_folder(args.jobs_dir, INGEST_RUNS, option="--jobs-dir")
+        store = JobStore(default_jobs_dir() if jobs is None else jobs)
         if args.command == "serve":
             from hive.ingest.server import build_server
 

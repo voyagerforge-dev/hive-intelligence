@@ -6,7 +6,7 @@ LLM touches the serving path by default, and no unreviewed change reaches the co
 
 ## The mental model
 
-A Hive corpus in Git holds two complementary layers:
+A Hive corpus holds two complementary layers:
 
 - **Cards (`concepts/` and `clients/`):** Short, human-reviewed Markdown explanations of concepts,
   corrections, database objects, client memories, and client issues.
@@ -15,7 +15,9 @@ A Hive corpus in Git holds two complementary layers:
   record IDs so an assistant can read the exact source row or section on demand.
 
 External visual assets (`ASSETS_DIR`) live outside Git so binary screenshots and diagrams stay out
-of repository history while remaining inspectable through `get_asset`.
+of repository history while remaining inspectable through `get_asset`. Generated files, such as
+records and database cards, can also stay outside Git in an optional
+[corpus store](../reference/corpus-store.md) with dated snapshots.
 
 ## Seed run vs Grow run
 
@@ -86,7 +88,8 @@ drafting uses a reasoning assistant, and every draft passes human review.
 Hive separates durable knowledge from ephemeral work state, and exposes two distinct doors:
 
 - **Store 1 - Git corpus (knowledge):** Cards, records, and taxonomies live in Git. Review is a
-  pull request or Hive App approval. History is `git log`, and rollback is `git revert`.
+  pull request or Hive App approval. History is `git log`, and rollback is `git revert`. Generated
+  files in a corpus store are outside that history; its snapshots record them instead.
 - **Store 2 - Postgres ledger (work state):** `hive serve` keeps objectives, entries, and personal
   memories in Postgres (`LEDGER_DSN`), keyed by caller owner. Personal notes never enter shared
   knowledge without explicit promotion and human review.

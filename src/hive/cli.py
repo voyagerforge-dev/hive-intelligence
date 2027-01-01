@@ -29,6 +29,7 @@ JOBS = {
     "app": Job("hive.app.cli", "app", "the web app: init-db, serve, send-digests, backup, restore"),
     "ingest": Job("hive.ingest.cli", "ingest", "turn a folder of documents into corpus records"),
     "apispec": Job("hive.apispec.cli", None, "catalogue API specifications"),
+    "store": Job("hive.store.cli", None, "snapshot, verify and restore the corpus store"),
     "dbparse": Job("hive.dbparse.run", "dbparse", "turn database schemas into cards"),
 }
 

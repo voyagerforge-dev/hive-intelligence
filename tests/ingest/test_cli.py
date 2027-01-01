@@ -79,3 +79,28 @@ def test_a_run_that_needs_a_key_it_cannot_get_says_so(tmp_path, capsys, monkeypa
     assert "HIVE_INGEST_TYPESAFE_API_KEY" in err
     assert "sops exec-env <voyagerforge-infra>/secrets/voyager-desk/typesafe-hive.enc.env '<command>'" in err
     assert "pass" not in err
+
+
+# Intent, from the request for a corpus store: ingest writes its jobs, with their records
+# and run logs, into the store.
+def test_with_a_store_every_job_lives_in_it(tmp_path, monkeypatch, capsys):
+    (tmp_path / "store").mkdir()
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    b.write(tmp_path / "in" / "a.one", b.ONENOTE)
+    assert main(["scan", str(tmp_path / "in")]) == 0
+    job = json.loads(capsys.readouterr().out)["job"]
+    assert (tmp_path / "store/data/ingest-runs" / job / "ledger.jsonl").is_file()
+    assert not (tmp_path / "state").exists()
+
+    outside = str(tmp_path / "jobs")
+    assert main(["--jobs-dir", outside, "scan", str(tmp_path / "in")]) == 1
+    assert "CORPUS_STORE_DIR" in capsys.readouterr().err
+    assert not (tmp_path / "jobs").exists()
+
+
+def test_a_missing_store_refuses_by_name(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "absent"))
+    assert main(["scan", str(tmp_path)]) == 1
+    assert "CORPUS_STORE_DIR" in capsys.readouterr().err
+    assert not (tmp_path / "absent").exists()
