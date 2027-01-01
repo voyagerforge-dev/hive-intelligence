@@ -194,15 +194,20 @@ the run falls back to TF-IDF and the label reads `tfidf (fell back from <backend
 cited raw source records without modifying any file, persisting embeddings, or sending card text to
 external LLMs:
 
+Cards are read as Markdown (CommonMark with tables). Code blocks, link targets, reference
+definitions, HTML comments, tracked deletions and record citations are never read. Inline code is
+read for identifiers, but a paragraph or list item that is only code is not a claim. Sections
+headed `Related`, `Related cards`, `Citations`, `Sources`, `References`, `Links` or `See also` are
+skipped, subsections included. A finding carries the card's heading path (`card_section`), and an
+NLI or caveat finding the cited element (`source_anchor`), where there is one.
+
 - **Exact-ID Existence Gate (always on, zero ML):** Checks concrete technical identifiers on each
   card against its cited source records (case-exact, with token boundaries, relaxed only as listed
   below). Missing identifiers emit a blocking `exact_id_missing` finding (exit `1`). When a card
   mixes record citations with non-record `sources:` entries, missing identifiers downgrade to
   `warn` with `partial_sources: true` (also set on `nli_contradiction` and `nli_not_entailed`
-  warnings) instead of blocking against a partial source set. Fenced code blocks are not gated,
-  because code and configuration examples carry illustrative placeholder names; only prose,
-  lists, and tables are checked. The
-  gate relaxes exact matching in these cases:
+  warnings) instead of blocking against a partial source set. The gate relaxes exact matching in
+  these cases:
   - A structured token (one with `:`, `.`, `_` or `/`) may match across whitespace inside one
     `|`-separated table cell, because PDF export wraps long identifiers mid-word. A plain name
     gets that allowance only right after `:`, `.` or `/`. Ordinary prose lines never get it, so

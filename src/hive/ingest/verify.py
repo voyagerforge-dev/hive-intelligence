@@ -1,7 +1,10 @@
 """Read-only verification of corpus cards against their cited raw source records.
 
 Runs two complementary checks without modifying any corpus file, persisting embeddings, or sending
-card text to an external LLM (keeping private `clients/<client>/...` cards offline-safe):
+card text to an external LLM (keeping private `clients/<client>/...` cards offline-safe).
+Both read cards and records as Markdown (`hive.ingest.cardtext`): code blocks, link targets,
+comments and record citations are never read as identifiers or claims, and each finding names the
+card section and the part of the record it came from.
 
 1. Deterministic Exact-ID Existence Gate (always runs, zero ML dependencies):
    Extracts concrete technical identifiers from each card body and checks that every identifier
@@ -63,6 +66,7 @@ from hive.gen.records import (
     record_roots,
     require_shared_records,
 )
+from hive.ingest.cardtext import Block, card_blocks, record_blocks
 from hive.ingest.local_ml import NliVerifier, ResolvedVerifier
 from hive.ingest.reader import NliScore
 
@@ -82,14 +86,6 @@ _LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _FRONT_MATTER = re.compile(
     r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL
 )
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
-_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
-_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
-_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$")
-_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
-_MD_FENCE_CHARS_RE = re.compile(r"(?:\*\*|__|~~|`)+")
-_MD_STAR_EMPH_RE = re.compile(r"(?<!\w)\*([^\n*]+)\*(?!\w)")
-_MD_UNDER_EMPH_RE = re.compile(r"(?<!\w)_([^\n_]+)_(?!\w)")
 _RECORD_LIKE_REF_RE = re.compile(
     r"(?:[^/@#\s]+/)*(?:doc|mapping|table|diagram)/[^/@#\s]+(?:@\S*)?(?:#\S*)?"
 )
@@ -107,6 +103,7 @@ _TEMPLATE_PLACEHOLDER_RE = re.compile(
     r"|%[A-Za-z][A-Za-z0-9_.-]*%"
 )
 _HORIZONTAL_WS_RE = re.compile(r"[ \t]+")
+_ROW_LABEL_RE = re.compile(r"row|t\d+\.r\d+")
 _RAW_ROW_DUMP_RE = re.compile(r"^row\s*:", re.IGNORECASE)
 _ALPHA_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9'-]*")
 _TITLE_MINOR_WORDS = frozenset({
@@ -219,6 +216,22 @@ class _SourcePremise:
     record_cite: str
     text: str
     parent_text: str
+    anchor: str | None = None
+    """The part of the record the text was read from."""
+
+
+@dataclass(frozen=True)
+class _Caveat:
+    record_cite: str
+    text: str
+    anchor: str | None = None
+
+
+@dataclass(frozen=True)
+class _Claim:
+    text: str
+    section: str
+    """The card headings above the claim, outermost first."""
 
 
 @dataclass(frozen=True)
@@ -229,7 +242,7 @@ class _SourceCorpus:
     cell_text: str
     collapsed_text: str
     premises: tuple[_SourcePremise, ...]
-    caveats: tuple[tuple[str, str], ...]  # (record_cite, caveat_sentence)
+    caveats: tuple[_Caveat, ...]
 
 
 @dataclass(frozen=True)
@@ -239,6 +252,7 @@ class _PendingClaimPair:
     cited_records: tuple[str, ...]
     claim_index: int
     claim_text: str
+    claim_section: str
     premise: _SourcePremise
     partial_sources: bool = False
     unverified_sources: int = 0
@@ -252,6 +266,7 @@ class _PendingCaveatPair:
     card_id: str
     cited_records: tuple[str, ...]
     source_record: str
+    source_anchor: str | None
     caveat_text: str
     card_passage: str
     decision_id: str | None = None
@@ -448,44 +463,23 @@ def _truncate(text: str, limit: int = MAX_EXCERPT_CHARS) -> str:
     return collapsed[: limit - 3].rstrip() + "..."
 
 
-def _iter_body_lines_skipping_navigation(body: str) -> Iterator[tuple[str, bool]]:
-    """Yield `(line, in_code_fence)` from `body`, skipping Related/Citations/Sources sections."""
-    in_fence = False
-    skip_level: int | None = None
-    for raw_line in body.splitlines():
-        if _FENCE_RE.match(raw_line):
-            in_fence = not in_fence
-            yield raw_line, True
+def _card_blocks(body: str) -> Iterator[Block]:
+    """The blocks of a card that state something: no headings, and no navigation sections."""
+    for block in card_blocks(body):
+        if block.kind == "heading":
             continue
-        if in_fence:
-            yield raw_line, True
+        if any(title.casefold() in _SKIP_SECTION_TITLES for title in block.headings):
             continue
-        heading = _HEADING_RE.match(raw_line)
-        if heading:
-            level = len(heading.group(1))
-            title = _MARKDOWN_ANCHOR.sub("", heading.group(2)).strip().casefold()
-            if skip_level is not None and level <= skip_level:
-                skip_level = None
-            if title in _SKIP_SECTION_TITLES:
-                skip_level = level
-                continue
-        if skip_level is not None:
-            continue
-        yield raw_line, False
+        yield block
 
 
-def _strip_markdown_formatting(text: str) -> str:
-    """Remove inline Markdown emphasis/backticks without stripping underscores inside identifiers."""
-    cleaned = _MD_FENCE_CHARS_RE.sub("", text)
-    cleaned = _MD_STAR_EMPH_RE.sub(r"\1", cleaned)
-    return _MD_UNDER_EMPH_RE.sub(r"\1", cleaned)
+def _section(block: Block) -> str:
+    return " > ".join(block.headings)
 
 
-def _strip_record_ids_and_links(text: str) -> str:
-    """Strip markdown link targets and record citations while preserving visible claim text."""
-    without_links = _MD_LINK_RE.sub(r"\1", text)
-    without_ids = _ID.sub(" ", without_links)
-    return _UNVERSIONED_RECORD_RE.sub(" ", without_ids)
+def _strip_record_ids(text: str) -> str:
+    """Remove record citations: a citation is not a claim, and holds no identifier."""
+    return _UNVERSIONED_RECORD_RE.sub(" ", _ID.sub(" ", text))
 
 
 def _clean_source_line(line: str) -> str:
@@ -542,38 +536,24 @@ def _extract_card_identifiers(
     body: str,
     *,
     excluded_tokens: frozenset[str],
-) -> list[tuple[str, str]]:
-    """Return unique `(identifier, claim_excerpt)` pairs from a card body.
+) -> list[tuple[str, str, str]]:
+    """Return unique `(identifier, claim_excerpt, card_section)` triples from a card body.
 
-    Fenced code blocks are skipped on purpose: illustrative code and configuration examples carry
-    placeholder names that would otherwise raise false-positive blocks. Only prose, lists and
-    tables are gated.
+    Code blocks are not read: illustrative code and configuration examples carry placeholder names
+    that would otherwise raise false-positive blocks. Inline code is read, because that is where
+    cards write identifiers.
     """
     seen: set[str] = set()
-    found: list[tuple[str, str]] = []
-    for raw_line, in_fence in _iter_body_lines_skipping_navigation(body):
-        if in_fence:
-            continue
-        if _HEADING_RE.match(raw_line) or _TABLE_SEP_RE.match(raw_line):
-            continue
-        stripped = raw_line.strip()
-        if not stripped:
-            continue
-        line = _accept_tracked(raw_line)
-        line = _MARKDOWN_ANCHOR.sub("", line)
-        line = _MD_ROW_ID.sub("|", line)
-        line = _strip_record_ids_and_links(line)
-        if not line.strip():
-            continue
-        excerpt = _truncate(_strip_markdown_formatting(line))
-        scan_line = _TEMPLATE_PLACEHOLDER_RE.sub(" ", line)
-        for token in _scan_cased_identifiers(scan_line):
-            if token in seen or token in excluded_tokens:
-                continue
-            # Also skip colon-hook tails if the full hook was just emitted on the same line:
-            # we check the concrete token directly, and avoid duplicate findings per card.
-            seen.add(token)
-            found.append((token, excerpt))
+    found: list[tuple[str, str, str]] = []
+    for block in _card_blocks(body):
+        for line in block.lines:
+            scan_line = _TEMPLATE_PLACEHOLDER_RE.sub(" ", _strip_record_ids(line.source))
+            excerpt = _truncate(_strip_record_ids(line.shown))
+            for token in _scan_cased_identifiers(scan_line):
+                if token in seen or token in excluded_tokens:
+                    continue
+                seen.add(token)
+                found.append((token, excerpt, _section(block)))
     return found
 
 
@@ -625,11 +605,6 @@ def _split_sentences(text: str) -> list[str]:
     return parts
 
 
-def _parse_markdown_table_row(line: str) -> list[str]:
-    stripped = line.strip().removeprefix("|").removesuffix("|")
-    return [_strip_markdown_formatting(cell).strip() for cell in stripped.split("|")]
-
-
 def _format_table_row_sentence(headers: Sequence[str], cells: Sequence[str]) -> str:
     pairs: list[str] = []
     for idx, cell in enumerate(cells):
@@ -642,80 +617,39 @@ def _format_table_row_sentence(headers: Sequence[str], cells: Sequence[str]) -> 
     return "; ".join(pairs)
 
 
-def _extract_card_claims(body: str) -> list[str]:
-    """Split a card body into atomic factual claim strings for NLI Direction A."""
-    claims: list[str] = []
-    paragraph_lines: list[str] = []
+def _extract_card_claims(body: str) -> list[_Claim]:
+    """Split a card body into atomic factual claims for NLI Direction A.
+
+    A paragraph or list item that is only code states nothing, and a list item that is only a link
+    or a record citation points elsewhere.
+    """
+    claims: list[_Claim] = []
     table_headers: list[str] = []
-    in_table = False
+    table_number = 0
 
-    def flush_paragraph() -> None:
-        if not paragraph_lines:
-            return
-        joined = " ".join(paragraph_lines)
-        paragraph_lines.clear()
-        cleaned = _strip_markdown_formatting(_strip_record_ids_and_links(joined))
-        for sentence in _split_sentences(cleaned):
-            if _is_substantive_claim(sentence):
-                claims.append(sentence)
-
-    for raw_line, in_fence in _iter_body_lines_skipping_navigation(body):
-        if in_fence:
-            flush_paragraph()
-            in_table = False
-            table_headers = []
-            continue
-        line = _MARKDOWN_ANCHOR.sub("", _accept_tracked(raw_line))
-        stripped = line.strip()
-        if not stripped:
-            flush_paragraph()
-            in_table = False
-            table_headers = []
-            continue
-        if _HEADING_RE.match(stripped):
-            flush_paragraph()
-            in_table = False
-            table_headers = []
-            continue
-        if stripped.startswith("|") and "|" in stripped[1:]:
-            flush_paragraph()
-            if _TABLE_SEP_RE.match(stripped):
-                in_table = True
+    for block in _card_blocks(body):
+        section = _section(block)
+        if block.kind == "row":
+            # A row cites by an id of its own, as in source tables; it is not part of the claim.
+            cells = ["" if _ROW_LABEL_RE.fullmatch(c.shown) and i == 0 else c.shown
+                     for i, c in enumerate(block.cells)]
+            if block.header or block.table != table_number:
+                table_number, table_headers = block.table, cells
                 continue
-            cells = _parse_markdown_table_row(_MD_ROW_ID.sub("|", stripped))
-            if not in_table and not table_headers:
-                table_headers = cells
-                continue
-            row_text = _format_table_row_sentence(table_headers, cells)
-            row_text = _strip_record_ids_and_links(row_text).strip()
+            row_text = _strip_record_ids(_format_table_row_sentence(table_headers, cells)).strip()
             if _is_substantive_claim(row_text):
-                claims.append(row_text)
+                claims.append(_Claim(row_text, section))
             continue
 
-        in_table = False
-        table_headers = []
-
-        if _BULLET_RE.match(line):
-            flush_paragraph()
-            content = _BULLET_RE.sub("", line).strip()
-            if _is_pure_cross_link(content):
-                continue
-            cleaned = _strip_markdown_formatting(_strip_record_ids_and_links(content))
-            for sentence in _split_sentences(cleaned):
-                if _is_substantive_claim(sentence):
-                    claims.append(sentence)
+        text = " ".join(line.shown for line in block.lines).strip()
+        if block.code_only or (block.kind == "item" and (block.link_only or _ID.fullmatch(text))):
             continue
-
-        paragraph_lines.append(stripped)
-
-    flush_paragraph()
+        claims.extend(
+            _Claim(sentence, section)
+            for sentence in _split_sentences(_strip_record_ids(text))
+            if _is_substantive_claim(sentence)
+        )
     return claims
-
-
-def _is_pure_cross_link(raw_bullet: str) -> bool:
-    """True when a bullet item is only a markdown cross-link or bare record citation."""
-    candidate = raw_bullet.strip()
-    return bool(_MD_LINK_RE.fullmatch(candidate) or _ID.fullmatch(candidate))
 
 
 def _is_substantive_claim(text: str) -> bool:
@@ -764,7 +698,7 @@ def _format_row_fields(fields: Mapping[str, Any]) -> str:
 def _extract_version_content(
     version: Version,
     elements: Sequence[Element] | None = None,
-) -> tuple[list[str], list[_SourcePremise], list[tuple[str, str]]]:
+) -> tuple[list[str], list[_SourcePremise], list[_Caveat]]:
     """Return `(raw_text_chunks, micro_premises, caveats)` from one cited record version.
 
     Raw text chunks (the Exact-ID corpus) always cover the whole record. Premises and caveats cover
@@ -791,10 +725,10 @@ def _extract_version_content(
 
     chunks: list[str] = []
     premises: list[_SourcePremise] = []
-    caveats: list[tuple[str, str]] = []
+    caveats: list[_Caveat] = []
     seen_premises: set[str] = set()
 
-    def add_premise(text: str, parent: str | None = None) -> None:
+    def add_premise(text: str, parent: str | None = None, anchor: object = None) -> None:
         cleaned = " ".join(text.split())
         if len(cleaned) < 10:
             return
@@ -803,9 +737,12 @@ def _extract_version_content(
             return
         seen_premises.add(key)
         parent_clean = " ".join((parent or cleaned).split())
-        premises.append(_SourcePremise(record_cite=cite, text=cleaned, parent_text=parent_clean))
+        premises.append(_SourcePremise(
+            record_cite=cite, text=cleaned, parent_text=parent_clean,
+            anchor=str(anchor) if anchor else None,
+        ))
 
-    def mine_caveats(text: str) -> None:
+    def mine_caveats(text: str, anchor: object = None) -> None:
         for sentence in _split_sentences(text):
             cleaned = " ".join(sentence.split())
             if len(cleaned) < 20 or len(_WORD_RE.findall(cleaned.casefold())) < 4:
@@ -813,7 +750,7 @@ def _extract_version_content(
             if _RAW_ROW_DUMP_RE.match(cleaned) or _is_verbless_title_heading(cleaned):
                 continue
             if _CAVEAT_CUE_RE.search(cleaned):
-                caveats.append((cite, cleaned))
+                caveats.append(_Caveat(cite, cleaned, str(anchor) if anchor else None))
 
     if version.kind == DOC:
         for section in version.listed("sections"):
@@ -830,7 +767,7 @@ def _extract_version_content(
             if caption:
                 chunks.append(caption)
                 if in_scope(figure.get("id"), figure.get("section")):
-                    add_premise(caption)
+                    add_premise(caption, anchor=figure.get("id"))
             for item in figure.get("text") or ():
                 fig_text = _clean_source_line(str(item)).strip()
                 if fig_text:
@@ -842,77 +779,51 @@ def _extract_version_content(
         body = _clean_source_line(version.body_text)
         if body:
             chunks.append(body)
-        mined = _clean_source_line(mined_body)
-        if mined:
-            paragraph_lines: list[str] = []
-            table_headers: list[str] = []
-            table_rows_buf: list[str] = []
-            in_table = False
+        mined = _normalize_spaced_identifiers(_accept_tracked(mined_body))
+        table_headers: list[str] = []
+        table_rows: list[str] = []
+        table_number = 0
+        table_anchor: str | None = None
 
-            def flush_doc_table() -> None:
-                if not table_rows_buf:
-                    return
-                table_parent = "\n".join(table_rows_buf)[:2000]
-                for row_sentence in table_rows_buf:
-                    add_premise(row_sentence, parent=table_parent)
-                    mine_caveats(row_sentence)
-                table_rows_buf.clear()
+        def flush_table() -> None:
+            if not table_rows:
+                return
+            table_parent = "\n".join(table_rows)[:2000]
+            for row_sentence in table_rows:
+                add_premise(row_sentence, parent=table_parent, anchor=table_anchor)
+                mine_caveats(row_sentence, anchor=table_anchor)
+            table_rows.clear()
 
-            def flush_doc_para() -> None:
-                if not paragraph_lines:
-                    return
-                para = _strip_markdown_formatting(" ".join(paragraph_lines)).strip()
-                paragraph_lines.clear()
-                if not para:
-                    return
-                for micro in _split_enum_micro_premises(para):
-                    add_premise(micro, parent=para)
-                mine_caveats(para)
-
-            for raw_line in mined.splitlines():
-                stripped = raw_line.strip()
-                if not stripped or stripped.startswith(_FIGURE_OCR_PREFIXES):
-                    flush_doc_para()
-                    flush_doc_table()
-                    in_table = False
-                    table_headers = []
+        for block in record_blocks(mined):
+            if block.kind == "row":
+                cells = [cell.shown for cell in block.cells]
+                if block.header or block.table != table_number:
+                    flush_table()
+                    table_number, table_headers, table_anchor = block.table, cells, block.anchor
                     continue
-                if _HEADING_RE.match(stripped):
-                    flush_doc_para()
-                    flush_doc_table()
-                    in_table = False
-                    table_headers = []
-                    continue
-                if stripped.startswith("|") and "|" in stripped[1:]:
-                    flush_doc_para()
-                    if _TABLE_SEP_RE.match(stripped):
-                        in_table = True
-                        continue
-                    cells = _parse_markdown_table_row(stripped)
-                    if not in_table and not table_headers:
-                        table_headers = cells
-                        continue
-                    row_sentence = _format_table_row_sentence(table_headers, cells)
-                    if row_sentence:
-                        table_rows_buf.append(row_sentence)
-                    continue
+                row_sentence = _format_table_row_sentence(table_headers, cells)
+                if row_sentence:
+                    table_rows.append(row_sentence)
+                continue
+            flush_table()
+            if block.kind == "heading":
+                continue
 
-                flush_doc_table()
-                in_table = False
-                table_headers = []
-
-                if _BULLET_RE.match(raw_line):
-                    flush_doc_para()
-                    item = _strip_markdown_formatting(_BULLET_RE.sub("", raw_line)).strip()
-                    if item:
-                        for micro in _split_enum_micro_premises(item):
-                            add_premise(micro, parent=item)
-                        mine_caveats(item)
+            # A picture's OCR and a figure marker are not sentences of the document.
+            runs: list[list[str]] = [[]]
+            for line in block.lines:
+                if line.shown.strip().startswith(_FIGURE_OCR_PREFIXES):
+                    runs.append([])
+                else:
+                    runs[-1].append(line.shown.strip())
+            for run in runs:
+                paragraph = " ".join(run).strip()
+                if not paragraph:
                     continue
-                paragraph_lines.append(stripped)
-
-            flush_doc_para()
-            flush_doc_table()
+                for micro in _split_enum_micro_premises(paragraph):
+                    add_premise(micro, parent=paragraph, anchor=block.anchor)
+                mine_caveats(paragraph, anchor=block.anchor)
+        flush_table()
 
         for row in version.rows:
             fields = row.get("fields")
@@ -921,8 +832,9 @@ def _extract_version_content(
                 if row_text:
                     chunks.append(row_text)
                     if row_in_scope(row):
-                        add_premise(row_text)
-                        mine_caveats(row_text)
+                        anchor = version.anchor_of(dict(row))
+                        add_premise(row_text, anchor=anchor)
+                        mine_caveats(row_text, anchor)
 
     elif version.kind == DIAGRAM:
         for node in version.listed("nodes"):
@@ -934,8 +846,8 @@ def _extract_version_content(
             if combined:
                 chunks.append(combined)
                 if in_scope(node.get("id")):
-                    add_premise(combined)
-                    mine_caveats(combined)
+                    add_premise(combined, anchor=node.get("id"))
+                    mine_caveats(combined, node.get("id"))
         for raw_edge in version.listed("edges"):
             edge = version.edge(raw_edge)
             edge_label = _clean_source_line(str(edge.get("label") or "")).strip()
@@ -945,15 +857,15 @@ def _extract_version_content(
             if text.strip(" ->:"):
                 chunks.append(text)
                 if in_scope(raw_edge.get("id")):
-                    add_premise(text)
-                    mine_caveats(text)
+                    add_premise(text, anchor=raw_edge.get("id"))
+                    mine_caveats(text, raw_edge.get("id"))
         for lbl in version.listed("labels"):
             lbl_text = _clean_source_line(str(lbl.get("text") or "")).strip()
             if lbl_text:
                 chunks.append(lbl_text)
                 if in_scope(lbl.get("id")):
-                    add_premise(lbl_text)
-                    mine_caveats(lbl_text)
+                    add_premise(lbl_text, anchor=lbl.get("id"))
+                    mine_caveats(lbl_text, lbl.get("id"))
         for drow in version.listed("rows"):
             cells = [
                 _clean_source_line(str(cell)).strip()
@@ -964,8 +876,8 @@ def _extract_version_content(
                 joined = "; ".join(cells)
                 chunks.append(joined)
                 if in_scope(drow.get("id")):
-                    add_premise(joined)
-                    mine_caveats(joined)
+                    add_premise(joined, anchor=drow.get("id"))
+                    mine_caveats(joined, drow.get("id"))
 
     else:
         # Mapping or table sheet record.
@@ -980,16 +892,18 @@ def _extract_version_content(
                 if row_text:
                     chunks.append(row_text)
                     if row_in_scope(row):
-                        add_premise(row_text)
-                        mine_caveats(row_text)
+                        anchor = version.anchor_of(dict(row))
+                        add_premise(row_text, anchor=anchor)
+                        mine_caveats(row_text, anchor)
             for comment in row.get("comments") or ():
                 if isinstance(comment, Mapping):
                     ctext = _clean_source_line(str(comment.get("text") or "")).strip()
                     if ctext:
                         chunks.append(ctext)
                         if row_in_scope(row):
-                            add_premise(ctext)
-                            mine_caveats(ctext)
+                            anchor = version.anchor_of(dict(row))
+                            add_premise(ctext, anchor=anchor)
+                            mine_caveats(ctext, anchor)
             links = row.get("links")
             if isinstance(links, Mapping):
                 for val in links.values():
@@ -1001,8 +915,9 @@ def _extract_version_content(
             if ntext:
                 chunks.append(ntext)
                 if in_scope(version.anchor_of(note), note.get("sheet")):
-                    add_premise(ntext)
-                    mine_caveats(ntext)
+                    anchor = version.anchor_of(note)
+                    add_premise(ntext, anchor=anchor)
+                    mine_caveats(ntext, anchor)
 
     return chunks, premises, caveats
 
@@ -1013,7 +928,7 @@ def _build_source_corpus(
 ) -> _SourceCorpus:
     all_chunks: list[str] = []
     all_premises: list[_SourcePremise] = []
-    all_caveats: list[tuple[str, str]] = []
+    all_caveats: list[_Caveat] = []
     seen_caveats: set[str] = set()
     exact_tokens_cased: set[str] = set()
 
@@ -1021,11 +936,11 @@ def _build_source_corpus(
         chunks, premises, caveats = _extract_version_content(version, scopes.get(version.cite))
         all_chunks.extend(chunks)
         all_premises.extend(premises)
-        for record_cite, caveat in caveats:
-            key = caveat.casefold()
+        for caveat in caveats:
+            key = caveat.text.casefold()
             if key not in seen_caveats and len(all_caveats) < MAX_CAVEATS_PER_CARD:
                 seen_caveats.add(key)
-                all_caveats.append((record_cite, caveat))
+                all_caveats.append(caveat)
 
     normalized_lines: list[str] = []
     cell_segments: list[str] = []
@@ -1245,12 +1160,16 @@ def check_enum_default_guardrail(
 
 
 def _extract_card_passages(body: str) -> list[str]:
-    """Build concise card passages for matching raw source caveats."""
+    """Build concise card passages for matching raw source caveats.
+
+    A card with no claim still has to be matched against the caveats, so it gives its prose, or
+    else all it holds.
+    """
     claims = _extract_card_claims(body)
     if claims:
-        return claims
-    cleaned = _strip_markdown_formatting(_strip_record_ids_and_links(_accept_tracked(body)))
-    collapsed = " ".join(cleaned.split())
+        return [claim.text for claim in claims]
+    prose = " ".join(line.shown for block in _card_blocks(body) for line in block.lines)
+    collapsed = " ".join(_strip_record_ids(prose if prose.strip() else body).split())
     return [collapsed[:MAX_PREMISE_CHARS]] if collapsed else []
 
 
@@ -1258,15 +1177,9 @@ def _match_card_passage_for_caveat(
     caveat: str,
     card_passages: Sequence[str],
     passage_index: _Bm25Index,
-    body: str,
 ) -> str:
-    if not card_passages:
-        cleaned = _strip_markdown_formatting(_strip_record_ids_and_links(_accept_tracked(body)))
-        return " ".join(cleaned.split())[:MAX_PREMISE_CHARS]
     ranked = _rank_texts(caveat, passage_index, top_k=2)
-    chosen = [card_passages[idx] for idx, _ in ranked]
-    joined = " ".join(chosen)
-    return joined[:MAX_PREMISE_CHARS]
+    return " ".join(card_passages[idx] for idx, _ in ranked)[:MAX_PREMISE_CHARS]
 
 
 # -- Main verification entry point ---------------------------------------------------------------
@@ -1303,6 +1216,19 @@ def _require_shared_records(root: Path, resolved_records: Path | None) -> None:
 def _with_decision(finding: dict[str, Any], decision_id: str | None) -> dict[str, Any]:
     if decision_id is not None:
         finding["decision_id"] = decision_id
+    return finding
+
+
+def _with_origin(
+    finding: dict[str, Any],
+    *,
+    card_section: str = "",
+    source: tuple[str, str | None] | None = None,
+) -> dict[str, Any]:
+    if card_section:
+        finding["card_section"] = card_section
+    if source is not None and source[1] is not None:
+        finding["source_anchor"] = f"{source[0]}#{source[1]}"
     return finding
 
 
@@ -1459,7 +1385,7 @@ def verify_targets(
             excluded.add(rid.record)
             excluded.add(rid.name)
 
-        for token, excerpt in _extract_card_identifiers(
+        for token, excerpt, section in _extract_card_identifiers(
             target.body, excluded_tokens=frozenset(excluded)
         ):
             if not _identifier_exists_in_source(token, source):
@@ -1482,6 +1408,7 @@ def verify_targets(
                 }
                 if has_partial_sources:
                     exact_finding["partial_sources"] = True
+                _with_origin(exact_finding, card_section=section)
                 findings.append(_with_decision(exact_finding, target.decision_id))
 
         # Queue Check 2 NLI pairs when a verifier is active.
@@ -1489,7 +1416,7 @@ def verify_targets(
             premise_index = _build_bm25_index([p.text for p in source.premises])
             claims = _extract_card_claims(target.body)
             for claim_idx, claim in enumerate(claims):
-                ranked = _rank_texts(claim, premise_index, top_k=TOP_PREMISES_PER_CLAIM)
+                ranked = _rank_texts(claim.text, premise_index, top_k=TOP_PREMISES_PER_CLAIM)
                 top_premise = source.premises[ranked[0][0]]
                 claim_sources[(target_index, claim_idx)] = top_premise
                 for prem_idx, _ in ranked:
@@ -1499,7 +1426,8 @@ def verify_targets(
                             card_id=target.card_id,
                             cited_records=source.cited_cites,
                             claim_index=claim_idx,
-                            claim_text=claim,
+                            claim_text=claim.text,
+                            claim_section=claim.section,
                             premise=source.premises[prem_idx],
                             partial_sources=has_partial_sources,
                             unverified_sources=unverified_total,
@@ -1511,19 +1439,19 @@ def verify_targets(
             if source.caveats:
                 card_passages = _extract_card_passages(target.body)
                 passage_index = _build_bm25_index(card_passages)
-                for record_cite, caveat in source.caveats:
-                    matched_passage = _match_card_passage_for_caveat(
-                        caveat, card_passages, passage_index, target.body
-                    )
-                    if matched_passage:
+                for caveat in source.caveats:
+                    if card_passages:
                         pending_caveats.append(
                             _PendingCaveatPair(
                                 target_index=target_index,
                                 card_id=target.card_id,
                                 cited_records=source.cited_cites,
-                                source_record=record_cite,
-                                caveat_text=caveat,
-                                card_passage=matched_passage,
+                                source_record=caveat.record_cite,
+                                source_anchor=caveat.anchor,
+                                caveat_text=caveat.text,
+                                card_passage=_match_card_passage_for_caveat(
+                                    caveat.text, card_passages, passage_index
+                                ),
                                 decision_id=target.decision_id,
                             )
                         )
@@ -1602,6 +1530,11 @@ def verify_targets(
                         }
                         if sample.hybrid_card:
                             contradiction_finding["partial_sources"] = True
+                        _with_origin(
+                            contradiction_finding,
+                            card_section=sample.claim_section,
+                            source=(best_con_item.premise.record_cite, best_con_item.premise.anchor),
+                        )
                         findings.append(_with_decision(contradiction_finding, sample.decision_id))
                 else:
                     # 2-class binary backend: NEVER emit a blocking nli_contradiction.
@@ -1625,6 +1558,11 @@ def verify_targets(
                         }
                         if sample.partial_sources:
                             not_entailed_finding["partial_sources"] = True
+                        _with_origin(
+                            not_entailed_finding,
+                            card_section=sample.claim_section,
+                            source=(best_ent_item.premise.record_cite, best_ent_item.premise.anchor),
+                        )
                         findings.append(_with_decision(not_entailed_finding, sample.decision_id))
 
                 # Targeted enum-default guardrail (catches swapped enum defaults that NLI misses).
@@ -1635,7 +1573,7 @@ def verify_targets(
                     for enum_tok, siblings, mod_name in check_enum_default_guardrail(
                         sample.claim_text, guard_premise.parent_text
                     ):
-                        findings.append(_with_decision({
+                        findings.append(_with_decision(_with_origin({
                             "severity": "warn",
                             "kind": "enum_default_check",
                             "card_id": card_id,
@@ -1651,13 +1589,15 @@ def verify_targets(
                                 f"source {guard_premise.record_cite} lists sibling enum(s) "
                                 f"{', '.join(siblings)} without binding {mod_name!r} to {enum_tok!r}"
                             ),
-                        }, sample.decision_id))
+                        }, card_section=sample.claim_section,
+                           source=(guard_premise.record_cite, guard_premise.anchor)),
+                            sample.decision_id))
 
             # Direction B: Dropped-caveat warnings (NEVER blocking).
             for caveat_item, score in zip(pending_caveats, caveat_scores, strict=True):
                 is_three_class = score.contradiction is not None
                 if score.entailment < DROPPED_CAVEAT_THRESHOLD:
-                    findings.append(_with_decision({
+                    findings.append(_with_decision(_with_origin({
                         "severity": "warn",
                         "kind": "dropped_caveat",
                         "card_id": caveat_item.card_id,
@@ -1671,7 +1611,8 @@ def verify_targets(
                             f"Caveat from {caveat_item.source_record} may be omitted on card "
                             f"{caveat_item.card_id!r} (entailment={score.entailment:.2f})"
                         ),
-                    }, caveat_item.decision_id))
+                    }, source=(caveat_item.source_record, caveat_item.source_anchor)),
+                        caveat_item.decision_id))
 
     counts_by_kind = {kind: 0 for kind in _FINDING_KINDS}
     blocking_count = 0
