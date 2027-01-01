@@ -180,7 +180,8 @@ def register_retrieval(mcp: MCPServer, corpus: Corpus, *, semantic: SemanticLaye
                             product: str | None = None) -> list[dict]:
         """List selectable OKF cards, lean (id + title, no description). Optionally scope by
         `product`, or by `client` to include that client's memory. For a topic or subject
-        question, prefer `find_concepts` - listing the whole catalogue is large."""
+        question, prefer `find_concepts` - listing the whole catalogue is large. Replaced and
+        retired cards are left out."""
         await admit(ctx, client)
         return await run_sync(tools.list_concepts, cdir, cldir, client=client, product=product,
                                prebuilt=prebuilt)
@@ -202,6 +203,7 @@ def register_retrieval(mcp: MCPServer, corpus: Corpus, *, semantic: SemanticLaye
         search that client's current memory and issue cards alongside the shared ones.
         Pass `as_of` as YYYY-MM-DD to search that client's notes current on that date.
         Each hit includes the stored `status` and the note's `since` and `until` dates.
+        Replaced and retired cards, shared or the client's, are not returned.
 
         Returns a plain list of hits on a keyless deployment. When the optional semantic layer
         is configured it returns `{"hits": [...], "ranking": "jev"|"deterministic_fallback",
@@ -226,7 +228,8 @@ def register_retrieval(mcp: MCPServer, corpus: Corpus, *, semantic: SemanticLaye
     @mcp.tool(**read_only("Get Card"))
     @track_tool("get_card")
     async def get_card(card_id: str, ctx: Context) -> str:
-        """Return the full markdown of one OKF card (concept or client memory) by id. Strictly
+        """Return the full markdown of one OKF card (concept or client memory) by id. A replaced
+        or retired card ends with a line that names the current card to read instead. Strictly
         text-only; when ASSETS_DIR is configured and the card links to available visual assets,
         appends a plain-text notice listing those asset ids for inspection with `get_asset`. When
         RECORDS_DIR (or client records under CLIENTS_DIR) is configured and the card cites
@@ -236,7 +239,8 @@ def register_retrieval(mcp: MCPServer, corpus: Corpus, *, semantic: SemanticLaye
         if not may_read(await allowed(ctx), card_id):
             return tools.no_card(card_id)
         return await run_sync(
-            tools.get_card_text, cdir, card_id, cldir, assets_dir=adir, records_dir=rdir
+            tools.get_card_text, cdir, card_id, cldir, assets_dir=adir, records_dir=rdir,
+            prebuilt=prebuilt
         )
 
     @mcp.tool(**read_only("Resolve Card Bundle"))
@@ -249,6 +253,8 @@ def register_retrieval(mcp: MCPServer, corpus: Corpus, *, semantic: SemanticLaye
         query: str | None = None,
     ) -> dict:
         """Load cards by id plus cross-linked neighbours in the selected client context.
+        Links to replaced or retired cards are not followed; one asked for by id comes back with
+        a line that names the current card to read instead.
         Optionally pass `query` to rank each card's outgoing links under bundle limits."""
         await admit(ctx, client)
         return await run_sync(

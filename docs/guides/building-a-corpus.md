@@ -228,9 +228,12 @@ write unreviewed agent notes straight into Git.
 2. **Client memories:** When an engineer discovers a site-specific deviation, save a private note
    in `hive serve` with `remember`, mark it with `promote`, and file the reviewed client memory
    draft through Hive App. Published client cards land under `clients/<client>/memory/`.
-3. **Superseding:** When a correction or memory is replaced, publish the newer card with
-   `supersedes: <old-card-id>` and set the old card to `status: superseded`. Keep the old file in
-   Git for history; `hive cards corrections-lint` and `hive cards memory-lint` validate the chain.
+3. **Superseding:** When a card is replaced, publish the newer card with
+   `supersedes: <old-card-id>` and set the old card to `status: superseded`. Keep the old file
+   in Git: `hive serve` leaves it out of search, and
+   [sends a reader of the old ID to the new card](../reference/hive-serve.md#replaced-and-retired-cards).
+   For corrections and memories, `hive cards corrections-lint` and `hive cards memory-lint`
+   validate the chain.
 4. **Source drift:** Run `hive cards citation-lint` after every Grow run. Any `SOURCE CHANGED` line
    tells reviewers which existing cards cite an element whose newer record version changed.
 

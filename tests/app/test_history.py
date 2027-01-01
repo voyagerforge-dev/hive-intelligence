@@ -283,7 +283,7 @@ def test_the_export_holds_current_cards_and_search_reads_them(hive, settings, tm
         "Fold", "Fold twice.", kind="correction", extra="corrects: paper-craft/nowhere\n")}])
     assert not (folder / "concepts/paper-craft/corrections/fold.md").exists()
     publish([{"card_id": "paper-craft/glue", "retire": True}])
-    # The search server returns any concept it can read, so a retired one leaves the export.
+    # An earlier search server returns any concept it can read, so a retired one leaves the export.
     assert not (folder / "concepts/paper-craft/glue.md").exists()
 
     found = find_concepts(folder / "concepts", "folding tolerance glue smear", folder / "clients",

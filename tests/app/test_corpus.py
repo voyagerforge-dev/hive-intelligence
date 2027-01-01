@@ -15,11 +15,13 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from hive.app import browse
 from hive.app.db import Identity, Store
 from hive.app.web import build_http_app
 from hive.core.corpus import BULK_TABLE_ROWS
 from hive.serve.config import Settings as ServeSettings
 from hive.serve.mcp_app import build_mcp as build_serve_mcp
+from hive.serve.retrieval import Corpus
 from tests.app.test_notes import PROXY_SECRET, mcp_request
 from tests.app.test_shell import Provider
 from tests.serve.test_exact_id_and_scoped_records import _write_table_record
@@ -351,3 +353,17 @@ def test_corpus_skills_are_served_beside_the_apps(settings, corpus, projects, tm
     note(tmp_path / "review" / "SKILL.md", "name: review\ndescription: A second review skill.\n", "Text.")
     with pytest.raises(SystemExit, match="HIVE_APP_SKILLS_DIR"):
         build_http_app(settings)
+
+
+def test_the_pages_leave_out_a_retired_shared_card_and_its_own_page_says_why(tmp_path):
+    """The pages must not list a card that search no longer returns (the rule of hive serve)."""
+    concepts = tmp_path / "concepts"
+    note(concepts / "widget/calibrate.md", "title: Calibrate\nstatus: approved\n", "Turn the dial.")
+    note(concepts / "widget/shim.md", "title: Use a shim\nstatus: retired\n", "Add a shim.")
+    shared = Corpus(concepts_dir=concepts, clients_dir="", records_dir="", assets_dir=None,
+                    prebuilt=None, max_cards=8, max_chars=40_000)
+
+    assert [card["id"] for card in browse.cards(shared, [])] == ["widget/calibrate"]
+    assert browse.card(shared, "widget/shim", None)["notice"] == (
+        "This card is replaced or retired. Search no longer returns it.")
+    assert browse.card(shared, "widget/calibrate", None)["notice"] is None

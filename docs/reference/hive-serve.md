@@ -38,7 +38,7 @@ Six routes, serving **shared `concepts/` only**. REST never loads `CLIENTS_DIR` 
 | `GET /metrics` | Prometheus exposition (unauthenticated; keep internal) |
 | `GET /concepts` | Lean shared index (`id`, `title`, `product`, `type`) excluding `db/` and `corrections/` |
 | `GET /find_concepts?q=...` | Ranked metadata hits (no card bodies); empty or stopword-only queries return `[]` |
-| `GET /card/{card_id}` | Full Markdown of one shared card (`{"id", "markdown"}`) |
+| `GET /card/{card_id}` | Full Markdown of one shared card (`{"id", "markdown"}`), with the same [line on a replaced or retired card](#replaced-and-retired-cards) as `get_card` |
 | `POST /resolve` | Bundle of requested `ids`, linked neighbours (`depth`, default `1`), and approved corrections |
 
 ## MCP tools
@@ -61,9 +61,9 @@ the signed-in person's projects limit every call, so `client` only selects among
 
 | Tool | Declared hint | Purpose |
 |---|---|---|
-| `list_concepts` | read-only | Lean index (`id`, `title`, `product`, `type`), optional `product` or `client` filter |
+| `list_concepts` | read-only | Lean index (`id`, `title`, `product`, `type`), optional `product` or `client` filter; leaves out [replaced and retired cards](#replaced-and-retired-cards) |
 | `find_concepts` | read-only | BM25F + exact-ID search (plus optional System One reorder when keyed) |
-| `get_card` | read-only | Full Markdown of one card by ID; appends in-scope source-record and asset notices |
+| `get_card` | read-only | Full Markdown of one card by ID; appends in-scope source-record and asset notices, and names the current card when this one was replaced |
 | `resolve` | read-only | Bundle of cards, linked neighbours (`depth=1`), and attached approved corrections |
 | `find_db_objects` | read-only | Search the on-demand `concepts/<product>/db/` tier by object name or fragment |
 | `find_records` | read-only | Keyword search over verbatim extracted source records (`RECORDS_DIR` and client records) |
@@ -105,8 +105,28 @@ All ten ledger tools derive `owner` from `IDENTITY_HEADER` (never a tool paramet
 - **Automatic correction attachment:** Every `correction` card with `status: approved` whose
   `corrects:` matches a card in the bundle is attached automatically and named in `corrections`.
   Draft or superseded corrections are ignored.
+- **Replaced and retired neighbours:** A link to a card that is
+  [replaced or retired](#replaced-and-retired-cards) is not followed.
 - **Trust boundary reminder:** `client` is caller-selected retrieval context, not access control.
   See [Identity, and what it is not](../guides/serving-cards.md#identity-and-what-it-is-not).
+
+### Replaced and retired cards
+
+One rule (`src/hive/serve/lifecycle.py`) decides for shared cards and project notes alike. A card with
+`status: superseded` or `status: retired` is no longer current, unless its `until` date is still to
+come: a card whose replacement starts tomorrow is current today.
+
+| Request | What it gives |
+|---|---|
+| `find_concepts`, `list_concepts`, a link that `resolve` follows | The card is left out |
+| `get_card`, `GET /card/{card_id}`, an ID given to `resolve` | The card, then one line that says it is no longer current and which card to read instead |
+
+The line names the current card whose `supersedes:` leads to this one, through any card that was
+replaced in turn, or says that there is none. For a shared card only shared cards are named: the
+reader may not be in the project whose card replaces it there.
+
+Keep the old file in Git with its new status. A deleted file answers `No card found`, which names no
+replacement.
 
 ## Search
 
@@ -122,7 +142,9 @@ over the scoped candidate set with zero model calls:
   Cited-record propagation runs only when the query contains exact identifiers and indexes only
   the records cited by the scoped candidate cards.
 - **Date and status filtering:** Skips project notes in `draft`/`pending` status or outside their
-  `since` (inclusive) / `until` (exclusive) date bounds.
+  `since` (inclusive) / `until` (exclusive) date bounds, and every
+  [replaced or retired card](#replaced-and-retired-cards). The dates and any other status of a
+  shared concept card are not read.
 - **Stopwords:** Queries made solely of English function words return `[]`.
 
 ## Records

@@ -53,10 +53,9 @@ def build_rest_router(settings, semantic=None, prebuilt=None) -> APIRouter:
 
     @router.get("/card/{card_id:path}")
     def card(card_id: str) -> dict:
-        text = get_card(cdir, card_id)
-        if text is None:
+        if get_card(cdir, card_id) is None:
             raise HTTPException(status_code=404, detail=f"no card '{card_id}'")
-        return {"id": card_id, "markdown": text}
+        return {"id": card_id, "markdown": tools.get_card_text(cdir, card_id, prebuilt=prebuilt)}
 
     @router.post("/resolve")
     def resolve(req: ResolveRequest) -> dict:
