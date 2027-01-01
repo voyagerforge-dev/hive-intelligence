@@ -15,6 +15,9 @@ from importlib.machinery import ModuleSpec
 from types import CodeType, ModuleType
 from typing import cast
 
+# Old modules that did not move along with their package, and where each one is now.
+_MOVED = {"hivegen.corpus": "hive.core.corpus"}
+
 
 class _Renamed(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def __init__(self, old: str, new: str) -> None:
@@ -57,4 +60,11 @@ def alias(old: str, new: str) -> None:
     warnings.warn(f"{old} is now {new}, in the vf-hive distribution.", DeprecationWarning,
                   stacklevel=3)
     sys.meta_path.insert(0, _Renamed(old, new))
-    sys.modules[old] = importlib.import_module(new)
+    package = sys.modules[old] = importlib.import_module(new)
+    for gone, now in _MOVED.items():
+        parent, _, leaf = gone.rpartition(".")
+        if parent == old:
+            # Registered here, not by the finder: for `from hivegen import corpus` the import
+            # system looks for `hive.gen.corpus`, a name the finder does not answer.
+            sys.modules[gone] = importlib.import_module(now)
+            setattr(package, leaf, sys.modules[gone])

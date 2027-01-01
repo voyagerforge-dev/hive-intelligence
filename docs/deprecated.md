@@ -36,6 +36,10 @@ commands working. An old import emits a `DeprecationWarning`. An old command run
 
 The `local-docling` and `local-ml` extras of `vf-hive-ingest` are extras of `vf-hive` now.
 
+Shared code moved to `hive.core`. `hivegen.corpus` is `hive.core.corpus` now, and the old import
+still works. The constant `hiveserve.records.MAX_INDEXED_TABLE_ROWS` is
+`hive.core.corpus.BULK_TABLE_ROWS` now. Its old name is gone, so change any code that imports it.
+
 To move a deployment:
 
 1. Replace every `vf-hive-*` pin with one `vf-hive` pin in the same change, with the extras you
