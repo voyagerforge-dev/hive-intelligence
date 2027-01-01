@@ -89,3 +89,29 @@ def test_one_value_the_checks_cannot_use_does_not_stop_the_run(monkeypatch, line
 
     assert findings(current, edits, None, PROJECT)["errors"] == [
         f"{OWN}/new: the checks cannot read its header"]
+
+
+def test_a_link_to_a_card_with_a_broken_header_says_so_and_not_that_nothing_is_there():
+    """A correction of a card whose header cannot be read was reported as pointing to nothing."""
+    broken = "---\ntype: concept\ntitle: [\n---\n\nInvented.\n"
+    current = {"paper/fold": broken, "paper/corrections/old": broken, f"{OWN}/bin": broken,
+               "paper/corrections/before": card("correction", "corrects: paper/fold\n")}
+    edits = {
+        "paper/corrections/new": card("correction", "corrects: paper/fold\nsupersedes: [paper/corrections/old]\n"),
+        "paper/corrections/none": card("correction", "corrects: paper/nowhere\n"),
+        # A shared card's check does not tell that a project has a card.
+        "paper/corrections/private": card("correction", f"corrects: {OWN}/bin\n"),
+        f"{OWN}/new": card("memory", f"related: [paper/fold]\nsupersedes: [{OWN}/bin]\n"),
+    }
+
+    assert findings(current, edits, None, PROJECT, complete=True)["errors"] == [
+        f"{OWN}/new: the header of link target 'paper/fold' cannot be read",
+        f"{OWN}/new: the header of superseded card '{OWN}/bin' cannot be read",
+        "paper/corrections/new: the header of corrects target 'paper/fold' cannot be read",
+        "paper/corrections/new: the header of superseded card 'paper/corrections/old' cannot be read",
+        "paper/corrections/none: dangling corrects target 'paper/nowhere'",
+        f"paper/corrections/private: dangling corrects target '{OWN}/bin'",
+    ]
+    repaired = edits | {"paper/fold": card("concept")}
+    assert "paper/corrections/new: the header of corrects target 'paper/fold' cannot be read" not in (
+        findings(current, repaired, None, PROJECT, complete=True)["errors"])

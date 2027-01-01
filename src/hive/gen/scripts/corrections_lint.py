@@ -19,8 +19,9 @@ def _fm(p):
     return yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
 
 
-def lint(concepts_dir, known=MappingProxyType({})):
-    """`known.get(id)` gives the header of a card that exists outside `concepts_dir`, else None."""
+def lint(concepts_dir, known=MappingProxyType({}), unreadable=frozenset()):
+    """`known.get(id)` gives the header of a card that exists outside `concepts_dir`, else None.
+    `unreadable` holds the ids of cards that exist, but whose header the caller could not read."""
     concepts_dir = str(concepts_dir)
     cards = {}  # id -> fm
     for p in glob.glob(f"{concepts_dir}/**/*.md", recursive=True):
@@ -38,17 +39,24 @@ def lint(concepts_dir, known=MappingProxyType({})):
             return None
         return cards[card_id] if card_id in cards else known.get(card_id)
 
+    def broken(card_id):
+        return isinstance(card_id, str) and card_id in unreadable
+
     for cid, fm in corrections.items():
         errors.extend(validate_link_entries(fm.get("links"), label=cid)[1])
         tgt = fm.get("corrects")
         target = header(tgt)
-        if target is None or target.get("type") == "correction":
+        if broken(tgt):
+            errors.append(f"{cid}: the header of corrects target '{tgt}' cannot be read")
+        elif target is None or target.get("type") == "correction":
             errors.append(f"{cid}: dangling corrects target '{tgt}'")
         sup = fm.get("supersedes") or []
         if isinstance(sup, str):
             sup = [sup]
         for sid in sup:
-            if (header(sid) or {}).get("type") != "correction":
+            if broken(sid):
+                errors.append(f"{cid}: the header of superseded card '{sid}' cannot be read")
+            elif (header(sid) or {}).get("type") != "correction":
                 errors.append(f"{cid}: supersedes unknown correction '{sid}'")
             elif fm.get("status") == "approved":
                 superseded_targets.add(sid)

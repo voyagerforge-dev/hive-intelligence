@@ -81,9 +81,9 @@ def _usable(card_id: str, header: object) -> bool:
         and all(isinstance(header.get(field), Hashable) for field in ("client", "product")))
 
 
-def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
+def _write(root: Path, cards: Mapping[str, str | None]) -> set[str]:
     """Write each card the checks can read; return the ids of those they cannot."""
-    unreadable = []
+    unreadable = set()
     for card_id, content in cards.items():
         if content is None:
             continue
@@ -94,7 +94,7 @@ def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
             if not _usable(card_id, header):
                 raise ValueError
         except (yaml.YAMLError, ValueError):
-            unreadable.append(card_id)
+            unreadable.add(card_id)
             continue
         path = root / corpus_path(card_id)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -102,9 +102,11 @@ def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
     return unreadable
 
 
-def _run(root: Path, shared: Served, own: Served) -> tuple[set[str], set[str]]:
-    errors, warnings = corrections_lint.lint(root / "concepts", shared)
-    memory_errors, candidates = memory_lint.lint(root / "clients", root / "concepts", own)
+def _run(root: Path, shared: Served, own: Served, unreadable: set[str]) -> tuple[set[str], set[str]]:
+    # A correction is of a shared card, so to that check a project's card is never there.
+    errors, warnings = corrections_lint.lint(
+        root / "concepts", shared, {card_id for card_id in unreadable if client_of_id(card_id) is None})
+    memory_errors, candidates = memory_lint.lint(root / "clients", root / "concepts", own, unreadable)
     conflicts = {f"possible conflict: {first} and {second}" for first, second in candidates}
     # Lint messages name files, so the temporary folder must not reach a reviewer.
     return ({item.replace(f"{root}/", "") for item in [*errors, *memory_errors]},
@@ -133,12 +135,12 @@ def findings(current: Mapping[str, str | None], edits: Mapping[str, str | None],
         root = Path(work)
         for folder in ("concepts", "clients"):
             (root / folder).mkdir()
-        _write(root, current)
-        errors, warnings = _run(root, shared, own)
+        before = _write(root, current)
+        errors, warnings = _run(root, shared, own, before)
         for card_id, content in edits.items():
             if content is None:
                 (root / corpus_path(card_id)).unlink(missing_ok=True)
         unreadable = _write(root, edits)
-        after_errors, after_warnings = _run(root, shared, own)
+        after_errors, after_warnings = _run(root, shared, own, before - edits.keys() | unreadable)
     after_errors |= {f"{card_id}: the checks cannot read its header" for card_id in unreadable}
     return {"errors": sorted(after_errors - errors), "warnings": sorted(after_warnings - warnings)}
