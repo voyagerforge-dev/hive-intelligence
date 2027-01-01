@@ -76,5 +76,5 @@ def test_lint_names_a_card_it_cannot_read_and_goes_on(tmp_path, capsys):
 
 def test_lint_reads_a_header_as_the_server_does(tmp_path):
     """Three dashes inside a title do not end the header."""
-    _w(tmp_path / "widgets" / "c.md", type="concept", title="Inbound --- outbound")
+    (tmp_path / "c.md").write_text('---\ntitle: "Inbound --- outbound"\n---\n\nbody\n')
     assert mod.lint(tmp_path) == ([], [])
