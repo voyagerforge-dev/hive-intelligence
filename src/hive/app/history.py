@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Sequence
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from difflib import unified_diff
 from typing import Any
 
@@ -36,14 +36,12 @@ def record(conn: Connection[Any], card_id: str, content: str | None, *, changed_
            origin: str, approvals: Sequence[dict] = (), summary: str = "",
            published_at: datetime | None = None) -> bool:
     """Add one version. False when this origin already recorded the card."""
-    # Every writer holds LOCK, so two of them never take the same number.
     return conn.execute(
         """INSERT INTO hive_app.card_versions
-             (card_id, number, client, content, changed_by, approvals, published_at, source, origin, summary)
-           VALUES (%s, (SELECT COALESCE(max(number), 0) + 1 FROM hive_app.card_versions WHERE card_id=%s),
-                   %s, %s, %s, %s, COALESCE(%s, clock_timestamp()), %s, %s, %s)
+             (card_id, client, content, changed_by, approvals, published_at, source, origin, summary)
+           VALUES (%s, %s, %s, %s, %s, COALESCE(%s, clock_timestamp()), %s, %s, %s)
            ON CONFLICT (card_id, origin) DO NOTHING""",
-        (card_id, card_id, client_of_id(card_id), content, changed_by, Jsonb(list(approvals)),
+        (card_id, client_of_id(card_id), content, changed_by, Jsonb(list(approvals)),
          published_at, source, origin, summary)).rowcount == 1
 
 
@@ -79,13 +77,24 @@ def diff(old: str | None, new: str | None, old_label: str, new_label: str) -> st
 
 
 def _versions(conn: Connection[DictRow], card_id: str) -> list[DictRow]:
-    """Newest first. RLS leaves a client card's rows out for anyone outside its project."""
-    rows = conn.execute("""SELECT number, content, changed_by, approvals, published_at, source, summary
-            FROM hive_app.card_versions WHERE card_id=%s ORDER BY published_at DESC, version_id DESC""",
-                        (card_id,)).fetchall()
+    """Newest first. RLS leaves a client card's rows out for anyone outside its project.
+
+    A version is numbered by its place in time, not by when Hive recorded it: an import can add
+    history that is older than what Hive already holds.
+    """
+    rows = conn.execute("""SELECT row_number() OVER (ORDER BY published_at, version_id) AS number,
+                   content, changed_by, approvals, published_at, source, summary
+            FROM hive_app.card_versions WHERE card_id=%s ORDER BY number DESC""", (card_id,)).fetchall()
     if not rows:
         raise ValueError(NOT_FOUND)
     return rows
+
+
+def version(conn: Connection[DictRow], card_id: str, number: int) -> DictRow:
+    found = next((row for row in _versions(conn, card_id) if row["number"] == number), None)
+    if found is None:
+        raise ValueError(NOT_FOUND)
+    return found
 
 
 def recorded(conn: Connection[DictRow], card_id: str) -> bool:
@@ -111,12 +120,9 @@ def versions(store: Store, user: Identity, card_id: str) -> list[dict]:
             for index, row in enumerate(rows)]
 
 
-def content(store: Store, user: Identity, card_id: str, version: int) -> str:
+def content(store: Store, user: Identity, card_id: str, number: int) -> str:
     with store.scope(user) as conn:
-        for row in _versions(conn, card_id):
-            if row["number"] == version:
-                return shown(row["content"])
-    raise ValueError(NOT_FOUND)
+        return shown(version(conn, card_id, number)["content"])
 
 
 def compare(store: Store, user: Identity, card_id: str, old: int, new: int) -> str:
@@ -155,5 +161,8 @@ def backfill(conn: Connection[Any]) -> None:
             except ValueError:
                 continue
             until = datetime.combine(row["until"], time(), UTC) if row["until"] else at
-            record(conn, row["published_id"], ended, published_at=max(at, until),
+            # Strictly later: an import puts Git's form of the published card at that card's time,
+            # which must stay before its end.
+            record(conn, row["published_id"], ended,
+                   published_at=max(at + timedelta(microseconds=1), until),
                    origin=f"ended-{row['id']}", **details)

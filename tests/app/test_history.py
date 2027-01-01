@@ -19,14 +19,15 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from hive.app import changes, export, git_import
+from hive.app import changes, corpus_checks, export, git_import, history
 from hive.app.cli import propose
 from hive.app.db import Identity, Store, initialize
 from hive.app.publication import Export, GitHub, Outbox, ReviewWorker
 from hive.app.web import build_http_app
 from hive.serve.tools import find_concepts
-from tests.app.test_notes import tool
+from tests.app.test_notes import PROXY_SECRET, tool
 from tests.app.test_review import REVIEWER, decide, elapsed, file, open_card, publish_all
+from tests.app.test_shell import Provider
 
 pytest_plugins = ["tests.app.test_notes"]
 
@@ -35,13 +36,13 @@ MEMORY = "clients/cobalt-kites/memory/ribbon-bin"
 CONCEPT = "paper-craft/folding-tolerance"
 
 
-def concept(title, text, *, status="approved", extra=""):
-    return (f"---\ntitle: {title}\ndescription: An invented observation.\nstatus: {status}\n{extra}"
-            f"---\n\n{text}\n")
+def concept(title, text, *, kind="concept", status="approved", extra=""):
+    return (f"---\ntype: {kind}\ntitle: {title}\ndescription: An invented observation.\n"
+            f"status: {status}\n{extra}---\n\n{text}\n")
 
 
 def memory(title, text, *, extra=""):
-    return concept(title, text, extra=f"type: memory\nclient: cobalt-kites\n{extra}")
+    return concept(title, text, kind="memory", extra=f"client: cobalt-kites\n{extra}")
 
 
 def propose_change(client, edits, *, title="Update the practice cards", **caller):
@@ -183,7 +184,7 @@ def test_the_corrections_and_memory_checks_run_before_publishing(hive):
     # A correction of nothing, and a memory that replaces one but leaves it approved.
     bad = propose_change(client, [
         {"card_id": "paper-craft/corrections/angle", "content": concept(
-            "Angle", "Fold at a right angle.", extra="type: correction\n")},
+            "Angle", "Fold at a right angle.", kind="correction")},
         {"card_id": MEMORY, "content": memory("Bin", "Use the blue bin.",
                                               extra=f"since: 2025-01-01\nsupersedes: [{old}]\n")},
     ])["id"]
@@ -221,6 +222,46 @@ def test_a_change_cannot_reach_another_projects_cards(hive):
     assert "only its own" in reply["error"]
 
 
+def test_a_change_to_shared_cards_needs_a_persons_level_one_approval(hive):
+    client, database, store, outbox = hive
+    change = propose_change(client, [{"card_id": CONCEPT, "content": concept("Folding", "Fold.")}])["id"]
+    approve(client, change)
+    with psycopg.connect(database[0]) as owner:
+        owner.execute("UPDATE hive_app.approval_decisions SET confirmation=NULL")
+    publish_all(database, store, outbox)
+    assert history_of_error(client, CONCEPT)
+    assert open_card(client, change)["publication_error"] == "Shared cards require a person's level 1 approval."
+
+
+def test_a_change_writes_only_cards_that_search_can_return(hive):
+    client = hive[0]
+    for card_id, content, reason in (
+        ("clients/cobalt-kites/memory/index", memory("Index", "Invented."), "index pages and logs"),
+        ("paper-craft/log", concept("Log", "Invented."), "index pages and logs"),
+        ("paper-craft/glue", concept("Glue", "Invented.", kind="reference"), "set type: concept"),
+    ):
+        reply = propose_change(client, [{"card_id": card_id, "content": content}])
+        assert reason in reply["error"], card_id
+
+
+def test_the_checks_do_not_hold_the_review_queue(hive, monkeypatch):
+    client, database, store, outbox = hive
+    held = []
+    checks = corpus_checks.findings
+
+    def probe(*args, **kwargs):
+        with psycopg.connect(database[0]) as other:
+            [free] = other.execute("SELECT pg_try_advisory_xact_lock(%s)", (history.LOCK,)).fetchone()
+        held.append(not free)
+        return checks(*args, **kwargs)
+
+    monkeypatch.setattr(corpus_checks, "findings", probe)
+    # Opening the card to approve it checks once, and publishing it checks once.
+    publish_change(client, database, store, outbox,
+                   [{"card_id": CONCEPT, "content": concept("Folding", "Fold.")}])
+    assert held == [False, False]
+
+
 def test_the_export_holds_current_cards_and_search_reads_them(hive, settings, tmp_path):
     client, database, store, _ = hive
     folder = tmp_path / "cards"
@@ -237,6 +278,10 @@ def test_the_export_holds_current_cards_and_search_reads_them(hive, settings, tm
              {"card_id": "paper-craft/glue", "content": concept("Glue smear", "Wipe glue early.")},
              {"card_id": MEMORY, "content": memory("Ribbon bin", "Use the blue bin.", extra="since: 2025-01-01\n")}])
     assert (folder / "clients/cobalt-kites/memory/ribbon-bin.md").is_file()
+    # A correction of no card: without a served corpus only an export can tell.
+    publish([{"card_id": "paper-craft/corrections/fold", "content": concept(
+        "Fold", "Fold twice.", kind="correction", extra="corrects: paper-craft/nowhere\n")}])
+    assert not (folder / "concepts/paper-craft/corrections/fold.md").exists()
     publish([{"card_id": "paper-craft/glue", "retire": True}])
     # The search server returns any concept it can read, so a retired one leaves the export.
     assert not (folder / "concepts/paper-craft/glue.md").exists()
@@ -342,7 +387,8 @@ def test_import_adds_only_what_differs_from_a_publication_hive_made(hive, tmp_pa
     repo = tmp_path / "corpus"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
-    commit(repo, {"README.md": "Invented corpus.\n"}, "Start", day="01")
+    older = concept("Folding", "Fold within three units.")
+    commit(repo, {f"concepts/{CONCEPT}.md": older}, "Start", day="01")
 
     def published(text):
         change = publish_change(client, database, store, outbox,
@@ -356,12 +402,22 @@ def test_import_adds_only_what_differs_from_a_publication_hive_made(hive, tmp_pa
     git(repo, "switch", "-q", "main")
     git(repo, "merge", "-q", "--no-ff", f"hive-review/{job}", "-m",
         f"Merge pull request #4 from sample/hive-review/{job}", day="03")
-    assert git_import.import_git(store, repo).versions == 0
+    # Only the older card is new, and versions are numbered by when they were published.
+    assert git_import.import_git(store, repo).versions == 1
+    assert [row["version"] for row in history_of(client, CONCEPT)] == [2, 1]
+    assert read(client, CONCEPT, 1) == older
+    assert "two units" in read(client, CONCEPT, 2)
+
+    # A later commit stays current although it is dated before Hive recorded its publication.
+    reworded = written.replace("two units", "two small units")
+    commit(repo, {f"concepts/{CONCEPT}.md": reworded}, "Reword by hand", day="04")
+    assert git_import.import_git(store, repo).versions == 1
+    assert read(client, CONCEPT, history_of(client, CONCEPT)[0]["version"]) == reworded
 
     # Someone edits Hive's next pull request, then squashes it.
     job, written = published("Fold within one unit.")
     edited = written.replace("one unit", "half a unit")
-    commit(repo, {f"concepts/{CONCEPT}.md": edited}, f"Hive review {job} (#5)", day="04")
+    commit(repo, {f"concepts/{CONCEPT}.md": edited}, f"Hive review {job} (#5)", day="05")
     assert git_import.import_git(store, repo).versions == 1
     assert read(client, CONCEPT, history_of(client, CONCEPT)[0]["version"]) == edited
 
@@ -379,6 +435,33 @@ def test_cards_published_before_history_existed_get_their_first_version(hive, se
     [version] = history_of(client, f"clients/cobalt-kites/memory/note-{note}")
     assert [a["name"] for a in version["approvals"]] == ["Ribbon Reviewer"]
     assert "blue bin" in read(client, f"clients/cobalt-kites/memory/note-{note}", version["version"])
+
+
+def test_an_import_keeps_a_card_replaced_before_history_existed_replaced(hive, settings, tmp_path):
+    client, database, store, outbox = hive
+    old = file(client, "Put the practice ribbon in the blue bin.")
+    approve(client, old)
+    publish_all(database, store, outbox)
+    card_id = f"clients/cobalt-kites/memory/note-{old}"
+    new = file(client, "Put the practice ribbon in the green bin.")
+    assert "decision_id" in decide(client, new, open_card(client, new), action="approve_and_replace",
+                                   replaces=old)
+    publish_all(database, store, outbox)
+    with psycopg.connect(database[0]) as owner:
+        owner.execute("DELETE FROM hive_app.card_versions")
+        role = database[1].split("user=")[1].split()[0]
+    initialize(database[0], role)
+
+    repo = tmp_path / "corpus"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    [job] = [job for job in outbox.iterdir() if job.name.endswith(old)]
+    # Git holds only the first publication, as someone edited it before merging.
+    edited = (job / f"{card_id}.md").read_text().replace("blue bin", "blue tin")
+    commit(repo, {f"{card_id}.md": edited}, f"Hive review {job.name}", day="01")
+    assert git_import.import_git(store, repo).versions == 1
+    assert "status: superseded" in read(client, card_id, history_of(client, card_id)[0]["version"])
+    assert "blue tin" in read(client, card_id, 2)
 
 
 def test_web_pages_show_history_and_differences_to_members_only(connector, database, settings, tmp_path):
@@ -420,6 +503,9 @@ def test_a_folder_of_edited_cards_is_filed_as_one_change(hive, settings, tmp_pat
     folder = tmp_path / "edited"
     export.export(store, folder)
     (folder / "concepts/paper-craft/glue.md").write_text(concept("Glue", "Wipe at once."))
+    # An export holds every project's cards; this person may not see that project's history.
+    (folder / "clients/plum-robots/memory").mkdir(parents=True)
+    (folder / "clients/plum-robots/memory/arm.md").write_text(memory("Arm", "Invented."))
     store.see_proxy_person(MEMBER)
     card_id, count = propose(store, settings, Namespace(
         folder=folder, project="cobalt-kites", title="Glue", reason="Invented.",
@@ -429,7 +515,46 @@ def test_a_folder_of_edited_cards_is_filed_as_one_change(hive, settings, tmp_pat
     assert edit["card_id"] == "paper-craft/glue"
     export.export(store, tmp_path / "clean")
     with pytest.raises(ValueError, match="reads the same"):
-        changes.differing(store, MEMBER, tmp_path / "clean")
+        changes.differing(store, MEMBER, "cobalt-kites", tmp_path / "clean")
+
+
+def export_app(settings, served, monkeypatch, **update):
+    """A second app over the same database, publishing to an export folder."""
+    settings = settings.model_copy(update={"publication_export": served, **update})
+    provider = Provider(settings, monkeypatch)
+    return TestClient(build_http_app(settings), base_url=settings.public_origin, follow_redirects=False), provider
+
+
+def test_history_pages_link_a_card_page_only_when_there_is_one(hive, settings, tmp_path, monkeypatch):
+    client, database, store, outbox = hive
+    for text in ("Use the blue bin.", "Use the green bin."):
+        publish_change(client, database, store, outbox,
+                       [{"card_id": MEMORY, "content": memory("Ribbon bin", text)}])
+    publish_change(client, database, store, outbox, [{"card_id": CONCEPT, "content": concept("Folding", "Fold.")}])
+    publish_change(client, database, store, outbox, [{"card_id": CONCEPT, "retire": True}])
+    served = tmp_path / "served"
+    web, provider = export_app(settings, served, monkeypatch, concepts_dir=str(served / "concepts"),
+                               clients_dir=str(served / "clients"))
+    with web:
+        provider.sign_in(web, ["sample-kites"])
+        card_page = 'href="/projects/cobalt-kites/knowledge/card?id=clients/cobalt-kites/memory/ribbon-bin"'
+        for path, extra in (("history", {}), ("compare", {"from": 1, "to": 2})):
+            # The workspace route: the card has its page in its own project.
+            page = web.get(f"/knowledge/card/{path}", params={"id": MEMORY, **extra}).text
+            assert card_page in page and "Search does not return" not in page, path
+            page = web.get(f"/knowledge/card/{path}", params={"id": CONCEPT, **extra}).text
+            assert ">Card</a>" not in page, path
+
+
+def test_a_reviewer_of_an_export_only_app_sees_a_dangling_link(hive, settings, tmp_path, monkeypatch):
+    client = hive[0]
+    change = propose_change(client, [{"card_id": MEMORY, "content": memory(
+        "Ribbon bin", "Use the blue bin.", extra="since: 2025-01-01\nrelated: [paper-craft/nowhere]\n")}])["id"]
+    web, _ = export_app(settings, tmp_path / "served", monkeypatch,
+                        connector_proxy_secret=type(settings.session_secret)(PROXY_SECRET))
+    with web:
+        assert open_card(web, change)["card_content_corpus_checks"]["errors"] == [
+            f"{MEMORY}: dangling link target 'paper-craft/nowhere'"]
 
 
 def repository(files):

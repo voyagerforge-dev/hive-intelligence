@@ -18,8 +18,10 @@ from . import history
 from .db import Identity, Store
 from .review_checks import corpus_path
 
+# The publication job that Hive's commit names, and that its versions record as their origin.
+JOB = re.compile(r"[0-9a-f]{32}-[0-9a-f]{32}")
 # The subject of a merge commit that GitHub writes for a pull request Hive opened.
-HIVE_MERGE = re.compile(r"Merge pull request #[1-9][0-9]* from \S+/hive-review/[0-9a-f]{32}-([0-9a-f]{32})")
+HIVE_MERGE = re.compile(r"Merge pull request #[1-9][0-9]* from \S+/hive-review/" + JOB.pattern)
 
 
 @dataclass
@@ -141,7 +143,7 @@ def import_git(store: Store, root: Path) -> Imported:
         with store.scope(Identity("", ())) as conn:
             history.writing(conn)
             # A publication Hive made itself already has its version, with its approvals.
-            reviewed = {(row["card_id"], row["origin"].rpartition("-")[2]): row for row in conn.execute(
+            reviewed = {(row["card_id"], row["origin"]): row for row in conn.execute(
                 "SELECT card_id, origin, content, published_at FROM hive_app.card_versions "
                 "WHERE source='review'")}
             published = {row["card_id"]: row["at"] for row in conn.execute(
@@ -153,6 +155,7 @@ def import_git(store: Store, root: Path) -> Imported:
                 for path, blob in commit.files:
                     present.add(path) if blob else present.discard(path)
                 hive = HIVE_COMMIT.fullmatch(commit.subject) or HIVE_MERGE.fullmatch(commit.subject)
+                job = JOB.search(hive[0]) if hive else None
                 for path, blob in commit.files:
                     card_id = _card_id(path, concepts, clients, present)
                     if card_id is None:
@@ -167,16 +170,19 @@ def import_git(store: Store, root: Path) -> Imported:
                     except ValueError:  # Also UnicodeDecodeError.
                         skipped.add(path)
                         continue
-                    own = reviewed.get((card_id, hive[1])) if hive else None
-                    if own and own["content"] == content:
-                        continue
+                    own = reviewed.get((card_id, job[0])) if job else None
+                    if own:
+                        # What Git holds from this commit on follows what Hive recorded for it,
+                        # even where the commit dates run the other way.
+                        published[card_id] = max(published.get(card_id, own["published_at"]),
+                                                 own["published_at"])
+                        if own["content"] == content:
+                            continue
                     if content is None and card_id not in standing:
                         continue  # Nothing of this card was read, so there is nothing to delete.
                     standing.add(card_id) if content is not None else standing.discard(card_id)
-                    # Commit dates can run backwards, and the newest commit must stay current. An
-                    # edit made to Hive's pull request also follows what Hive recorded for it.
-                    at = max(commit.at, published.get(card_id, commit.at),
-                             own["published_at"] if own else commit.at)
+                    # Commit dates can run backwards, and the newest commit must stay current.
+                    at = max(commit.at, published.get(card_id, commit.at))
                     published[card_id] = at
                     result.versions += history.record(
                         conn, card_id, content, changed_by=commit.author, source="import",

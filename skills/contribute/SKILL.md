@@ -40,7 +40,7 @@ The card uses `client` for the project slug and `description` for the summary. I
 Use this when the person wants to edit, restore or retire cards that are already published. It files one change for review; its cards publish together or not at all.
 
 1. **Identify each card.** Use its exact ID. Read the current text with `card_history(card_id, version: <current version>)`. Use `compare_card_versions` when the person asks what changed.
-2. **Prepare the edits.** Give each card its whole new file as `content`, or `restore_version` with a version from `card_history`, or `retire: true` when the card should end without a replacement. Keep the header of a card and change only what the person asked. The privacy rules above apply.
+2. **Prepare the edits.** Give each card its whole new file as `content`, or `restore_version` with a version from `card_history`, or `retire: true` when the card should end without a replacement. Keep the header of a card and change only what the person asked. A shared card declares `type: concept`, or `type: correction` in a `corrections` folder. The privacy rules above apply.
 3. **Show every edit and why, then ask “Is that right?”** If anything changes, show it again and ask again.
 4. **File only after yes.** Call `propose_change(project, title, reason, edits)`. Report the returned link. A filed change is **Needs review**; nothing is published.
 

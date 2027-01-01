@@ -5,10 +5,10 @@
 {% set here = prefix ~ '/knowledge/card/compare?id=' ~ (card_id | urlencode) %}
 {% block content %}
 <div class="page-heading">
-  <p class="breadcrumb"><a href="{{ prefix }}/knowledge">Knowledge</a> / {% if listed %}<a href="{{ prefix }}/knowledge/card?id={{ card_id | urlencode }}">Card</a> / {% endif %}History</p>
+  <p class="breadcrumb"><a href="{{ prefix }}/knowledge">Knowledge</a> / {% if card_page is not none %}<a href="{{ card_page }}/knowledge/card?id={{ card_id | urlencode }}">Card</a> / {% endif %}History</p>
   <h1>{{ title }}</h1>
   <p class="card-id">{{ card_id }}</p>
-  {% if not listed %}<p>Search does not return this card now. Its versions stay here.</p>{% endif %}
+  {% if card_page is none %}<p>Search does not return this card now. Its versions stay here.</p>{% endif %}
 </div>
 {% if versions | length > 1 %}
 <form class="panel settings-panel compare-form" action="{{ prefix }}/knowledge/card/compare" method="get">

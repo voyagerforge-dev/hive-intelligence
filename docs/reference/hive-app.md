@@ -241,7 +241,9 @@ version; it goes through review like any other edit.
 File a change with the `propose_change` tool, or edit the files of an export and run
 `hive app propose-change`. The project's approval route applies, and a reviewer decides the change
 with `decide`, not in a batch. A change may edit shared cards and the client cards of its own project
-only. A change that removes a file is not supported: retire the card.
+only, and `propose-change` reads no other project's folder. A shared card declares `type: concept`, or
+`type: correction` in a `corrections` folder. A change that removes a file is not supported: retire
+the card.
 
 Publication stops, and the change waits for a new decision, when:
 
@@ -310,6 +312,8 @@ corpus: `concepts/` and `clients/`, or the folders that `corpus-manifest.yaml` n
 
 - A second run adds only new commits.
 - A commit that deleted a card records the deletion, so the card is not exported.
+- Versions are numbered in order of time. An import that adds history older than a version that
+  Hive App already holds renumbers that version.
 - The import prints each card file that it cannot read as UTF-8 text.
 - Imported versions have no approval record.
 

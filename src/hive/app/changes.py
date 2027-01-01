@@ -44,12 +44,12 @@ class Edit(BaseModel):
 def _check_id(card_id: str, project: str) -> None:
     corpus_path(card_id)  # Refuses ids that are not paths below the corpus folders.
     parts = card_id.split("/")
-    if parts[0] == "clients":
-        if client_card_type(parts[1:]) is None or parts[1] != project:
-            raise ValueError(f"{card_id}: a change for {project} may edit only its own memory "
-                             f"and issue cards, and shared cards.")
-    elif "db" in parts[:-1] or parts[-1] in ("index", "log"):
+    # Search and the export skip index and log files, so a card by that name would never be seen.
+    if parts[-1] in ("index", "log") or (parts[0] != "clients" and "db" in parts[:-1]):
         raise ValueError(f"{card_id}: database cards, index pages and logs are not reviewed cards.")
+    if parts[0] == "clients" and (client_card_type(parts[1:]) is None or parts[1] != project):
+        raise ValueError(f"{card_id}: a change for {project} may edit only its own memory "
+                         f"and issue cards, and shared cards.")
 
 
 def _check_content(card_id: str, content: str, project: str, current: str | None) -> None:
@@ -86,10 +86,9 @@ def _check_content(card_id: str, content: str, project: str, current: str | None
         if header.get("type", kind) != kind or header.get("client") != project:
             refuse(f"set client: {project} and type: {kind}, which its folder states.")
     else:
-        correction = "corrections" in parts[:-1]
-        kind = header.get("type", "concept")
-        if correction != (kind == "correction") or kind in ("memory", "issue", "dbobject"):
-            refuse("a correction lives in a corrections folder, and other shared cards do not.")
+        kind = "correction" if "corrections" in parts[:-1] else "concept"
+        if header.get("type") != kind:
+            refuse(f"set type: {kind}. Corrections, and only they, live in a corrections folder.")
         if "client" in header:
             refuse("a shared card names no client.")
     if "submitted_by" in header:
@@ -145,11 +144,10 @@ def file_change(store: Store, user: Identity, *, project: str, title: str, reaso
                     raise ValueError(f"{edit.card_id}: {history.NOT_FOUND}")
                 content, label = _retired(edit.card_id, before, today), "Retired"
             elif edit.restore_version is not None:
-                found = conn.execute("SELECT content FROM hive_app.card_versions "
-                                     "WHERE card_id=%s AND number=%s",
-                                     (edit.card_id, edit.restore_version)).fetchone()
-                if found is None:
-                    raise ValueError(f"{edit.card_id}: {history.NOT_FOUND}")
+                try:
+                    found = history.version(conn, edit.card_id, edit.restore_version)
+                except ValueError as error:
+                    raise ValueError(f"{edit.card_id}: {error}") from None
                 if found["content"] is None:
                     raise ValueError(f"{edit.card_id}: that version records a deletion.")
                 content, label = found["content"], f"Restored version {edit.restore_version}"
@@ -183,20 +181,21 @@ def file_change(store: Store, user: Identity, *, project: str, title: str, reaso
     return change_id
 
 
-def differing(store: Store, user: Identity, folder: Path) -> list[Edit]:
-    """The new and changed card files of a folder laid out as an export. Missing files are
-    left alone: retire a card by saying so."""
+def differing(store: Store, user: Identity, project: str, folder: Path) -> list[Edit]:
+    """The new and changed card files of a folder laid out as an export: the shared cards and
+    `project`'s own. Another project's files are not read, since this user may not see their
+    history. Missing files are left alone: retire a card by saying so."""
     if not folder.is_dir():
         raise ValueError(f"{folder} is not a folder.")
     found = {}
-    for top in (CONCEPTS, CLIENTS):
-        for path in sorted((folder / top).rglob("*.md")):
+    for top, below in ((CONCEPTS, folder / CONCEPTS), (CLIENTS, folder / CLIENTS / project)):
+        for path in sorted(below.rglob("*.md")):
             if path.is_symlink() or path.name in ("index.md", "log.md") or not within(path, folder.resolve()):
                 continue
             name = path.relative_to(folder if top == CLIENTS else folder / top).with_suffix("")
             found[name.as_posix()] = path.read_text(encoding="utf-8")
     if not found:
-        raise ValueError(f"{folder} holds no card files below {CONCEPTS}/ or {CLIENTS}/.")
+        raise ValueError(f"{folder} holds no card files below {CONCEPTS}/ or {CLIENTS}/{project}/.")
     with store.scope(user) as conn:
         current = history.latest(conn, list(found))
     edits = [Edit(card_id=card_id, content=content) for card_id, content in found.items()

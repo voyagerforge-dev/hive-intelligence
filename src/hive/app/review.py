@@ -81,9 +81,11 @@ def current(conn: Connection[DictRow], project: str, card_id: str) -> DictRow | 
 
 
 class Review:
-    def __init__(self, store: Store, secret: str, notes_link: str, corpus: Corpus | None = None):
+    def __init__(self, store: Store, secret: str, notes_link: str, corpus: Corpus | None = None,
+                 complete_history: bool = False):
         self.store = store
         self.corpus = corpus
+        self.complete_history = complete_history
         self.key = sha256(b"hive-review-version\x00" + secret.encode()).digest()
         self.notes_link = notes_link
 
@@ -353,6 +355,7 @@ class Review:
         return list(people.values())
 
     def card(self, user: Identity, card_id: str, offset: int = 0) -> dict:
+        checks = None
         with self._scope(user) as conn:
             now = clock(conn)
             row, peers = self._card(conn, user, card_id)
@@ -386,7 +389,7 @@ class Review:
             if row["proposed_type"] == "change":
                 reply["card_content_change"] = changes.page(conn, row, offset)
             if not blind and (edits := self._edits(conn, row, target, now)):
-                reply["card_content_corpus_checks"] = corpus_checks.findings(conn, edits, self.corpus)
+                checks = corpus_checks.snapshot(conn, row["project_slug"]), edits, row["project_slug"]
             if output:
                 reply["card_content_checker_output"] = output
             if target and not target["blind_kind"]:
@@ -395,7 +398,11 @@ class Review:
                     {"card_id": r["id"], "card_content": r["body"], "card_content_submitter": r["display_author"],
                      "since": r["since"], "state": r["status"]} for r in (row, target)
                 ]
-            return reply
+        if checks:
+            current_cards, edits, project = checks
+            reply["card_content_corpus_checks"] = corpus_checks.findings(
+                current_cards, edits, self.corpus, project, self.complete_history)
+        return reply
 
     @staticmethod
     def _edits(conn: Connection[DictRow], row: DictRow, target: DictRow | None,

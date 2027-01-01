@@ -638,11 +638,11 @@ def build_http_app(settings: Settings) -> FastAPI:
         found = reader(request)
         if isinstance(found, Response):
             return found
-        user, context, _ = found
+        user, context, scope = found
         card = browse.card(corpus, card_id, request.path_params.get("project")) if corpus else None
         if card is None:
             # A retired card leaves the exported corpus, but its old links must still explain it.
-            if isinstance(versioned(request, card_id), Response):
+            if versions_of(user, scope, card_id) is None:
                 return Response(status_code=404)
             return RedirectResponse(f"{request.url.path}/history?{request.url.query}", status_code=303)
         with store.scope(user) as conn:
@@ -650,18 +650,29 @@ def build_http_app(settings: Settings) -> FastAPI:
         return shell(request, user, "card.html", section="knowledge", **context, card=card,
                      has_history=has_history)
 
-    def versioned(request: Request, card_id: str) -> tuple[Identity, dict[str, Any], list[dict]] | Response:
+    def versions_of(user: Identity, scope: tuple[str, ...], card_id: str) -> list[dict] | None:
         """A card's versions, for a reader whose scope may open the card."""
+        if "\x00" in card_id or not may_read(scope, card_id):
+            return None
+        try:
+            return history.versions(store, user, card_id)
+        except ValueError:
+            return None
+
+    def versioned(request: Request, card_id: str) -> tuple[Identity, dict[str, Any], list[dict]] | Response:
+        """What a history page needs: the reader, the versions and the card's page if search returns it."""
         found = reader(request)
         if isinstance(found, Response):
             return found
         user, context, scope = found
-        if "\x00" in card_id or not may_read(scope, card_id):
+        versions = versions_of(user, scope, card_id)
+        if versions is None:
             return Response(status_code=404)
-        try:
-            return user, context, history.versions(store, user, card_id)
-        except ValueError:
-            return Response(status_code=404)
+        client = client_of_id(card_id)
+        # A client card has its page in its own project, also when reached from the workspace.
+        listed = corpus and browse.card(corpus, card_id, client)
+        context["card_page"] = (f"/projects/{client}" if client else context["prefix"]) if listed else None
+        return user, context, versions
 
     @app.get("/knowledge/card/history")
     @app.get("/projects/{project}/knowledge/card/history")
@@ -671,9 +682,8 @@ def build_http_app(settings: Settings) -> FastAPI:
         if isinstance(found, Response):
             return found
         user, context, versions = found
-        listed = corpus and browse.card(corpus, card_id, request.path_params.get("project"))
         return shell(request, user, "history.html", section="knowledge", **context, card_id=card_id,
-                     versions=versions, listed=bool(listed))
+                     versions=versions)
 
     @app.get("/knowledge/card/compare")
     @app.get("/projects/{project}/knowledge/card/compare")
@@ -691,7 +701,7 @@ def build_http_app(settings: Settings) -> FastAPI:
         # The two lines that name the versions are the page's heading instead.
         lines = history.compare(store, user, card_id, old, new).split("\n")[2:]
         return shell(request, user, "compare.html", section="knowledge", **context, card_id=card_id,
-                     versions=versions, old=by_id[old], new=by_id[new], lines=lines)
+                     old=by_id[old], new=by_id[new], lines=lines)
 
     @app.get("/knowledge/record")
     @app.get("/projects/{project}/knowledge/record")

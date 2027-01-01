@@ -59,6 +59,8 @@ class Plan:
     new_id: str | None
     target_id: str | None
     ends: date
+    # The history to check this publication against, or None when its job already passed.
+    unchecked: dict[str, str | None] | None
 
 
 class Publisher(Protocol):
@@ -302,6 +304,8 @@ class ReviewWorker:
                 return
         if plan is None or self._polls.get(plan.job, (0.0, 0.0))[0] > monotonic():
             return
+        if plan.unchecked is not None and not self._checked(row, plan):
+            return
         # Network and disk work run outside the lock and any transaction. Only a verdict from the
         # corpus rejects a card; an unreachable or misconfigured corpus leaves it waiting.
         try:
@@ -355,13 +359,15 @@ class ReviewWorker:
         """Re-check an approved card and build its change; None when it was sent back or must wait."""
         change = row["proposed_type"] == "change"
         key = (row["project_slug"], row["id"])
-        if row["proposed_type"] in SHARED and not conn.execute("""SELECT 1 FROM hive_app.approval_decisions
-            WHERE project_slug=%s AND card_id=%s AND level=1 AND status='applied' AND action IN ('approve','approve_and_replace')
-            AND defaults->>'type' IN ('concept','correction') AND confirmation IS NOT NULL""", key).fetchone():
-            self._fail(conn, row, decision_id, "Shared cards require a person's level 1 approval.")
-            return None
         if change:
             changes.load(conn, row)
+        if (row["proposed_type"] in SHARED or row.get("shared")) and not conn.execute(
+                """SELECT 1 FROM hive_app.approval_decisions
+            WHERE project_slug=%s AND card_id=%s AND level=1 AND status='applied' AND action IN ('approve','approve_and_replace')
+            AND defaults->>'type' IN ('concept','correction','change') AND confirmation IS NOT NULL""",
+                key).fetchone():
+            self._fail(conn, row, decision_id, "Shared cards require a person's level 1 approval.")
+            return None
         if check_card(row):
             self._fail(conn, row, decision_id, "The card did not pass its rule checks.")
             return None
@@ -405,29 +411,39 @@ class ReviewWorker:
         job = f"{decision_id}-{row['id']}"
         if not re.fullmatch(r"[a-f0-9-]+", job):
             raise ValueError("Invalid publication id.")
+        unchecked = None
         if row["publication_checked"] != job:
-            if refusal := self._refusal(conn, row, versions):
-                self._fail(conn, row, decision_id, refusal)
+            if change and self._overtaken(conn, row, versions):
+                self._fail(conn, row, decision_id,
+                           "A card in this change was changed after it was filed. File the change again.")
                 return None
-            conn.execute("UPDATE hive_app.cards SET publication_checked=%s WHERE project_slug=%s AND id=%s",
-                         (job, *key))
+            unchecked = corpus_checks.snapshot(conn, row["project_slug"])
         return Plan(decision_id, job, {corpus_path(card_id): content for card_id, content in versions.items()},
                     versions, expected, row["body"] if change else versions[new_id], new_id,
-                    target["id"] if target else None, ends)
+                    target["id"] if target else None, ends, unchecked)
 
-    def _refusal(self, conn: Connection[DictRow], row: DictRow, versions: dict[str, str]) -> str | None:
-        """Why this publication must not start, or None."""
-        if row["proposed_type"] == "change":
-            latest = history.latest(conn, list(versions))
-            if any((latest.get(edit["card_id"]) or {}).get("version_id") != edit["base_id"]
-                   for edit in row["edits"]):
-                return "A card in this change was changed after it was filed. File the change again."
-        found = corpus_checks.findings(conn, versions, self.corpus)
-        if not found["errors"]:
-            return None
-        # The messages may name another project's cards, so they go to the operator, not the card.
-        LOG.warning("The corpus checks blocked a publication: %s", "; ".join(found["errors"]))
-        return "The corpus checks found new problems. Open the card in your assistant to read them."
+    @staticmethod
+    def _overtaken(conn: Connection[DictRow], row: DictRow, versions: dict[str, str]) -> bool:
+        latest = history.latest(conn, list(versions))
+        return any((latest.get(edit["card_id"]) or {}).get("version_id") != edit["base_id"]
+                   for edit in row["edits"])
+
+    def _checked(self, row: DictRow, plan: Plan) -> bool:
+        """Run the corpus checks, which are too slow for the queue lock, and record the verdict."""
+        assert plan.unchecked is not None
+        found = corpus_checks.findings(plan.unchecked, plan.versions, self.corpus, row["project_slug"],
+                                       self.export_dir is not None)
+        with self.store.scope(Identity("", ())) as conn:
+            self._enable(conn)
+            if found["errors"]:
+                # The messages may name another project's cards, so they go to the operator, not the card.
+                LOG.warning("The corpus checks blocked a publication: %s", "; ".join(found["errors"]))
+                self._fail(conn, row, plan.decision_id,
+                           "The corpus checks found new problems. Open the card in your assistant to read them.")
+                return False
+            conn.execute("UPDATE hive_app.cards SET publication_checked=%s WHERE project_slug=%s AND id=%s",
+                         (plan.job, row["project_slug"], row["id"]))
+        return True
 
     @staticmethod
     def _fail(conn: Connection[DictRow], row: DictRow, decision_id: str, reason: str) -> None:

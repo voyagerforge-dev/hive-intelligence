@@ -75,9 +75,9 @@ def populate(dsn):
                 '2026-11-25T08:00:00Z', '2026-11-25T08:01:00Z');
             INSERT INTO hive_app.digest_scheduler (last_run_at) VALUES ('2026-11-25T08:15:00Z');
             INSERT INTO hive_app.contributor_display (enabled) VALUES (false);
-            INSERT INTO hive_app.card_versions (card_id, number, client, content, changed_by, approvals,
+            INSERT INTO hive_app.card_versions (card_id, client, content, changed_by, approvals,
                 published_at, source, origin, summary)
-                VALUES ('clients/kites/memory/green-kite', 1, 'kites', 'Fictional approved body', 'Sample Maker',
+                VALUES ('clients/kites/memory/green-kite', 'kites', 'Fictional approved body', 'Sample Maker',
                     '[{"level": 1, "name": "Sample Reviewer"}]', '2026-11-25T09:16:00Z', 'review',
                     'sample-job', 'Green kite');
             INSERT INTO hive_app.change_edits (project_slug, change_id, card_id, content, base_id)
@@ -153,6 +153,13 @@ def test_backup_restore_drill(database, empty_database, tmp_path):
     assert [row["slug"] for row in store.projects(Identity("invented-author", ("kite-makers",)))] == ["kites"]
     with psycopg.connect(empty_database) as db:
         assert db.execute("SELECT nextval('hive_app.oauth_grants_id_seq')").fetchone() == (2,)
+    # A restored history stays private to its project and append-only.
+    for groups, seen in (((), []), (("kite-makers",), [{"card_id": "clients/kites/memory/green-kite"}])):
+        with store.scope(Identity("invented-author", groups)) as conn:
+            assert conn.execute("SELECT card_id FROM hive_app.card_versions").fetchall() == seen
+    for statement in ("UPDATE hive_app.card_versions SET content='x'", "DELETE FROM hive_app.card_versions"):
+        with pytest.raises(psycopg.errors.InsufficientPrivilege), psycopg.connect(target_runtime) as db:
+            db.execute(statement)
 
     assert cli(tmp_path, empty_database, key, "restore", archive).returncode != 0
     assert snapshot(empty_database) == original

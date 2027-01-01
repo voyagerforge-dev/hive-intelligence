@@ -4,7 +4,6 @@
 CREATE TABLE IF NOT EXISTS hive_app.card_versions (
     version_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     card_id text NOT NULL,          -- corpus id, such as <product>/<slug>
-    number integer NOT NULL,        -- the card's own version number, which people and tools name
     client text,                    -- client folder of a client card; NULL for a shared card
     content text,                   -- the whole card file; NULL records that it was deleted
     changed_by text NOT NULL,
@@ -13,8 +12,7 @@ CREATE TABLE IF NOT EXISTS hive_app.card_versions (
     source text NOT NULL CHECK (source IN ('review', 'import')),
     origin text NOT NULL,           -- the publication job or the Git commit
     summary text NOT NULL DEFAULT '',
-    UNIQUE (card_id, origin),       -- a retried publication or a second import adds nothing
-    UNIQUE (card_id, number)
+    UNIQUE (card_id, origin)        -- a retried publication or a second import adds nothing
 );
 CREATE INDEX IF NOT EXISTS card_versions_latest
     ON hive_app.card_versions (card_id, published_at DESC, version_id DESC);

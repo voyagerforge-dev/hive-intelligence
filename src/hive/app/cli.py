@@ -25,7 +25,7 @@ def propose(store: Store, settings: Settings, args: argparse.Namespace) -> tuple
     if seen is None:
         raise ValueError("Hive has not seen that person sign in, so it cannot tell their projects.")
     user = Identity(args.submitted_by, tuple(seen["groups"]), seen["display_name"], seen["verified_email"])
-    edits = changes.differing(store, user, args.folder)
+    edits = changes.differing(store, user, args.project, args.folder)
     card_id = changes.file_change(store, user, project=args.project, title=args.title,
                                   reason=args.reason, edits=edits, corpus=open_app_corpus(settings),
                                   display_author=seen["display_name"])

@@ -3,13 +3,15 @@
 import tempfile
 from collections.abc import Collection, Mapping
 from pathlib import Path
+from typing import Any
 
 import yaml
 from psycopg import Connection
 from psycopg.rows import DictRow
 
+from hive.core.corpus import client_card_type, split_card
 from hive.gen.scripts import corrections_lint, memory_lint
-from hive.serve.resolver import card_path
+from hive.serve.resolver import card_path, client_of_id
 from hive.serve.retrieval import Corpus
 
 from . import history
@@ -21,20 +23,49 @@ def in_corpus(corpus: Corpus | None, card_id: str) -> bool:
 
 
 class Served:
-    """The cards a link may point at that Hive has never recorded.
+    """The cards Hive has never recorded that a link may point at, each with its type and client.
 
-    With a served corpus, those it holds. Without one nothing can tell, so any id passes.
+    A link may name a shared card, or a card of `project` when one is given. An export holds
+    every card (`complete`), so there a card without a version does not exist. Without an export
+    or a served corpus nothing can tell, so any id passes as the card its folder says it is.
     """
 
-    def __init__(self, corpus: Corpus | None, recorded: Collection[str] = ()):
+    def __init__(self, corpus: Corpus | None, recorded: Collection[str] = (), project: str | None = None,
+                 complete: bool = False):
         self.corpus = corpus
         # A recorded card stands or is gone by its history, whatever the served folder still holds.
         self.recorded = recorded
+        self.project = project
+        self.complete = complete
 
-    def __contains__(self, card_id: object) -> bool:
-        if not isinstance(card_id, str) or card_id in self.recorded:
-            return False
-        return self.corpus is None or in_corpus(self.corpus, card_id)
+    def get(self, card_id: str) -> dict[str, Any] | None:
+        if card_id in self.recorded or "\x00" in card_id:
+            return None
+        client = client_of_id(card_id)
+        parts = card_id.split("/")
+        kind = client_card_type(parts[1:]) if client else None
+        if client not in (None, self.project) or (client and kind is None):
+            return None
+        if self.corpus is None:
+            if self.complete:
+                return None
+            return {"type": kind or ("correction" if "corrections" in parts[:-1] else "concept"),
+                    "client": client}
+        path = card_path(self.corpus.concepts_dir, card_id, self.corpus.clients_dir)
+        if path is None:
+            return None
+        if kind is None:
+            try:
+                kind = split_card(path.read_text(encoding="utf-8"))[0].get("type", "concept")
+            except (yaml.YAMLError, UnicodeDecodeError):
+                kind = "concept"
+        return {"type": kind, "client": client}
+
+
+def _names(value: object) -> bool:
+    """Whether a header field that lists cards holds only ids, which the lints require."""
+    return (not value or isinstance(value, str)
+            or isinstance(value, list) and all(isinstance(item, str) for item in value))
 
 
 def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
@@ -44,10 +75,11 @@ def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
         if content is None:
             continue
         try:
-            # Both lints read a header this way, and stop the whole run on one they cannot parse.
+            # Both lints read a header this way, and stop the whole run on one they cannot use.
             parts = content.split("---", 2)
             header = yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
-            if header is not None and not isinstance(header, dict):
+            if header is not None and not (isinstance(header, dict) and _names(header.get("related"))
+                                          and _names(header.get("supersedes"))):
                 raise ValueError
         except (yaml.YAMLError, ValueError):
             unreadable.append(card_id)
@@ -58,32 +90,43 @@ def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
     return unreadable
 
 
-def _run(root: Path, served: Served) -> tuple[set[str], set[str]]:
-    errors, warnings = corrections_lint.lint(root / "concepts", served)
-    memory_errors, candidates = memory_lint.lint(root / "clients", root / "concepts", served)
+def _run(root: Path, shared: Served, own: Served) -> tuple[set[str], set[str]]:
+    errors, warnings = corrections_lint.lint(root / "concepts", shared)
+    memory_errors, candidates = memory_lint.lint(root / "clients", root / "concepts", own)
     conflicts = {f"possible conflict: {first} and {second}" for first, second in candidates}
     # Lint messages name files, so the temporary folder must not reach a reviewer.
     return ({item.replace(f"{root}/", "") for item in [*errors, *memory_errors]},
             {item.replace(f"{root}/", "") for item in warnings} | conflicts)
 
 
-def findings(conn: Connection[DictRow], edits: Mapping[str, str | None], corpus: Corpus | None) -> dict:
+def snapshot(conn: Connection[DictRow], project: str) -> dict[str, str | None]:
+    """The current cards that checking a card of `project` reads: the shared ones and its own.
+
+    Read it under the queue lock and run `findings` after: the lints are too slow to hold it.
+    """
+    return {card_id: row["content"] for card_id, row in history.latest(conn).items()
+            if client_of_id(card_id) in (None, project)}
+
+
+def findings(current: Mapping[str, str | None], edits: Mapping[str, str | None], corpus: Corpus | None,
+             project: str, complete: bool = False) -> dict:
     """What publishing `edits` would add to the checks' errors and warnings.
 
     A problem the cards already have is left out: it must not hold back an unrelated change.
+    `complete` says that `current` holds every card there is, which is so with an export.
     """
-    current = {card_id: row["content"] for card_id, row in history.latest(conn).items()}
-    served = Served(corpus, current.keys())
+    shared = Served(corpus, current.keys(), complete=complete)
+    own = Served(corpus, current.keys(), project, complete)
     with tempfile.TemporaryDirectory(prefix="hive-checks-") as work:
         root = Path(work)
         for folder in ("concepts", "clients"):
             (root / folder).mkdir()
         _write(root, current)
-        errors, warnings = _run(root, served)
+        errors, warnings = _run(root, shared, own)
         for card_id, content in edits.items():
             if content is None:
                 (root / corpus_path(card_id)).unlink(missing_ok=True)
         unreadable = _write(root, edits)
-        after_errors, after_warnings = _run(root, served)
-    after_errors |= {f"{card_id}: the header is not valid YAML" for card_id in unreadable}
+        after_errors, after_warnings = _run(root, shared, own)
+    after_errors |= {f"{card_id}: the checks cannot read its header" for card_id in unreadable}
     return {"errors": sorted(after_errors - errors), "warnings": sorted(after_warnings - warnings)}

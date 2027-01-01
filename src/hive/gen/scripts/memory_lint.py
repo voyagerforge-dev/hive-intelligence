@@ -7,6 +7,7 @@ import glob
 import os
 import re
 from datetime import date
+from types import MappingProxyType
 
 import yaml
 
@@ -93,8 +94,8 @@ def _valid_optional_day(value: object) -> bool:
     return True
 
 
-def lint(clients_dir, concepts_dir, known=()):
-    """`known` answers `id in known` for cards that exist outside these folders."""
+def lint(clients_dir, concepts_dir, known=MappingProxyType({})):
+    """`known.get(id)` gives the type and client of a card outside these folders, else None."""
     mems = _memories(str(clients_dir))
     concept_ids = _concept_ids(str(concepts_dir))
     errors = []
@@ -107,12 +108,17 @@ def lint(clients_dir, concepts_dir, known=()):
             errors.append(f"{cid}: bad or missing product '{fm.get('product')}'")
         errors.extend(validate_link_entries(fm.get("links"), label=cid)[1])
         for rid in _link_targets(fm):
-            if rid not in concept_ids and rid not in known:
+            if rid in concept_ids:
+                continue
+            # Outside these folders a link may name a shared card, never another client's.
+            outside = known.get(rid)
+            if outside is None or outside.get("client"):
                 errors.append(f"{cid}: dangling link target '{rid}'")
         for sid in _as_list(fm.get("supersedes")):
             sup = mems.get(sid)
-            if sup is None and sid in known:
-                continue
+            if sup is None:
+                outside = known.get(sid) or {}
+                sup = outside if outside.get("type") == "memory" else None
             if sup is None:
                 errors.append(f"{cid}: supersedes unknown memory '{sid}'")
             elif sup.get("client") != fm.get("client"):

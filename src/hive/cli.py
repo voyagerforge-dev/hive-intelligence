@@ -26,7 +26,8 @@ JOBS = {
                  ("serve",)),
     "eval-deep": Job("hive.serve.server", "serve", "evaluate live retrieval over many turns",
                      ("eval-deep",)),
-    "app": Job("hive.app.cli", "app", "the web app: init-db, serve, send-digests, backup, restore"),
+    "app": Job("hive.app.cli", "app", "the web app: init-db, serve, send-digests, backup, restore, "
+                                      "export, import-git, propose-change"),
     "ingest": Job("hive.ingest.cli", "ingest", "turn a folder of documents into corpus records"),
     "apispec": Job("hive.apispec.cli", None, "catalogue API specifications"),
     "store": Job("hive.store.cli", None, "snapshot, verify and restore the corpus store"),

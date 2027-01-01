@@ -431,7 +431,7 @@ def build_mcp(settings: Settings, store: Store, corpus: Corpus | None = None,
             return {"error": "inbox_unavailable: Notes database is unavailable"}
 
     review = Review(store, settings.session_secret.get_secret_value(), f"{settings.public_origin}/notes",
-                    corpus)
+                    corpus, complete_history=settings.publication_export is not None)
 
     async def run(operation, *args, **kwargs) -> dict:
         try:
