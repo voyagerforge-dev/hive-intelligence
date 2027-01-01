@@ -292,15 +292,15 @@ weights.
 ### The Jev key
 
 `hive ingest` reads `HIVE_INGEST_TYPESAFE_API_KEY` from the environment and has no other source:
-it does not read `pass`, and it does **not** read `hive serve`'s `TYPESAFE_API_KEY`. The operator's
-Hive key is sealed in SOPS, so run the command under `sops exec-env`, which sets the variable for
-that command only:
+it does not read `pass`, and it does **not** read `hive serve`'s `TYPESAFE_API_KEY`. Keep
+the key in an env file sealed with SOPS and run the command under `sops exec-env`, which sets the
+variable for that command only:
 
 ```bash
-sops exec-env <voyagerforge-infra>/secrets/voyager-desk/typesafe-hive.enc.env '<command>'
+sops exec-env <sealed-key-file> '<command>'
 ```
 
-`<voyagerforge-infra>` is the operator's checkout of the repository that holds the sealed secrets.
+`<sealed-key-file>` is your own sealed env file, which holds `HIVE_INGEST_TYPESAFE_API_KEY`.
 With the variable unset or blank, a run that needs Jev stops and prints this form. The key is held
 in memory only, is never printed or logged, and an error that echoes it is redacted.
 

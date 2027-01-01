@@ -1,7 +1,7 @@
 """The Jev client of the ladder, with Hive's own key.
 
 The key comes from `HIVE_INGEST_TYPESAFE_API_KEY` and nowhere else: an operator supplies it by
-running the command under `sops exec-env` on the sealed Hive key file. A general
+running the command under `sops exec-env` on their own sealed key file. A general
 `TYPESAFE_API_KEY` is not read, because it may belong to another product. The key is held in
 memory only: it is never printed, logged or written, and an error that echoes it is redacted.
 """
@@ -14,7 +14,7 @@ from hive.gen.systemone import HttpSystemOne, SystemOne, SystemOnePermanent, Sys
 from hive.ingest.ladder import LadderStopped
 
 KEY_ENV = "HIVE_INGEST_TYPESAFE_API_KEY"
-SOPS_RUN_FORM = "sops exec-env <voyagerforge-infra>/secrets/voyager-desk/typesafe-hive.enc.env '<command>'"
+SOPS_RUN_FORM = "sops exec-env <sealed-key-file> '<command>'"
 
 
 def read_key() -> str:
