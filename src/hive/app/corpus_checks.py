@@ -137,9 +137,9 @@ def findings(current: Mapping[str, str | None], edits: Mapping[str, str | None],
             (root / folder).mkdir()
         before = _write(root, current)
         errors, warnings = _run(root, shared, own, before)
-        for card_id, content in edits.items():
-            if content is None:
-                (root / corpus_path(card_id)).unlink(missing_ok=True)
+        # `_write` skips a header it cannot read, which would leave the card's earlier file in place.
+        for card_id in edits:
+            (root / corpus_path(card_id)).unlink(missing_ok=True)
         unreadable = _write(root, edits)
         after_errors, after_warnings = _run(root, shared, own, before - edits.keys() | unreadable)
     after_errors |= {f"{card_id}: the checks cannot read its header" for card_id in unreadable}

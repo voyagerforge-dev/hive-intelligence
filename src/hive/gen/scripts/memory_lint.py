@@ -111,15 +111,17 @@ def lint(clients_dir, concepts_dir, known=MappingProxyType({}), unreadable=froze
         for rid in _link_targets(fm):
             if rid in concept_ids:
                 continue
-            if rid in unreadable:
+            if rid in unreadable and not rid.startswith(CLIENTS_PREFIX):
                 errors.append(f"{cid}: the header of link target '{rid}' cannot be read")
                 continue
             # Outside these folders a link may name a shared card, never another client's.
             outside = known.get(rid)
             if outside is None or outside.get("client"):
                 errors.append(f"{cid}: dangling link target '{rid}'")
+        # An unreadable header cannot say whose memory it is, so its id must.
+        own_memory = f"{CLIENTS_PREFIX}{fm.get('client')}/{MEMORY}/"
         for sid in _as_list(fm.get("supersedes")):
-            if sid in unreadable:
+            if isinstance(sid, str) and sid.startswith(own_memory) and sid in unreadable:
                 errors.append(f"{cid}: the header of superseded card '{sid}' cannot be read")
                 continue
             sup = mems.get(sid)

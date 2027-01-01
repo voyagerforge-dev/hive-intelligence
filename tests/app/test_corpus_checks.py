@@ -115,3 +115,27 @@ def test_a_link_to_a_card_with_a_broken_header_says_so_and_not_that_nothing_is_t
     repaired = edits | {"paper/fold": card("concept")}
     assert "paper/corrections/new: the header of corrects target 'paper/fold' cannot be read" not in (
         findings(current, repaired, None, PROJECT, complete=True)["errors"])
+
+
+def test_an_edit_that_breaks_a_header_is_not_checked_against_the_earlier_card():
+    """The card's earlier file stayed in place, so a link to it looked good."""
+    current = {"paper/fold": card("concept"), f"{OWN}/old": card("memory")}
+    edits = {"paper/fold": "---\ntype: concept\ntitle: [\n---\n\nInvented.\n",
+             f"{OWN}/new": card("memory", "related: [paper/fold]\n")}
+
+    assert findings(current, edits, None, PROJECT, complete=True)["errors"] == [
+        f"{OWN}/new: the header of link target 'paper/fold' cannot be read",
+        "paper/fold: the checks cannot read its header"]
+
+
+def test_an_unreadable_card_that_a_note_may_never_name_is_still_a_wrong_link():
+    """Repairing its header would not make the link valid, so the finding must not ask for that."""
+    broken = "---\ntype: concept\ntitle: [\n---\n\nInvented.\n"
+    issue = f"clients/{PROJECT}/issues/jam"
+    current = {"paper/fold": broken, f"{OWN}/bin": broken, issue: broken}
+    edits = {f"{OWN}/new": card("memory", f"related: [{OWN}/bin]\nsupersedes: [paper/fold, {issue}]\n")}
+
+    assert findings(current, edits, None, PROJECT, complete=True)["errors"] == [
+        f"{OWN}/new: dangling link target '{OWN}/bin'",
+        f"{OWN}/new: supersedes unknown memory '{issue}'",
+        f"{OWN}/new: supersedes unknown memory 'paper/fold'"]
