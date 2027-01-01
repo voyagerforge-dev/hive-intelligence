@@ -118,7 +118,8 @@ correction sits in the area of the card it corrects.
 `title`, `type`, `description`, `product` and `tags`, followed by the card's text. The card's
 `related`, `links` and `corrects` fields become the `## Linked cards` list, and a corrected card
 links back to its correction. The `## Related` list that `conformance-pass` generates is replaced by
-it. Other text is copied as it is.
+it. Other text is copied as it is, so `[[...]]` written in a card's own text stays, and a tool may
+count it as a link that leads nowhere.
 
 **Links that are left out or refused.** A link names a card by its id. A link to a database object
 or to a card that is not exported, such as a draft, is left out, and the command prints how many. A

@@ -1,7 +1,8 @@
 """`hive cards export-notes`: a corpus becomes plain linked notes that a map or progress tool reads.
 
 The intent: only approved shared cards, `related` and `links` as [[links]], folders by taxonomy
-area, one `index.md` section per area, the same notes every time, and no link that leads nowhere.
+area, one `index.md` section per area, the same notes every time, no link of the export's own that leads
+nowhere, and a card's own text kept as written.
 """
 from __future__ import annotations
 
@@ -250,7 +251,7 @@ def test_what_was_left_out_is_counted(tmp_path, capsys):
     assert "left out 2 links" in said
 
 
-def test_a_written_related_section_is_kept(tmp_path):
+def test_a_cards_own_text_is_copied_as_written(tmp_path):
     cards = {"concepts/widget/screens.md": """\
 ---
 type: concept
@@ -260,9 +261,9 @@ status: approved
 
 ## Related
 
-The bench screen opens from the order list.
+The bench screen opens from the order list. Its filter reads `[[status]]`.
 """}
-    assert ("## Related\n\nThe bench screen opens from the order list.\n"
+    assert ("## Related\n\nThe bench screen opens from the order list. Its filter reads `[[status]]`.\n"
             in _export(tmp_path, cards)["concepts/widget/screens.md"])
 
 
