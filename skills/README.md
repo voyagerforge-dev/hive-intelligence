@@ -32,6 +32,8 @@ with no plugin to install. A plugin is still how assistants without that support
 
 - The Hive App connector serves `contribute/` and `review/`. Its wheel carries byte-identical
   copies, and a test fails when the two drift apart, so a change here is a change in both places.
+  It also serves the skills in the folder its `HIVE_APP_SKILLS_DIR` names, which must not hold
+  a second `contribute/` or `review/`.
 - `hive-serve` serves the skills in the folder its `SKILLS_DIR` names, which a deployment keeps
   in its corpus with its own vocabulary. See [Skills](../docs/reference/hive-serve.md#skills).
 

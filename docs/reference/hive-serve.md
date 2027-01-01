@@ -56,6 +56,9 @@ read client cards and records. Always place an authenticating proxy in front of 
 
 ### Retrieval tools (8 - registered in `retrieval` and `full`)
 
+[Hive App](hive-app.md#search-tools-8-with-a-corpus) serves these same tools on its connector. There
+the signed-in person's projects limit every call, so `client` only selects among them.
+
 | Tool | Declared hint | Purpose |
 |---|---|---|
 | `list_concepts` | read-only | Lean index (`id`, `title`, `product`, `type`), optional `product` or `client` filter |

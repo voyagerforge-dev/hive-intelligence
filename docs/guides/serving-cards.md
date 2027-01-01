@@ -81,6 +81,10 @@ container keeps the old inode and serves stale content until restarted.
 
 ## Identity, and what it is not
 
+This section is about `hive serve` on its own. [Hive App](../reference/hive-app.md#serve-the-hives-corpus)
+serves the same retrieval tools behind its own sign-in and limits each client folder to its
+project's members.
+
 `hive serve` trusts `IDENTITY_HEADER` (default `x-forwarded-email`); it does **not** verify
 signatures, tokens, or sessions.
 

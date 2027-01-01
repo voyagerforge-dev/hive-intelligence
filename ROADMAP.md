@@ -24,8 +24,8 @@ multi-turn deep evaluation, and Skills over MCP:
   database objects, visual assets, and the work ledger over REST and MCP with BM25F plus exact-ID
   search and zero LLM calls by default. `TOOL_PROFILE=retrieval` runs read-only without Postgres.
 - **One write and review route:** The
-  [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant) handles drafts,
-  review, email digests, encrypted backups, and Git publication. `hive-prep` and `hive-gen`'s model
+  [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant) handles search,
+  drafts, review, email digests, encrypted backups, and Git publication. `hive-prep` and `hive-gen`'s model
   stages are [deprecated](docs/deprecated.md); `hive-author` and `hive-zendesk` are retired.
 - **Optional semantic layer:** An off-by-default System One layer reorders deterministic read
   candidates behind a calibration gate ([Calibrating the semantic layer](docs/guides/calibrating-the-semantic-layer.md)).

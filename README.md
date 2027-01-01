@@ -17,8 +17,9 @@ no LLM calls. Your assistant does the reasoning; Hive controls what evidence it 
 
 Hive separates corpus creation from serving. Local ingest builds exact source records, maps gaps,
 and proposes card placements without using an LLM before card writing on grow runs. An assistant
-drafts cards through the Hive App connector, reviewers approve them, and `hive serve` serves the
-approved corpus over REST and MCP.
+drafts cards through the Hive App connector and reviewers approve them. The same connector searches
+the approved corpus for signed-in people, and `hive serve` serves it over REST and MCP without the
+app.
 
 ```mermaid
 ---
@@ -43,12 +44,13 @@ config:
 ---
 flowchart TB
     accTitle: Active ingest, review, and serving around one corpus
-    accDescr: Source files pass through hive ingest, hive dbparse, and hive apispec into a Git corpus. Assistants draft cards through Hive App for human review. hive serve reads the corpus over REST and MCP.
+    accDescr: Source files pass through hive ingest, hive dbparse, and hive apispec into a Git corpus. Assistants search it and draft cards through Hive App for human review. hive serve also reads the corpus over REST and MCP, without the app.
     sources(["Source files"]) --> ingest["hive ingest · hive-reader<br/>hive dbparse · hive apispec"]
     ingest -->|"exact records and db cards"| corpus[("Git corpus<br/>cards · records · assets")]
     corpus --> serve["hive serve<br/>REST and MCP · no LLM default"]
     serve --> agent(["Assistant or agent"])
-    agent --> app["Hive App connector<br/>drafts and corrections"]
+    corpus -->|"search"| app["Hive App connector<br/>search · drafts · corrections"]
+    agent --> app
     app --> review{{"Human review"}}
     review ==>|"approved cards"| corpus
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f

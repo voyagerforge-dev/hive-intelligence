@@ -1,0 +1,47 @@
+{% extends 'shell.html' %}
+{% from 'scope_parts.html' import card_item, record_item, scope_name with context %}
+{% block title %}Ask{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">{{ 'Project section' if current else 'Workspace section' }}</p>
+  <h1>Ask</h1>
+  <p>Search the cards and records your assistant can use{% if current %} for {{ current.name }}{% endif %}.</p>
+</div>
+<form class="search" role="search" action="{{ prefix }}/ask" method="get">
+  <label class="visually-hidden" for="q">Search words</label>
+  <input id="q" type="search" name="q" value="{{ query }}" maxlength="500" placeholder="Words, a table or a field name" required>
+  <button class="primary" type="submit">{{ icon('ask', 17) }} Search</button>
+</form>
+{% if problem %}<p class="panel note" role="alert">{{ problem }}</p>
+{% elif query %}
+  {% for group in groups if group.cards or group.records %}
+  {% set level = 'h2' if current else 'h3' %}
+  {% if not current %}<h2 class="group-heading">{{ scope_name(group.client, project_names) }}</h2>{% endif %}
+  {% if group.cards %}
+  <section class="report-section" aria-labelledby="cards-{{ loop.index }}">
+    <{{ level }} id="cards-{{ loop.index }}">Cards <span class="badge">{{ group.cards | length }}</span></{{ level }}>
+    <ul class="notes">{% for row in group.cards %}{{ card_item(row, client_of(row.id), project_names, 'h3' if current else 'h4', show_scope=current is not none) }}{% endfor %}</ul>
+  </section>
+  {% endif %}
+  {% if group.records %}
+  <section class="report-section" aria-labelledby="records-{{ loop.index }}">
+    <{{ level }} id="records-{{ loop.index }}">Records <span class="badge">{{ group.records | length }}</span></{{ level }}>
+    <ul class="notes">{% for row in group.records %}{{ record_item(row, project_names, 'h3' if current else 'h4', show_scope=current is not none) }}{% endfor %}</ul>
+  </section>
+  {% endif %}
+  {% endfor %}
+  {% if database %}
+  <section class="report-section" aria-labelledby="database">
+    <h2 id="database">Database objects <span class="badge">{{ database | length }}</span></h2>
+    <ul class="notes">{% for row in database %}{{ card_item(row, None, project_names, 'h3', show_scope=false, show_kind=false) }}{% endfor %}</ul>
+  </section>
+  {% endif %}
+  {% if not database and not (groups | selectattr('cards') | list) and not (groups | selectattr('records') | list) %}
+  <section class="empty panel" aria-labelledby="empty-title">
+    <span class="empty-icon">{{ icon('ask', 25) }}</span>
+    <h2 id="empty-title">Nothing matched</h2>
+    <p>Try other words, or browse <a class="text-link" href="{{ prefix }}/knowledge">Knowledge</a>.</p>
+  </section>
+  {% endif %}
+{% endif %}
+{% endblock %}

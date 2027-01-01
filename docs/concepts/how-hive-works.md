@@ -98,7 +98,10 @@ Hive separates durable knowledge from ephemeral work state, and exposes two dist
   holds no Git write credential.
 - **Door 2 - Write and review door (`hive app`):** The only supported write route. Assistants file
   drafts and corrections through `/mcp`, reviewers approve or decline them, and Hive App publishes
-  approved cards to an outbox folder or a GitHub pull request.
+  approved cards to an outbox folder or a GitHub pull request. With a
+  [corpus configured](../reference/hive-app.md#serve-the-hives-corpus), the same connector also
+  serves the 8 retrieval tools and web pages show the cards and records, each limited to the
+  signed-in person's projects.
 
 ```mermaid
 ---
@@ -123,11 +126,12 @@ config:
 ---
 flowchart TB
     accTitle: Two stores and two doors in Hive
-    accDescr: hive serve reads the Git corpus and writes only the Postgres work ledger. Hive App takes assistant drafts and reviewer decisions and publishes approved cards back to the Git corpus.
+    accDescr: hive serve reads the Git corpus and writes only the Postgres work ledger. Hive App searches and shows the corpus for signed-in people, takes assistant drafts and reviewer decisions, and publishes approved cards back to the Git corpus.
     agent(["Assistant or operator"]) --> serve["hive serve<br/>REST and MCP · reads corpus only"]
     agent --> app["hive app<br/>Web UI and OAuth MCP"]
     serve --> corpus[("Git corpus<br/>cards · records")]
     serve <--> ledger[("Postgres work ledger<br/>objectives · personal memory")]
+    corpus -->|"search"| app
     app --> appdb[("Postgres app DB<br/>drafts · approvals")]
     app --> review{{"Human review"}}
     review ==>|"PR or outbox"| corpus

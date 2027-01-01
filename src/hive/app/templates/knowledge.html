@@ -1,0 +1,35 @@
+{% extends 'shell.html' %}
+{% from 'scope_parts.html' import card_item, record_item with context %}
+{% block title %}Knowledge{% endblock %}
+{% block content %}
+{% set here = prefix ~ '/knowledge' %}
+<div class="page-heading">
+  <p class="eyebrow">{{ 'Project section' if current else 'Workspace section' }}</p>
+  <h1>Knowledge</h1>
+  <p>Reviewed cards and records: shared ones{% if current %} and {{ current.name }}'s own{% else %} and those of your projects{% endif %}.</p>
+</div>
+<nav class="filters" aria-label="Kind of knowledge">
+  <a href="{{ here }}"{% if show == 'cards' %} aria-current="true"{% endif %}>Cards</a>
+  <a href="{{ here }}?show=records"{% if show == 'records' %} aria-current="true"{% endif %}>Records</a>
+  {% if has_database %}<a href="{{ here }}?show=database"{% if show == 'database' %} aria-current="true"{% endif %}>Database objects</a>{% endif %}
+</nav>
+{% if problem %}<p class="panel note" role="alert">{{ problem }}</p>
+{% elif rows %}
+<ul class="notes">
+  {% for row in rows %}{% if show == 'records' %}{{ record_item(row, project_names) }}{% else %}{{ card_item(row, row.client, project_names, show_scope=show != 'database', show_kind=show != 'database') }}{% endif %}{% endfor %}
+</ul>
+{% if previous or next %}
+<nav class="filters pagination" aria-label="Pages">
+  {# Database objects page by a cursor, which only leads forward: back is the first page. #}
+  {% if previous %}<a href="{{ previous }}">{{ 'First page' if show == 'database' else 'Previous' }}</a>{% endif %}
+  {% if next %}<a href="{{ next }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<section class="empty panel" aria-labelledby="empty-title">
+  <span class="empty-icon">{{ icon('knowledge', 25) }}</span>
+  <h2 id="empty-title">No {{ 'records' if show == 'records' else 'cards' }} here</h2>
+  <p>{{ 'The Hive holds no records you can read.' if show == 'records' else 'The Hive holds no reviewed cards you can read.' }}</p>
+</section>
+{% endif %}
+{% endblock %}

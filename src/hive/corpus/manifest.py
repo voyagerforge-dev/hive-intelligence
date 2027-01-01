@@ -129,14 +129,15 @@ def open_corpus(root: Path) -> Corpus:
     return Corpus(root, manifest, _folder(root, "concepts", folders.concepts), **optional)
 
 
-def require_supported_schema(corpus_dir: str, concepts: Path) -> None:
+def require_supported_schema(corpus_dir: str, concepts: Path, *,
+                             setting: str = ROOT_SETTING) -> None:
     """Refuse to serve a corpus that states a schema this Hive does not support.
 
     With CORPUS_DIR the manifest must be there. Without it, a manifest beside the concepts folder
     is still read, and a corpus that states nothing is served as before.
     """
     if corpus_dir.strip():
-        load_manifest(require_dir(corpus_dir, setting=ROOT_SETTING, what="the corpus"))
+        load_manifest(require_dir(corpus_dir, setting=setting, what="the corpus"))
         return
     beside = concepts.resolve().parent / MANIFEST_NAME
     if beside.is_file():

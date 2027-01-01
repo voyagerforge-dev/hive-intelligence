@@ -226,6 +226,11 @@ def list_cards(concepts_dir, clients_dir=None, *, client: str | None = None,
     return {"cards": page, "next_after": ids[limit - 1] if len(ids) > limit else None}
 
 
+def no_card(card_id: str) -> str:
+    """The answer for a card that is not there, and for one the caller may not read."""
+    return f"No card found with id '{card_id}'."
+
+
 def get_card_text(
     concepts_dir,
     card_id: str,
@@ -236,7 +241,7 @@ def get_card_text(
 ) -> str:
     text = get_card(concepts_dir, card_id, clients_dir)
     if text is None:
-        return f"No card found with id '{card_id}'."
+        return no_card(card_id)
     card_client = client_of_id(card_id)
     want_assets = bool(assets_dir)
     want_records = bool(records_dir or (card_client is not None and clients_dir))

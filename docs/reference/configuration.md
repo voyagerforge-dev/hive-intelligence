@@ -104,6 +104,11 @@ All variables use the `HIVE_APP_` prefix (`src/hive/app/config.py`):
 |---|---|---|
 | `HIVE_APP_DATABASE_DSN` | required | Postgres DSN (owner for `init-db`/`restore`, runtime role for `serve`/`send-digests`, `BYPASSRLS` reader for `backup`) |
 | `HIVE_APP_PUBLIC_ORIGIN` | required | Public HTTPS origin without path or query |
+| `HIVE_APP_CONCEPTS_DIR` | empty | Concept cards the app searches and shows ([Serve the Hive's corpus](hive-app.md#serve-the-hives-corpus)); empty serves review only |
+| `HIVE_APP_CLIENTS_DIR` / `HIVE_APP_RECORDS_DIR` / `HIVE_APP_ASSETS_DIR` | empty | Optional client cards, shared records and pictures, as `CLIENTS_DIR`, `RECORDS_DIR` and `ASSETS_DIR` under [hive serve](#hive-serve) |
+| `HIVE_APP_SKILLS_DIR` | empty | Optional corpus skills served beside the app's own `contribute` and `review` |
+| `HIVE_APP_INDEX_PATH` / `HIVE_APP_CORPUS_DIR` | empty | Optional search index and corpus repository folder, as `INDEX_PATH` and `CORPUS_DIR` under [hive serve](#hive-serve) |
+| `HIVE_APP_MAX_CARDS` / `HIVE_APP_MAX_CHARS` | `8` / `40000` | Bounds on one `resolve` answer |
 | `HIVE_APP_OIDC_ISSUER` / `HIVE_APP_OIDC_CLIENT_ID` / `HIVE_APP_OIDC_CLIENT_SECRET` | required | Confidential OIDC web client settings |
 | `HIVE_APP_OIDC_GROUP_CLAIM` / `HIVE_APP_ADMIN_GROUP` | `groups` / required | ID token group claim and Settings admin group |
 | `HIVE_APP_SESSION_SECRET` / `HIVE_APP_SESSION_SECONDS` | required (`>= 32` chars) / `3600` | Shared across replicas (`300` to `86400` s) |
@@ -162,8 +167,8 @@ database cards and manifests, and ingest run logs. `hive ingest`, `hive dbparse`
 ## Where the corpus is
 
 The corpus (`CORPUS_DIR`, `CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`, `EVAL_DIR`,
-`CARD_CORPUS_ROOT`) is kept apart from this engine, in the operator's own storage: a Git
-repository, plus a [corpus store](#corpus_store_dir) if you use one. Nothing derives a corpus path
+`CARD_CORPUS_ROOT`, and the `HIVE_APP_` forms of these) is kept apart from this engine, in the operator's own
+storage: a Git repository, plus a [corpus store](#corpus_store_dir) if you use one. Nothing derives a corpus path
 by walking up from `__file__`, and no env example may hold a personal home-directory path.
 
 The deprecated `hive-prep` has one exception: its `CORPUS_ROOT` is a corpus-profile lookup hint that
