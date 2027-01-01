@@ -16,6 +16,7 @@ uv run --extra serve hive serve --http     # or --stdio for direct MCP clients
 
 - `CONCEPTS_DIR` is **required** and has no default; startup fails if it is empty or missing.
 - `CLIENTS_DIR` is optional; leave it empty to disable client memory and client records cleanly.
+  When set, it must name a directory or startup fails.
 - `RECORDS_DIR` is optional; when set, it must contain at least one product record folder or
   startup fails. Client records live under `CLIENTS_DIR` and need no extra setting.
 - `ASSETS_DIR` is optional; when set, it must point to an external image directory disjoint from

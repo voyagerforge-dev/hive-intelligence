@@ -65,10 +65,9 @@ class Settings(BaseSettings):
     # markdown served as concept cards. Empty reaches that branch and the server refuses.
     concepts_dir: str = ""
     # Client-scoped cards. Also no default, for the same reason - but empty here means
-    # *off*, not a refusal: client memory is legitimately optional and `.env.example` and
-    # docs/reference/configuration.md both promise it is never a startup refusal.
-    # `resolver.clients_base` is the single boundary that reads empty as off, so a
-    # deployment with no client memory needs no setting and reads no stray tree.
+    # *off*, not a refusal: client memory is legitimately optional. `resolver.clients_base` is
+    # the single boundary that reads empty as off, so a deployment with no client memory needs
+    # no setting and reads no stray tree. A value that is not a directory refuses at startup.
     clients_dir: str = ""
     # Shared records (documents, mappings, tables and diagrams that hive-ingest wrote), one folder
     # for each product, for `find_records` and `get_record`. Empty means no shared records; a

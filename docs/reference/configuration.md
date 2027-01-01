@@ -24,7 +24,7 @@ Several env vars keep historical names so upgrades do not silently start with de
 |---|---|---|
 | `CONCEPTS_DIR` | empty | **Required.** Concept cards directory; startup refuses if unset or missing |
 | `CORPUS_DIR` | empty | Optional corpus repository folder; when set, startup needs a [`corpus-manifest.yaml`](hive-corpus.md#the-manifest-and-the-schema-number) with a supported schema there |
-| `CLIENTS_DIR` | empty | Optional client cards and client records; empty disables client scope cleanly |
+| `CLIENTS_DIR` | empty | Optional client cards and client records; empty disables client scope cleanly, a path that is not a directory refuses at startup |
 | `RECORDS_DIR` | empty | Optional shared records (`<product>/` folders); invalid or empty tree refuses at startup |
 | `INDEX_PATH` | empty | Optional [search index](hive-serve.md#search-index) written by `hive index build`; empty searches the folders, a path that names no file refuses at startup |
 | `ASSETS_DIR` | empty | Optional external image dir; must be disjoint from corpus/records dirs |
@@ -61,7 +61,8 @@ Several env vars keep historical names so upgrades do not silently start with de
 Since `0.7.0`, neither `CONCEPTS_DIR` nor `CLIENTS_DIR` defaults to a relative path like
 `../../concepts`. Relative defaults depend on the working directory and silently served arbitrary
 Markdown files. `CONCEPTS_DIR` now refuses at startup when unset or not a directory, while empty
-`CLIENTS_DIR` explicitly means client memory and client records are off.
+`CLIENTS_DIR` explicitly means client memory and client records are off. A `CLIENTS_DIR` that is set
+but is not a directory also refuses at startup.
 
 ## hive ingest
 

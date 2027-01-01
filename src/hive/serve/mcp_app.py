@@ -112,7 +112,13 @@ def build_mcp(settings, conn_factory, semantic=None, prebuilt=None) -> MCPServer
     cdir = require_dir(settings.concepts_dir, setting="CONCEPTS_DIR",
                        what="the concept cards this server serves")
     require_supported_schema(settings.corpus_dir, cdir)
-    cldir = settings.clients_dir
+    # Client memory is optional: empty is off, and a path that is no folder is refused, because
+    # every search would otherwise miss the client's cards and say nothing.
+    cldir = settings.clients_dir.strip()
+    if cldir:
+        require_dir(cldir, setting="CLIENTS_DIR",
+                    what="client memory and client records (leave CLIENTS_DIR empty to do "
+                         "without them)")
     # Shared records are optional: empty is off, and a value that leads to no record is refused
     # rather than served as a corpus with no records.
     rdir = settings.records_dir
