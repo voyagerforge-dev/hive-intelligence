@@ -6,7 +6,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict
 
 from hive.core.corpus import require_dir
-from hive.serve import metrics, tools
+from hive.serve import metrics, search_index, tools
 from hive.serve.resolver import get_card
 from hive.serve.semantic import SemanticLayer
 
@@ -19,7 +19,7 @@ class ResolveRequest(BaseModel):
     query: str | None = None
 
 
-def build_rest_router(settings, semantic=None) -> APIRouter:
+def build_rest_router(settings, semantic=None, prebuilt=None) -> APIRouter:
     router = APIRouter()
     cdir = require_dir(settings.concepts_dir, setting="CONCEPTS_DIR",
                        what="the concept cards this server serves")
@@ -29,6 +29,8 @@ def build_rest_router(settings, semantic=None) -> APIRouter:
     # None with no key: keyless, and `/find_concepts` returns the bare list it always has.
     if semantic is None:
         semantic = SemanticLayer.from_settings(settings)
+    if prebuilt is None:
+        prebuilt = search_index.require_index(settings.index_path)
 
     @router.get("/healthz")
     async def healthz() -> dict:
@@ -41,12 +43,13 @@ def build_rest_router(settings, semantic=None) -> APIRouter:
 
     @router.get("/concepts")
     def concepts(product: str | None = None) -> list[dict]:
-        return tools.list_concepts(cdir, product=product)
+        return tools.list_concepts(cdir, product=product, prebuilt=prebuilt)
 
     @router.get("/find_concepts")
     def find_concepts(q: str, product: str | None = None, limit: int = 20) -> list[dict] | dict:
         return tools.find_concepts(cdir, q, product=product, limit=limit, semantic=semantic,
-                                   records_dir=settings.records_dir or None)
+                                   records_dir=settings.records_dir or None,
+                                   prebuilt=prebuilt)
 
     @router.get("/card/{card_id:path}")
     def card(card_id: str) -> dict:
@@ -59,6 +62,6 @@ def build_rest_router(settings, semantic=None) -> APIRouter:
     def resolve(req: ResolveRequest) -> dict:
         return tools.resolve_cards(cdir, req.ids, depth=req.depth,
                                    max_cards=settings.max_cards, max_chars=settings.max_chars,
-                                   query=req.query)
+                                   query=req.query, prebuilt=prebuilt)
 
     return router

@@ -11,6 +11,7 @@ For settings, see [Configuration](configuration.md#hive-serve).
 
 ```bash
 hive serve [--http | --stdio]
+hive index build [--concepts DIR] [--clients DIR] [--records DIR] [--out FILE]
 hive eval-deep <scenarios.jsonl> [--out DIR] [--corpus-root DIR] [--client NAME] [--max-spend USD]
 python -m hive.serve.run_eval <progressive|ceiling> <qa-set>
 python -m hive.serve.calibrate <qa-set> [--records FILE | --replay FILE]
@@ -21,6 +22,8 @@ python -m hive.serve.calibrate <qa-set> [--records FILE | --replay FILE]
 At startup, the server warms the database-object index, the concept index, and shared
 (`RECORDS_DIR`) record manifests in background daemon threads without delaying startup or
 `/healthz`; client-scoped record manifests are built on demand rather than warmed.
+With a [search index](#search-index), startup checks the index against the folders instead, and
+warms only what the index cannot serve.
 When `CLIENTS_DIR` is set, the REST door builds its own concept index on its first request, and the MCP door is the one that startup warm covers.
 
 ## REST
@@ -146,6 +149,36 @@ Exact extracted source records live under `RECORDS_DIR/<product>/` (shared) and
     Pass `table_format="json"` for the raw JSON row array.
   - Reports `newest_versions` when a newer extracted version exists; `{--text--}` marks a DOCX
     deletion and `{++text++}` marks an insertion.
+
+## Search index
+
+Without an index, the server parses the folders into memory: every card, every database-object
+manifest and, for each client that asks, that client's records. `hive index build` does that work
+once, ahead of time, and writes one SQLite file of FTS5 postings and exact identifiers, with no
+vectors or embeddings. It needs only the base install.
+
+```bash
+hive index build --out /path/to/corpus.sqlite   # the corpus settings of hive serve are the defaults
+INDEX_PATH=/path/to/corpus.sqlite hive serve
+```
+
+- **Same answers.** The index changes where the words come from. Client, product, kind, date and
+  card scoping, and the scoring, are the code that serves without it. `get_card`, `get_record` and
+  `resolve` still read the files.
+- **Used only while it is current.** The index holds the name, size and SHA-256 of each file it
+  was built from. Cards, database objects and each record folder are checked on their own. A part
+  whose files were added, removed or changed is searched from the folders, as with no index, and
+  the log says which file differs. Build the index again after the corpus changes.
+- **Fallback.** A damaged file, or one that another version of Hive built, is not used, and the
+  log says why. An `INDEX_PATH` that names no file refuses at startup.
+- **Read-only.** The server opens the file read-only and writes nothing beside it, so it can sit
+  on a read-only mount. A build writes a new file and renames it into place, and a running server
+  takes it up at its next search.
+- **Deterministic.** The same files and the same version of Hive, on the same Python and SQLite,
+  give the same bytes, wherever the folders are. They can be plain folders or a Git checkout.
+- **A record that cannot be read fails the build**, and the index from before stays.
+- **Client text.** With `CLIENTS_DIR` set, the file holds client cards and records. Protect it as
+  you protect `CLIENTS_DIR`.
 
 ## Visual assets
 

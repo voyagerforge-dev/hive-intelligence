@@ -26,6 +26,7 @@ Several env vars keep historical names so upgrades do not silently start with de
 | `CORPUS_DIR` | empty | Optional corpus repository folder; when set, startup needs a [`corpus-manifest.yaml`](hive-corpus.md#the-manifest-and-the-schema-number) with a supported schema there |
 | `CLIENTS_DIR` | empty | Optional client cards and client records; empty disables client scope cleanly |
 | `RECORDS_DIR` | empty | Optional shared records (`<product>/` folders); invalid or empty tree refuses at startup |
+| `INDEX_PATH` | empty | Optional [search index](hive-serve.md#search-index) written by `hive index build`; empty searches the folders, a path that names no file refuses at startup |
 | `ASSETS_DIR` | empty | Optional external image dir; must be disjoint from corpus/records dirs |
 | `SKILLS_DIR` | empty | Optional corpus skills served over MCP ([Skills](hive-serve.md#skills)); empty is off, a missing dir or a skill that fails a check refuses at startup |
 | `EVAL_DIR` | empty | Labelled eval sets for `run_eval`, `eval-deep`, and `hive.serve.calibrate` |

@@ -53,11 +53,15 @@ import re
 import sys
 import threading
 from array import array
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hive.serve.ranking import tokenize
+
+if TYPE_CHECKING:
+    from hive.serve import search_index
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +230,17 @@ class Index:
         for word in name | tag | desc:
             self.doc_freq[word] = self.doc_freq.get(word, 0) + 1
 
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def heads(self, numbers: Iterable[int]) -> Sequence[tuple] | Mapping[int, tuple]:
+        """The rows of `numbers`, by number, as far as a filter and the sort key read them."""
+        return self.rows
+
+    def full(self, numbers: Iterable[int]) -> list[tuple]:
+        """The whole rows of `numbers`, in that order."""
+        return [self.rows[number] for number in numbers]
+
     @property
     def name_vocab(self) -> list[str]:
         if self._vocab is None:
@@ -306,7 +321,7 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-def _term_hits(index: Index, term: str) -> tuple[dict[int, float], set[int]]:
+def _term_hits(index: Index | search_index.Entries, term: str) -> tuple[dict[int, float], set[int]]:
     """For one query term: row number -> best weight (exact word hits and fragment hits), and
     the rows where the term is an exact word of the object's name."""
     stem = _stem(term)
@@ -339,7 +354,7 @@ def has_terms(query: str) -> bool:
     return bool(_terms(query))
 
 
-def rank(index: Index, query: str, keep: Callable[[tuple], bool], limit: int,
+def rank(index: Index | search_index.Entries, query: str, keep: Callable[[tuple], bool], limit: int,
          boosts: Mapping[int, float] | None = None) -> list[tuple]:
     """The rows of `index` that answer `query`, best first, of those that `keep` accepts.
 
@@ -348,7 +363,7 @@ def rank(index: Index, query: str, keep: Callable[[tuple], bool], limit: int,
     even when no word of the query matches it."""
     terms = sorted(set(_terms(query)))
     boosts = boosts or {}
-    total = len(index.rows)
+    total = len(index)
     if not (terms or boosts) or not total:
         return []
 
@@ -369,8 +384,10 @@ def rank(index: Index, query: str, keep: Callable[[tuple], bool], limit: int,
             in_name[number] = in_name.get(number, 0) + 1
 
     ranked = []
-    for number in scores.keys() | boosts.keys():
-        row = index.rows[number]
+    found = scores.keys() | boosts.keys()
+    heads = index.heads(found)
+    for number in found:
+        row = heads[number]
         if not keep(row):
             continue
         coverage = matched.get(number, 0) / max(1, len(terms))
@@ -378,18 +395,25 @@ def rank(index: Index, query: str, keep: Callable[[tuple], bool], limit: int,
         score = scores.get(number, 0.0) * (0.5 + 0.5 * coverage) * (_PRECISION_FLOOR + (1 - _PRECISION_FLOOR) * precision)
         ranked.append((-(score + boosts.get(number, 0.0)), row[0] or "", number))
     ranked.sort()
-    return [index.rows[number] for _, _, number in ranked[:limit]]
+    return index.full([number for _, _, number in ranked[:limit]])
 
 
 def search(concepts_dir, query: str, kind: str | None = None, module: str | None = None,
-           limit: int = 20) -> list[dict]:
+           limit: int = 20, *,
+           prebuilt: search_index.SearchIndex | None = None) -> list[dict]:
     if not has_terms(query):
         return []
 
     def keep(row: tuple) -> bool:
         return (kind is None or row[1] == kind) and (module is None or row[2] == module)
 
+    rows = None
+    if prebuilt is not None:
+        rows = prebuilt.db_objects(concepts_dir,
+                                   lambda entries: rank(entries, query, keep, limit))
+    if rows is None:
+        rows = rank(_index_for(concepts_dir), query, keep, limit)
     return [
         {"id": r[0], "kind": r[1], "module": r[2], "product": r[3], "title": r[4], "description": r[5]}
-        for r in rank(_index_for(concepts_dir), query, keep, limit)
+        for r in rows
     ]

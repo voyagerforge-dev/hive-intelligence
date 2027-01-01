@@ -27,7 +27,7 @@ from collections.abc import Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import yaml
 
@@ -808,7 +808,17 @@ def _rejected(item: dict[str, Any]) -> bool:
 
 # -- versions ---------------------------------------------------------------------------------
 
-def _ranks(versions: list[Version]) -> list[tuple]:
+class Rankable(Protocol):
+    """What orders a version among the versions of its record."""
+
+    @property
+    def version(self) -> str: ...
+
+    @property
+    def header(self) -> Mapping[str, Any]: ...
+
+
+def _ranks(versions: Sequence[Rankable]) -> list[tuple]:
     """A key for each version of one record that sorts the newer one later. The numbers of the
     file names order them. If one version states no number, the time of extraction orders them
     all. Equal keys mean that the order is not known."""
@@ -832,7 +842,7 @@ def in_order(versions: list[Version]) -> list[Version]:
     return [version for _, version in ranked]
 
 
-def newest(versions: list[Version]) -> list[Version]:
+def newest[V: Rankable](versions: list[V]) -> list[V]:
     """The newest version of one record: several, if their order is not known."""
     ranks = _ranks(versions)
     return [v for v, rank in zip(versions, ranks, strict=True) if rank == max(ranks)]

@@ -121,6 +121,23 @@ def test_a_job_whose_extra_is_missing_names_the_extra(command, missing, extra, u
     assert "Traceback" not in proc.stderr
 
 
+def test_the_search_index_builds_from_the_wheel_with_the_base_install(
+        unpacked: Path, elsewhere: Path, tmp_path: Path):
+    """`hive serve` reads the index, and the machine that builds it need not serve."""
+    card = tmp_path / "concepts" / "widget" / "calibration.md"
+    card.parent.mkdir(parents=True)
+    card.write_text("---\ntitle: Calibration\n---\n\nTolerance.\n")
+    out = tmp_path / "corpus.sqlite"
+    proc = _hive(["index", "build", "--concepts", str(tmp_path / "concepts"), "--clients", "",
+                  "--records", "", "--out", str(out)], unpacked, elsewhere,
+                 prelude="sys.modules.update(dict.fromkeys("
+                         "['fastapi', 'mcp', 'psycopg', 'uvicorn', 'prometheus_client'])); ")
+    assert proc.returncode == 0, proc.stderr
+    assert str(unpacked) in proc.stderr, f"hive resolved outside the wheel:\n{proc.stderr}"
+    assert '"cards": 1,' in proc.stdout
+    assert out.is_file()
+
+
 def test_the_version_is_the_distribution_version(unpacked: Path, elsewhere: Path):
     proc = _hive(["--version"], unpacked, elsewhere)
     metadata = next(unpacked.glob("*.dist-info")) / "METADATA"

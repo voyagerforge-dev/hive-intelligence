@@ -274,6 +274,11 @@ def step3_cards(work: Path, expect_version: str) -> None:
     p = run_cli(["hive", "index", "generate", str(work / "concepts")])
     check(p.returncode == 0, f"hive index generate exited {p.returncode}")
     check((work / "concepts" / "index.md").is_file(), "it wrote the root index.md")
+    # Also shows that the SQLite of a clean install has FTS5.
+    p = run_cli(["hive", "index", "build", "--concepts", str(work / "concepts"),
+                 "--clients", "", "--records", "", "--out", str(work / "corpus.sqlite")])
+    check(p.returncode == 0, f"hive index build exited {p.returncode}")
+    check((work / "corpus.sqlite").is_file(), "it wrote the search index")
 
 
 def step4_serve(corpus: Path) -> None:

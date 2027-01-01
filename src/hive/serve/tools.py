@@ -25,12 +25,14 @@ from hive.serve.resolver import (
     browse_metadata,
     client_of_id,
     clients_base,
+    corrections_by_target,
     get_card,
     load_index,
     out_of_client_scope,
     parse_frontmatter,
     resolve,
 )
+from hive.serve.search_index import SearchIndex, load_cards
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +40,10 @@ _LEAN_FIELDS = ("id", "title", "product", "type", "regime", "version",
                 "client", "corrects", "status")
 
 
-def list_concepts(concepts_dir, clients_dir=None, client=None, product=None) -> list[dict]:
+def list_concepts(concepts_dir, clients_dir=None, client=None, product=None, *,
+                  prebuilt: SearchIndex | None = None) -> list[dict]:
     out = []
-    for c in load_index(concepts_dir, clients_dir):
+    for c in load_cards(concepts_dir, clients_dir, prebuilt):
         if c.get("type") == "correction":
             continue
         # Client-scoped cards (memory, distilled issues) surface only for their own
@@ -74,7 +77,8 @@ def _hit_row(c: dict) -> dict:
 
 def find_concepts(concepts_dir, query, clients_dir=None, product=None, limit=20,
                   client=None, semantic=None, as_of: str | None = None,
-                  records_dir=None) -> list[dict] | dict:
+                  records_dir=None, *,
+                  prebuilt: SearchIndex | None = None) -> list[dict] | dict:
     """Rank topic matches without sending the whole catalogue to the agent.
 
     Project notes use their scope, state and effective dates to decide eligibility. `as_of`
@@ -100,27 +104,32 @@ def find_concepts(concepts_dir, query, clients_dir=None, product=None, limit=20,
       caller-readable label so a fallback is never mistaken for a model ranking.
     """
     day = parse_day(as_of) if as_of is not None else None
-    index = load_index(concepts_dir, clients_dir)
+    index = load_cards(concepts_dir, clients_dir, prebuilt, query)
     if semantic is not None and getattr(semantic, "enabled", False):
         query_facets = semantic.route_facets(query)
         union = build_union(index, query, product=product, client=client, as_of=day,
                             query_facets=query_facets, keyword_limit=semantic.keyword_limit,
                             max_candidates=semantic.max_candidates,
-                            records_dir=records_dir, clients_dir=clients_dir)
+                            records_dir=records_dir, clients_dir=clients_dir,
+                            prebuilt=prebuilt)
         result = semantic.select_relevant(query, union)
         return {"hits": [_hit_row(c) for c in result.hits[:limit]],
                 "ranking": result.ranking, "reason": result.reason}
     hits, _ = _keyword_search(index, query, product, client, day, limit,
-                              records_dir=records_dir, clients_dir=clients_dir)
+                              records_dir=records_dir, clients_dir=clients_dir,
+                              prebuilt=prebuilt)
     return [_hit_row(c) for c in hits]
 
 
 def _keyword_search(index: list[dict], query: str, product, client, day: date | None, limit: int,
                     *, excluded: list[tuple[dict, str]] | None = None,
-                    records_dir=None, clients_dir=None) -> tuple[list[dict], list[dict]]:
+                    records_dir=None, clients_dir=None,
+                    prebuilt: SearchIndex | None = None) -> tuple[list[dict], list[dict]]:
     candidates = search_candidates(index, product=product, client=client, as_of=day, excluded=excluded)
-    if (records_dir or (client is not None and clients_dir)) and extract_exact_identifiers(query):
-        candidates = propagate_record_exact_ids(candidates, records_dir, clients_dir, client=client)
+    if (records_dir or (client is not None and clients_dir)) and (
+            asked := extract_exact_identifiers(query)):
+        candidates = propagate_record_exact_ids(candidates, records_dir, clients_dir,
+                                                client=client, asked=asked, prebuilt=prebuilt)
     return rank_search(query, candidates, limit), candidates
 
 
@@ -266,10 +275,14 @@ def get_card_text(
 
 def resolve_cards(concepts_dir, ids, depth: int = 1, max_cards: int = 8, max_chars: int | None = None,
                   clients_dir=None, client=None, *, include_reasons: bool = False,
-                  query: str | None = None) -> dict:
+                  query: str | None = None, prebuilt: SearchIndex | None = None) -> dict:
     links: dict[str, dict] | None = {} if include_reasons else None
+    # Which corrections apply to a card is read from the rows of every card.
+    corrections = (None if prebuilt is None else
+                   corrections_by_target(load_cards(concepts_dir, clients_dir, prebuilt)))
     resolved = resolve(concepts_dir, list(ids), depth=depth, max_cards=max_cards, max_chars=max_chars,
-                       clients_dir=clients_dir, client=client, link_reasons=links, query=query)
+                       clients_dir=clients_dir, client=client, link_reasons=links, query=query,
+                       corrections=corrections)
     result = {key: resolved[key] for key in ("card_ids", "bundle", "dropped", "corrections")}
     if links is not None:
         result["links"] = {cid: links[cid] for cid in resolved["card_ids"] if cid in links}

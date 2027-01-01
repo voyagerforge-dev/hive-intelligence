@@ -11,6 +11,7 @@ from hive.serve.app import build_rest_router
 from hive.serve.config import get_settings
 from hive.serve.mcp_app import FULL, RETRIEVAL, build_mcp, tool_profile
 from hive.serve.metrics import PrometheusHTTPMiddleware, register_content_collector
+from hive.serve.search_index import require_index
 from hive.serve.semantic import SemanticLayer
 
 # The MCP door checks the Host header against localhost names when bound to loopback, as main did.
@@ -76,7 +77,9 @@ def build_http_app(settings):
     # with no key configured, which both doors read as "keyless".
     semantic = SemanticLayer.from_settings(settings)
     conn_factory = _conn_factory(settings)
-    mcp = build_mcp(settings, conn_factory, semantic=semantic)
+    # One search index for both doors, for the same reason.
+    prebuilt = require_index(settings.index_path)
+    mcp = build_mcp(settings, conn_factory, semantic=semantic, prebuilt=prebuilt)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -84,11 +87,12 @@ def build_http_app(settings):
             yield
 
     app = FastAPI(title="OKF Serving Layer", lifespan=lifespan)
-    app.include_router(build_rest_router(settings, semantic=semantic))
+    app.include_router(build_rest_router(settings, semantic=semantic, prebuilt=prebuilt))
     app.mount("/", mcp.streamable_http_app(stateless_http=True, host=settings.host,
                                           transport_security=mcp_transport_security(settings.host)))
     try:
-        register_content_collector(settings.concepts_dir, settings.clients_dir, conn_factory)
+        register_content_collector(settings.concepts_dir, settings.clients_dir, conn_factory,
+                                   prebuilt=prebuilt)
     except ValueError:
         pass  # already registered (e.g. a second build_http_app in the same process/test run)
     return PrometheusHTTPMiddleware(app)

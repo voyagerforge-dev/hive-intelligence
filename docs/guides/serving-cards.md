@@ -20,6 +20,9 @@ uv run --extra serve hive serve --http     # or --stdio for direct MCP clients
   startup fails. Client records live under `CLIENTS_DIR` and need no extra setting.
 - `ASSETS_DIR` is optional; when set, it must point to an external image directory disjoint from
   `CONCEPTS_DIR`, `CLIENTS_DIR`, and `RECORDS_DIR`, or startup fails.
+- `INDEX_PATH` is optional; name a file that `hive index build` wrote to search it instead of
+  parsing the folders. It holds client text when `CLIENTS_DIR` is set. See
+  [Search index](../reference/hive-serve.md#search-index).
 - `LEDGER_DSN` is **required** under the default `TOOL_PROFILE=full`, and ignored under
   `TOOL_PROFILE=retrieval`.
 

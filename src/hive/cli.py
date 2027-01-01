@@ -39,6 +39,7 @@ GROUPS = {
         for name in ("check", "eval-refs", "schema", "pin", "install", "skills")
     }),
     "index": ("build the indexes of a corpus", {
+        "build": "hive.gen.scripts.index_build",
         "generate": "hive.gen.scripts.index_generate",
     }),
     "cards": ("check, stamp, draft and export cards", {
