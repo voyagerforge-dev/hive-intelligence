@@ -60,7 +60,7 @@ claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
   that changed), **Overview** (queue counts, wait medians, **Reviewers reached**, and backup/digest
   alarms), and **Contributors** (7/30/90-day approved card counts with CSV export; toggleable in
   **Settings > Contributors**). Decisions are recorded only through the assistant connector.
-  Knowledge and Ask leave out drafts, pending notes and notes that are no longer current.
+  Knowledge and Ask leave out drafts, pending notes and cards that are no longer current.
 - **Row-level isolation:** Only projects matching a group in the signed-in session appear; direct
   links to unauthorized projects return `404`, backed by PostgreSQL row-level security (RLS).
   `HIVE_APP_ADMIN_GROUP` manages projects and approval routes (1 to 4 levels) in **Settings** but
@@ -301,9 +301,9 @@ HIVE_APP_CLIENTS_DIR=<export>/clients
 Build a [search index](hive-serve.md#search-index) from it if you use one. The export holds cards
 only: records, pictures and skills stay where they are.
 
-- A retired or replaced shared concept is left out, because search does not filter concepts by
-  status. Its history stays in Hive App. Retired project notes and corrections are written with their
-  status, and search does not return them.
+- A retired or replaced shared concept is left out, because an earlier release of `hive serve`
+  returns shared concepts whatever their status. Its history stays in Hive App. Retired project notes
+  and corrections are written with their status, and search does not return them.
 - `hive-export.json` lists the files that the export owns. Hive App changes and removes no other
   file, and refuses a folder that holds files but no such list.
 - Do not edit the files. Use a [change](#change-published-cards).

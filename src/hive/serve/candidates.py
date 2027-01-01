@@ -14,56 +14,15 @@ never depends on the model being reachable.
 """
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date
 
 from hive.core.corpus import CLIENT_SCOPED_TYPES
 from hive.gen.exact_index import extract_exact_identifiers
+from hive.serve.lifecycle import exclusion, optional_day, today
 from hive.serve.ranking import score_cards
 from hive.serve.records import propagate_record_exact_ids
 from hive.serve.resolver import out_of_client_scope
 from hive.serve.search_index import SearchIndex
-
-
-def parse_day(value: object) -> date:
-    """Accept YYYY-MM-DD, including YAML's unquoted date representation."""
-    if type(value) is date:
-        return value
-    if isinstance(value, str):
-        try:
-            day = date.fromisoformat(value)
-            if day.isoformat() == value:
-                return day
-        except ValueError:
-            pass
-    raise ValueError("expected a calendar date in YYYY-MM-DD form")
-
-
-def optional_day(value: object) -> date | None:
-    return None if value in (None, "") else parse_day(value)
-
-
-NOT_CURRENT_STATUSES = frozenset({"draft", "pending"})
-ENDED_STATUSES = frozenset({"superseded", "retired"})
-
-
-def _note_exclusion(card: dict, day: date) -> str | None:
-    status = card.get("status")
-    if status is not None and not isinstance(status, str):
-        return "invalid_status"
-    if status in NOT_CURRENT_STATUSES:
-        return "not_approved"
-    try:
-        since = optional_day(card.get("since"))
-        until = optional_day(card.get("until"))
-    except ValueError:
-        return "invalid_date"  # never treat an unreadable bound as an open interval
-    if since is not None and since > day:
-        return "not_yet_effective"
-    if status in ENDED_STATUSES and until is None:
-        return "missing_end_date"
-    if until is not None and day >= until:
-        return "ended"
-    return None
 
 
 def in_search_scope(card: dict, client=None, product=None) -> bool:
@@ -78,12 +37,12 @@ def in_search_scope(card: dict, client=None, product=None) -> bool:
 def search_candidates(index: list[dict], *, product=None, client=None,
                       as_of: date | None = None,
                       excluded: list[tuple[dict, str]] | None = None) -> list[dict]:
-    day = as_of or datetime.now(UTC).date()
+    day = as_of or today()
     candidates = []
     for card in index:
         if not in_search_scope(card, client, product):
             continue  # even exclusion evidence must stay inside the selected scope
-        reason = None if card.get("type") == "concept" else _note_exclusion(card, day)
+        reason = exclusion(card, day)
         if reason is None:
             candidates.append(card)
         elif excluded is not None:

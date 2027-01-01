@@ -94,8 +94,9 @@ def _valid_optional_day(value: object) -> bool:
     return True
 
 
-def lint(clients_dir, concepts_dir, known=MappingProxyType({})):
-    """`known.get(id)` gives the type and client of a card outside these folders, else None."""
+def lint(clients_dir, concepts_dir, known=MappingProxyType({}), unreadable=frozenset()):
+    """`known.get(id)` gives the type and client of a card outside these folders, else None.
+    `unreadable` holds the ids of cards that exist, but whose header the caller could not read."""
     mems = _memories(str(clients_dir))
     concept_ids = _concept_ids(str(concepts_dir))
     errors = []
@@ -110,11 +111,19 @@ def lint(clients_dir, concepts_dir, known=MappingProxyType({})):
         for rid in _link_targets(fm):
             if rid in concept_ids:
                 continue
+            if rid in unreadable and not rid.startswith(CLIENTS_PREFIX):
+                errors.append(f"{cid}: the header of link target '{rid}' cannot be read")
+                continue
             # Outside these folders a link may name a shared card, never another client's.
             outside = known.get(rid)
             if outside is None or outside.get("client"):
                 errors.append(f"{cid}: dangling link target '{rid}'")
+        # An unreadable header cannot say whose memory it is, so its id must.
+        own_memory = f"{CLIENTS_PREFIX}{fm.get('client')}/{MEMORY}/"
         for sid in _as_list(fm.get("supersedes")):
+            if isinstance(sid, str) and sid.startswith(own_memory) and sid in unreadable:
+                errors.append(f"{cid}: the header of superseded card '{sid}' cannot be read")
+                continue
             sup = mems.get(sid)
             if sup is None:
                 outside = known.get(sid) or {}

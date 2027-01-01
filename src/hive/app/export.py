@@ -9,7 +9,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 
 from hive.core.corpus import CLIENTS, CONCEPTS, split_card, within
-from hive.serve.candidates import ENDED_STATUSES
+from hive.serve.lifecycle import ENDED_STATUSES
 from hive.serve.resolver import client_of_id
 
 from . import history
@@ -103,9 +103,9 @@ def write(folder: Path, cards: dict[str, str]) -> tuple[int, int]:
 
 
 def _current(card_id: str, content: str) -> bool:
-    """Whether the export holds this version. The search server does not filter concepts by
-    status, so a retired or replaced concept must not be in the folder it reads. It does filter
-    project notes and corrections, which therefore stay and say why they are not returned."""
+    """Whether the export holds this version. A search server from before shared concepts were
+    filtered by status returns every concept in the folder it reads, so a retired or replaced one
+    must not be there. Every server filters project notes and corrections, which therefore stay."""
     try:
         header = split_card(content)[0]
     except yaml.YAMLError:

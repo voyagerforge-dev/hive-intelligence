@@ -16,6 +16,7 @@ from hive.gen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
 from hive.gen.links import LINK_KIND_SET, extract_link_targets, extract_typed_links
 from hive.gen.records import RECORD, parse_id
 from hive.gen.records import TEXT as RECORD_TEXT
+from hive.serve import lifecycle
 from hive.serve.ranking import STOPWORDS, tokenize
 
 _CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
@@ -359,7 +360,15 @@ def get_card(concepts_dir, card_id: str, clients_dir=None) -> str | None:
 def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
             max_chars: int | None = None, corrections: dict[str, list[str]] | None = None,
             clients_dir=None, client=None, link_reasons: dict[str, dict] | None = None,
-            query: str | None = None) -> dict:
+            query: str | None = None, index: list[dict] | None = None) -> dict:
+    """Load `ids` with the cards they link to and their corrections.
+
+    A link to a replaced or retired card is not followed; one asked for by id is returned, and
+    the bundle says what replaced it. `index` is the rows of every card, read from the folders
+    when absent.
+    """
+    day = lifecycle.today()
+
     def cpath(cid):
         return card_path(concepts_dir, cid, clients_dir)
 
@@ -401,6 +410,8 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                     rcl = client_of_id(rid)
                     if rcl is not None and rcl != client:
                         continue  # cross-client / out-of-scope memory guard (do NOT mark seen)
+                    if lifecycle.has_ended(rfm, day):
+                        continue
                     overlap = 0
                     if q_toks:
                         rtext = f"{rid} {rfm.get('title', '')} {rfm.get('description', '')} {lsrc}"
@@ -428,8 +439,12 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                 kept.append(cid)
                 used += cost
         selected = kept
+    ended = {cid: fm for cid in selected if lifecycle.has_ended(fm := cfm(cid), day)}
+    if index is None:
+        index = load_index(concepts_dir, clients_dir) if corrections is None or ended else []
     if corrections is None:
-        corrections = corrections_by_target(load_index(concepts_dir, clients_dir))
+        corrections = corrections_by_target(index)
+    notices = {cid: lifecycle.ended_notice(fm, index, cid, day) for cid, fm in ended.items()}
     correction_ids: list[str] = []
     for cid in selected:
         for corr in corrections.get(cid, []):
@@ -443,6 +458,8 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
     card_texts = {cid: cpath(cid).read_text() for cid in all_ids}
 
     def _format_bundle_card(cid: str) -> str:
+        if cid in notices:
+            return f"{card_texts[cid].rstrip()}\n\n{notices[cid]}\n"
         edge = edge_info.get(cid)
         if edge is not None and edge[1] in LINK_KIND_SET:
             from_id, lkind = edge

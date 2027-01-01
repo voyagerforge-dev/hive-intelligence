@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from hive.gen.llm import extract_json
+from hive.serve.lifecycle import has_ended, today
 from hive.serve.resolver import load_index, out_of_client_scope, resolve
 
 _SELECT_SYS = (
@@ -84,8 +85,10 @@ def answer_question(concepts_dir, question, *, select_llm, answer_llm,
     # Filter before constructing the model prompt, not only during resolution: otherwise
     # out-of-context titles and descriptions reach the gateway even if no card is loaded.
     # Keep the predicate shared with tools.list_concepts.
+    day = today()
     concepts = [c for c in index
-                if c.get("type") != "correction" and not out_of_client_scope(c, client)]
+                if c.get("type") != "correction" and not out_of_client_scope(c, client)
+                and not has_ended(c, day)]
     if mode == "ceiling":
         # No selection call is made, so the selector cannot have returned nothing.
         select_empty = False

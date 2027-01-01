@@ -27,10 +27,10 @@ KIND_NAMES = {"concept": "Concept", "correction": "Correction", "memory": "Memor
               "dbobject": "Database object", "doc": "Document", "mapping": "Mapping",
               "table": "Table", "diagram": "Diagram"}
 UNREVIEWED = {"not_approved", "invalid_status"}
-NOT_CURRENT = {"ended": "This note has ended. Search no longer returns it.",
-               "missing_end_date": "This note is replaced or retired. Search no longer returns it.",
-               "not_yet_effective": "This note is not in effect yet.",
-               "invalid_date": "This note's dates cannot be read. Search does not return it."}
+NOT_CURRENT = {"ended": "This card has ended. Search no longer returns it.",
+               "missing_end_date": "This card is replaced or retired. Search no longer returns it.",
+               "not_yet_effective": "This card is not in effect yet.",
+               "invalid_date": "This card's dates cannot be read. Search does not return it."}
 
 
 def record_kind(cite: str) -> str:

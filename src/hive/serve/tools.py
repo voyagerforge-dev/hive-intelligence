@@ -10,10 +10,17 @@ from hive.gen.exact_index import extract_exact_identifiers
 from hive.serve.assets import available_card_assets, format_available_assets_notice
 from hive.serve.candidates import (
     build_union,
-    optional_day,
-    parse_day,
     rank_search,
     search_candidates,
+)
+from hive.serve.lifecycle import (
+    ended_notice,
+    has_ended,
+    is_dated,
+    optional_day,
+    parse_day,
+    superseded_ids,
+    today,
 )
 from hive.serve.ranking import matching_words, tokenize
 from hive.serve.record_bridge import (
@@ -25,7 +32,6 @@ from hive.serve.resolver import (
     browse_metadata,
     client_of_id,
     clients_base,
-    corrections_by_target,
     get_card,
     load_index,
     out_of_client_scope,
@@ -43,6 +49,7 @@ _LEAN_FIELDS = ("id", "title", "product", "type", "regime", "version",
 def list_concepts(concepts_dir, clients_dir=None, client=None, product=None, *,
                   prebuilt: SearchIndex | None = None) -> list[dict]:
     out = []
+    day = today()
     for c in load_cards(concepts_dir, clients_dir, prebuilt):
         if c.get("type") == "correction":
             continue
@@ -51,6 +58,8 @@ def list_concepts(concepts_dir, clients_dir=None, client=None, product=None, *,
         if out_of_client_scope(c, client):
             continue
         if product is not None and c.get("product") != product:
+            continue
+        if has_ended(c, day):
             continue
         # Lean rows only, and null keys omitted. The description is what balloons this
         # (on a large corpus it takes the listing over the client token cap), and the
@@ -71,7 +80,7 @@ def _day_text(value: object) -> str | None:
 def _hit_row(c: dict) -> dict:
     return {"id": c.get("id"), "title": c.get("title"), "product": c.get("product"),
             "description": c.get("description"), "since": _day_text(c.get("since")),
-            "until": None if c.get("type") == "concept" else _day_text(c.get("until")),
+            "until": _day_text(c.get("until")) if is_dated(c) else None,
             "status": c.get("status")}
 
 
@@ -81,8 +90,9 @@ def find_concepts(concepts_dir, query, clients_dir=None, product=None, limit=20,
                   prebuilt: SearchIndex | None = None) -> list[dict] | dict:
     """Rank topic matches without sending the whole catalogue to the agent.
 
-    Project notes use their scope, state and effective dates to decide eligibility. `as_of`
-    is an optional YYYY-MM-DD string; omitting it means the current UTC day.
+    Project notes use their scope, state and effective dates to decide eligibility, and a shared
+    concept that is replaced or retired uses its state and dates too. `as_of` is an optional
+    YYYY-MM-DD string; omitting it means the current UTC day.
 
     Descriptions let the caller choose which ids to resolve. The public search contract
     is in docs/reference/hive-serve.md#search; scoring details live in ranking.py. When
@@ -156,7 +166,7 @@ def find_concepts_with_reasons(concepts_dir, query: str, clients_dir=None, *,
     exact_query = extract_exact_identifiers(query)
     replacements: dict[str, list[str]] = {}
     for card in candidates:
-        for old in _ids(card.get("supersedes")):
+        for old in superseded_ids(card):
             replacements.setdefault(old, []).append(card["id"])
 
     return {
@@ -170,10 +180,6 @@ def find_concepts_with_reasons(concepts_dir, query: str, clients_dir=None, *,
                      for card, reason in excluded
                      if (words := matching_words(terms, card, query_exact=exact_query))],
     }
-
-
-def _ids(value: object) -> list[str]:
-    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
 def _is_alias(root: Path, rel_id: str) -> bool:
@@ -238,6 +244,7 @@ def get_card_text(
     *,
     assets_dir=None,
     records_dir=None,
+    prebuilt: SearchIndex | None = None,
 ) -> str:
     text = get_card(concepts_dir, card_id, clients_dir)
     if text is None:
@@ -245,14 +252,19 @@ def get_card_text(
     card_client = client_of_id(card_id)
     want_assets = bool(assets_dir)
     want_records = bool(records_dir or (card_client is not None and clients_dir))
-    if not want_assets and not want_records:
-        return text
     try:
         frontmatter = parse_frontmatter(text)
     except Exception:  # notices are optional and must never cost the caller the card text
         logger.warning("could not parse frontmatter for card %r notices", card_id, exc_info=True)
         return text
     notices: list[str] = []
+    day = today()
+    if has_ended(frontmatter, day):
+        try:
+            index = load_cards(concepts_dir, clients_dir, prebuilt)
+            notices.append(ended_notice(frontmatter, index, card_id, day))
+        except Exception:  # a broken card elsewhere must not cost the caller this card's text
+            logger.warning("could not look up what replaced card %r", card_id, exc_info=True)
     if want_assets:
         try:
             available = available_card_assets(assets_dir, frontmatter, client=card_client)
@@ -282,12 +294,9 @@ def resolve_cards(concepts_dir, ids, depth: int = 1, max_cards: int = 8, max_cha
                   clients_dir=None, client=None, *, include_reasons: bool = False,
                   query: str | None = None, prebuilt: SearchIndex | None = None) -> dict:
     links: dict[str, dict] | None = {} if include_reasons else None
-    # Which corrections apply to a card is read from the rows of every card.
-    corrections = (None if prebuilt is None else
-                   corrections_by_target(load_cards(concepts_dir, clients_dir, prebuilt)))
     resolved = resolve(concepts_dir, list(ids), depth=depth, max_cards=max_cards, max_chars=max_chars,
                        clients_dir=clients_dir, client=client, link_reasons=links, query=query,
-                       corrections=corrections)
+                       index=load_cards(concepts_dir, clients_dir, prebuilt))
     result = {key: resolved[key] for key in ("card_ids", "bundle", "dropped", "corrections")}
     if links is not None:
         result["links"] = {cid: links[cid] for cid in resolved["card_ids"] if cid in links}

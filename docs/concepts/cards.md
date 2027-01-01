@@ -102,7 +102,9 @@ stateDiagram-v2
 ```
 
 Optional ISO date headers `since` (inclusive) and `until` (exclusive) bound when a note applies.
-Search skips project notes that are `draft`, `pending`, or outside their date window.
+Search skips project notes that are `draft`, `pending`, or outside their date window. It also skips
+every shared card that is `superseded` or `retired`, and reading such a card by its ID
+[names the current one](../reference/hive-serve.md#replaced-and-retired-cards).
 
 ### Corrections apply only when approved
 
