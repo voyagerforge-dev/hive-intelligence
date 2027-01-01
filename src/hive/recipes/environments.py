@@ -32,10 +32,12 @@ class Environment:
     def label(self) -> str:
         return f"{self.name} (production)" if self.production else self.name
 
-    def resolved(self) -> dict[str, str]:
-        """Each variable that has a value, with the `{{x}}` inside it filled. An empty one is
-        left out, so that `{{token}}` stays a variable in the request."""
+    def resolved(self, typed: Mapping[str, str] | None = None) -> dict[str, str]:
+        """Each variable that has a value, with the `{{x}}` inside it filled. A typed value goes in
+        before the filling, so that a variable built from it follows. An empty one is left out, so
+        that `{{token}}` stays a variable in the request."""
         values = {row["key"]: row["value"] for row in self.values if row["value"]}
+        values |= {key: str(value) for key, value in (typed or {}).items() if value}
         for _ in range(len(values)):
             filled = {key: _fill(value, values) for key, value in values.items()}
             if filled == values:

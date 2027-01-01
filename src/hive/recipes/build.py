@@ -434,7 +434,7 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
                           f"The optional steps are {', '.join(sorted(optional)) or 'none'}")
     secret_names = secret_variables(env)
     check_inputs(folder, env, values=given, settings=settings, counters=counters or {}, variables=variables)
-    filled = env.resolved() | {k: str(v) for k, v in variables.items() if v}
+    filled = env.resolved(variables)
     extra = {"env": _env_context(env), "lookup": folder.lookup, "settings": settings}
     now = now or datetime.now(UTC)
 

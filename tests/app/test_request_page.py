@@ -183,6 +183,12 @@ def test_the_filled_in_view_matches_the_tool(browser):
         "counters": {"SHP": 7}, "values": {"expected_at": "2030-01-02T03:04:00Z"}}))
 
 
+def test_the_default_shown_for_a_variable_follows_the_typed_host(browser):
+    reply = submit(browser, read(browser, SHIPMENT), variable__envurl="https://qa.example.invalid")
+
+    assert 'placeholder="https://qa.example.invalid/receiving"' in reply.text
+
+
 def test_rows_are_added_filled_and_removed(browser):
     page = built(browser, read(browser, CARTONS), counter__CTN="7")
     page = built(browser, page, button="add:cartons")

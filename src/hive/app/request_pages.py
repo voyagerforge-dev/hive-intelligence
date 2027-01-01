@@ -295,14 +295,16 @@ def form_view(folder: Folder, recipe: Mapping, described: Mapping, inputs: Input
             fields.append(_control(entry, inputs.given.get(name),
                                    computed.get(name, entry.get("default"))))
     env = folder.environments.get(inputs.environment)
-    secret, resolved = secret_variables(env), env.resolved()
+    # A typed value that looks like a secret must not come back inside the default of another field.
+    typed = {name: _echo(value) for name, value in inputs.variables.items()}
+    secret, resolved = secret_variables(env), env.resolved(typed)
     return {
         "fields": fields, "tables": tables,
         "counters": [{"prefix": prefix, "value": _echo(inputs.counters.get(prefix, ""))}
                      for prefix in _counters_of(described)],
         "steps": [dict(step, on=inputs.steps.get(step["id"], step["on"]))
                   for step in described["optional_steps"]],
-        "variables": [{"name": row["key"], "value": _echo(inputs.variables.get(row["key"], "")),
+        "variables": [{"name": row["key"], "value": typed.get(row["key"], ""),
                        "default": resolved.get(row["key"], "")}
                       for row in env.values if row["key"] not in secret],
     }

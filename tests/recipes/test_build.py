@@ -65,6 +65,12 @@ def test_values_view_fills_the_environment_and_keeps_the_token_a_variable(sample
     assert body["Attributes"] == {"Customer": "C-9"}
 
 
+def test_a_typed_host_reaches_the_addresses_built_from_it(sample):
+    # The sample builds `receiving` from `envurl`, and every path starts at `receiving`.
+    result = shipment(sample, view="values", variables={"envurl": "https://qa.example.invalid"})
+    assert result["requests"][0]["url"] == "https://qa.example.invalid/receiving/api/shipments"
+
+
 def test_a_value_only_an_earlier_answer_gives_is_said_to_be_set_by_hand(sample):
     result = shipment(sample, steps={"arrive": True})
     arrive = result["requests"][1]
