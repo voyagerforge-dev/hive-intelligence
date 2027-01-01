@@ -325,6 +325,86 @@ Check the line.
     assert not (tmp_path / "notes").exists()
 
 
+def test_a_link_that_only_names_some_file_refuses(tmp_path):
+    corpus = tmp_path / "corpus"
+    (tmp_path / "elsewhere.md").write_text("Not part of the corpus.\n", encoding="utf-8")
+    # Each of these opens a file when read as a path, and none is a card id.
+    targets = (str(corpus / "clients/northwind/memory/calibration-override"),
+               "./widget/assembly-process", "widget//assembly-process", "widget/log",
+               "widget/manual/text", "widget/outside")
+    cards = CARDS | {
+        "concepts/widget/log.md": "Change log.\n",
+        "concepts/widget/manual/record.yaml": "name: manual\n",
+        "concepts/widget/manual/text.md": "The text of a record.\n",
+        "concepts/widget/line-check.md": "---\ntype: concept\ntitle: Widget Line Check\n"
+                                         "status: approved\nrelated:\n"
+                                         + "".join(f"- {target}\n" for target in targets)
+                                         + "---\n\nCheck the line.\n",
+    }
+    _corpus(corpus, cards)
+    (corpus / "concepts/widget/outside.md").symlink_to(tmp_path / "elsewhere.md")
+
+    with pytest.raises(SystemExit) as refused:
+        export_notes.main([str(corpus), str(tmp_path / "notes")])
+
+    for target in targets:
+        assert f"widget/line-check links to {target}, which is not in the corpus" in str(
+            refused.value)
+    assert not (tmp_path / "notes").exists()
+
+
+def test_a_correction_of_a_card_left_out_is_left_out_with_it(tmp_path, capsys):
+    cards = CARDS | {
+        "concepts/widget/corrections/torque-restated.md": """\
+---
+type: correction
+title: Torque is 4 units
+corrects: widget/torque-settings
+status: approved
+---
+
+Torque is 4 units.
+""",
+        "concepts/widget/corrections/torque-restated-again.md": """\
+---
+type: correction
+title: Torque is 5 units
+corrects: widget/corrections/torque-restated
+status: approved
+---
+
+Torque is 5 units.
+"""}
+
+    notes = _export(tmp_path, cards)
+
+    assert not [name for name in notes if "torque" in name]
+    assert "left out 4 cards" in capsys.readouterr().out
+
+
+def test_only_taxonomy_files_of_the_corpus_that_name_an_area_place_cards(tmp_path):
+    listed = "concepts:\n- id: routing-rules\n"
+    corpus = _corpus(tmp_path / "corpus", CARDS | {"taxonomy....yaml": listed})
+    (tmp_path / "outside.yaml").write_text(listed, encoding="utf-8")
+    (corpus / "taxonomy.gadget.borrowed.yaml").symlink_to(tmp_path / "outside.yaml")
+    (corpus / "taxonomy.gadget.folder.yaml").mkdir()
+
+    assert export_notes.main([str(corpus), str(tmp_path / "notes")]) == 0
+
+    assert "concepts/gadget/routing-rules.md" in _files(tmp_path / "notes")
+
+
+def test_a_card_that_cannot_be_opened_is_refused_by_name(tmp_path):
+    corpus = _corpus(tmp_path / "corpus")
+    (corpus / "concepts/widget/gone.md").symlink_to(corpus / "concepts/widget/moved-away.md")
+
+    with pytest.raises(SystemExit) as refused:
+        export_notes.main([str(corpus), str(tmp_path / "notes")])
+
+    assert "concepts/widget/gone.md cannot be read" in str(refused.value)
+    assert not (tmp_path / "notes").exists()
+
+
 @pytest.mark.parametrize(("name", "why"), [
     ("concepts/widget/Assembly-Process.md",
      "widget/Assembly-Process and widget/assembly-process would be the same note"),

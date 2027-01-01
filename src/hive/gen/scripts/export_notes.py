@@ -53,16 +53,15 @@ class _Card:
 def _read_card(path: Path, card_id: str) -> _Card:
     try:
         return _Card(card_id, *split_card(path.read_text(encoding="utf-8")))
-    except (UnicodeDecodeError, yaml.YAMLError) as error:
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
         raise SystemExit(f"{CONCEPTS}/{card_id}.md cannot be read: {error}") from None
 
 
 def _concept_files(concepts: Path) -> list[tuple[str, Path]]:
-    """(card id, file) of every card under concepts/ outside the `db` tier, in id order."""
+    """(card id, file) of every card under concepts/, the `db` tier included, in id order."""
     root = concepts.resolve()
     found = []
-    for folder, folders, names in os.walk(concepts):
-        folders[:] = [name for name in folders if name != "db"]
+    for folder, _, names in os.walk(concepts):
         for name in names:
             path = Path(folder, name)
             if (not name.endswith(".md") or name in ("index.md", "log.md")
@@ -78,6 +77,13 @@ def _exported(card: _Card) -> bool:
             and card.front.get("status") == "approved")
 
 
+def _corrected(card: _Card) -> str | None:
+    """The card id a correction corrects, or None."""
+    if card.front.get("type") == "correction" and card.front.get("corrects"):
+        return str(card.front["corrects"]).strip()
+    return None
+
+
 def _areas(corpus: Path, products: set[str]) -> dict[str, str]:
     """{card id, or `*/<name>` for any product: area} from the corpus's approved taxonomies.
 
@@ -85,9 +91,11 @@ def _areas(corpus: Path, products: set[str]) -> dict[str, str]:
     A card that two taxonomies list takes the first by file name.
     """
     areas: dict[str, str] = {}
+    root = corpus.resolve()
     for path in sorted(corpus.glob("taxonomy.*.yaml")):
         parts = path.name.split(".")[1:-1]
-        if "draft" in parts:
+        # An empty part would make the area a folder such as `..`.
+        if "draft" in parts or "" in parts or not path.is_file() or not within(path, root):
             continue
         product = parts[0] if parts and parts[0] in products else "*"
         area = ".".join(parts[1:] if product != "*" else parts)
@@ -96,7 +104,8 @@ def _areas(corpus: Path, products: set[str]) -> dict[str, str]:
         try:
             held = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             names = [str(concept["id"]) for concept in held.get("concepts") or ()]
-        except (UnicodeDecodeError, yaml.YAMLError, AttributeError, KeyError, TypeError) as error:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, AttributeError, KeyError,
+                TypeError) as error:
             raise SystemExit(f"the taxonomy {path.name} cannot be read: "
                              f"{type(error).__name__}") from None
         for name in names:
@@ -169,44 +178,49 @@ class Export:
     left_out_links: int
 
 
-def _on_disk(concepts: Path, card_id: str) -> bool:
-    parts = card_id.split("/")
-    return ".." not in parts and (concepts / f"{card_id}.md").is_file()
-
-
 def build_notes(corpus: Path) -> Export:
     concepts = require_dir(str(corpus / CONCEPTS), setting=f"corpus_dir/{CONCEPTS}",
                            what="the cards to export")
+    files = _concept_files(concepts)
+    # A link is matched against these ids only, so no other spelling of a path passes as a card.
+    on_disk = {card_id for card_id, path in files if path.is_file()}
     cards: dict[str, _Card] = {}
     left_out = 0
-    for card_id, path in _concept_files(concepts):
+    for card_id, path in files:
+        if "db" in card_id.split("/")[:-1]:
+            continue
         card = _read_card(path, card_id)
         if _exported(card):
             cards[card_id] = card
         else:
             left_out += 1
+    # A correction goes only beside the card it corrects, and so does a correction of it.
+    while orphans := [card_id for card_id, card in cards.items()
+                      if (target := _corrected(card)) in on_disk and target not in cards]:
+        for card_id in orphans:
+            del cards[card_id]
+        left_out += len(orphans)
     if not cards:
-        raise SystemExit(f"corpus_dir={corpus} holds no approved concept or correction card under "
-                         f"{CONCEPTS}/, so there is nothing to export.")
+        raise SystemExit(f"corpus_dir={corpus} holds no approved concept or correction card to "
+                         f"export under {CONCEPTS}/.")
 
     areas = _areas(corpus, {p.name for p in concepts.iterdir() if p.is_dir()})
     broken: list[str] = []
     unwritten: set[tuple[str, str]] = set()
     for card in cards.values():
         links = [(to, kind) for to, kind, _source in extract_typed_links(card.front)]
-        corrected = None
-        if card.front.get("type") == "correction" and card.front.get("corrects"):
-            corrected = str(card.front["corrects"]).strip()
+        corrected = _corrected(card)
+        if corrected:
             links.append((corrected, "corrects"))
-        _place(card, areas, corrected if corrected in cards else None)
+        _place(card, areas, corrected)
         for target, kind in links:
             if target in cards:
                 if target != card.id:
                     card.links.setdefault(target, []).append(kind)
             elif target.startswith("clients/"):
                 broken.append(f"{card.id} links to {target}, which is a client card")
-            elif _on_disk(concepts, target):
-                # A database object or unapproved card: the corpus is right to link to it, and
+            elif target in on_disk:
+                # A database object or a card left out: the corpus is right to link to it, and
                 # the notes never hold it.
                 unwritten.add((card.id, target))
             else:
@@ -238,7 +252,7 @@ def _empty_folder(value: str, corpus: Path) -> Path:
     if not value.strip():
         raise SystemExit("notes_dir is not set, so there is nowhere to write the notes.")
     folder = Path(value).expanduser()
-    if folder.resolve().is_relative_to(corpus.resolve()):
+    if within(folder, corpus.resolve()):
         raise SystemExit(f"notes_dir={value} is inside corpus_dir. Notes written there would be "
                          "read back as cards. Name a folder outside the corpus.")
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
@@ -264,8 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         note.write_text(text, encoding="utf-8", newline="\n")
     print(f"wrote {len(export.notes) - 1} notes in {export.areas} areas and index.md to {folder}\n"
           f"left out {export.left_out_cards} cards that are not approved concept or correction "
-          "cards (database objects are not counted)\n"
-          f"left out {export.left_out_links} links to database objects and unapproved cards")
+          "cards, or that correct a card left out (database objects are not counted)\n"
+          f"left out {export.left_out_links} links to database objects and cards left out")
     return 0
 
 

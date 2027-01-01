@@ -94,7 +94,8 @@ or tracks progress through them. `<corpus_dir>` is the corpus root, the folder t
 and needs no network. The same corpus always gives the same files.
 
 **What is exported.** Every `concept` and `correction` card under `concepts/` with
-`status: approved`. A card with no `status` is not approved. `clients/` is never read, and database
+`status: approved`. A card with no `status` is not approved. A correction of a card that is not
+exported is left out with it. `clients/` is never read, and database
 objects (`db/` folders) are never written. The command reads the folder layout and not Git, so a
 plain Markdown export that keeps this layout reads the same way.
 
@@ -119,10 +120,10 @@ correction sits in the area of the card it corrects.
 links back to its correction. The `## Related` list that `conformance-pass` generates is replaced by
 it. Other text is copied as it is.
 
-**Links that are left out or refused.** A link to a database object or to a card that is not
-exported, such as a draft, is left out, and the command prints how many. A link to a card that does
-not exist, or to a client card, stops the run. The message names each such link and nothing is
-written.
+**Links that are left out or refused.** A link names a card by its id. A link to a database object
+or to a card that is not exported, such as a draft, is left out, and the command prints how many. A
+link to a client card, or to anything that is not a card id under `concepts/`, stops the run. The
+message names each such link and nothing is written.
 
 ## Deprecated model stages
 
