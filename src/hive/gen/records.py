@@ -225,9 +225,8 @@ def _clean_anchor_candidate(kind: str, raw: str) -> str | None:
     elif kind in ("dotted", "dotted_camel"):
         if low.endswith(_NON_CONFIG_SUFFIXES):
             return None
-    elif kind == "all_caps":
-        if token in _UPPER_HEADING_STOPWORDS:
-            return None
+    elif kind == "all_caps" and token in _UPPER_HEADING_STOPWORDS:
+        return None
     return token
 
 
