@@ -17,11 +17,10 @@ What it checks, and why each exists:
   historical version is fine and is not checked; install pins are.
 - **The released set is the whole engine and nothing else.** Re-stated from
   `tools/released-packages.sh` (the one place it is stated): every name there has a
-  pyproject (`hive` at the root, the rest under `tooling/` or `oldnames/`), all carry the same
-  version, and no other folder holds one. A distribution people install is advertised in the
-  README and offered in both issue-form dropdowns; the last release of an old name is listed in
-  `docs/deprecated.md`. One added to the release path without those surfaces would be built,
-  shipped and un-discoverable.
+  pyproject (`hive` at the root, the rest under `tooling/`), all carry the same version, and no
+  other folder holds one. A distribution people install is advertised in the README and offered
+  in both issue-form dropdowns. One added to the release path without those surfaces would be
+  built, shipped and un-discoverable.
 - **Per-package pyproject metadata is complete.** Name, version, license expression,
   licence files, README, project URLs and a wheel target; a wheel that ships without
   `LICENSE`/`NOTICE` is an unlicensed artefact, and the build already refuses it - this
@@ -174,12 +173,7 @@ def _package_dir(pkg: str) -> Path:
     tools/released-packages.sh gives it."""
     if pkg == "hive":
         return ROOT
-    old = ROOT / "oldnames" / pkg
-    return old if old.is_dir() else ROOT / "tooling" / pkg
-
-
-def _is_old_name(pkg: str) -> bool:
-    return _package_dir(pkg).parent.name == "oldnames"
+    return ROOT / "tooling" / pkg
 
 
 def _engine_version(packages: list[str]) -> str:
@@ -204,14 +198,13 @@ def _released_packages() -> list[str]:
 
 
 def _link_scanned_md() -> list[Path]:
-    """Product docs plus the package READMEs under `tooling/` and `oldnames/`."""
+    """Product docs plus the package READMEs under `tooling/`."""
     seen = set(SCANNED_MD)
     out = list(SCANNED_MD)
-    for folder in ("tooling", "oldnames"):
-        for readme in sorted((ROOT / folder).glob("*/README.md")):
-            if readme not in seen:
-                out.append(readme)
-                seen.add(readme)
+    for readme in sorted((ROOT / "tooling").glob("*/README.md")):
+        if readme not in seen:
+            out.append(readme)
+            seen.add(readme)
     return out
 
 
@@ -268,8 +261,6 @@ def check_released_set(packages: list[str], version: str) -> list[str]:
     readme = (ROOT / "README.md").read_text()
     bug_form = (ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").read_text()
     feature_form = (ROOT / ".github" / "ISSUE_TEMPLATE" / "feature_request.yml").read_text()
-    deprecated_page = ROOT / "docs" / "deprecated.md"
-    deprecated = deprecated_page.read_text() if deprecated_page.is_file() else ""
 
     for pkg in packages:
         dist = f"vf-{pkg}"
@@ -284,10 +275,6 @@ def check_released_set(packages: list[str], version: str) -> list[str]:
             )
         # Whole-name matches: `vf-hive` is a prefix of every other name.
         named = re.compile(re.escape(dist) + r"(?![-\w])")
-        if _is_old_name(pkg):
-            if not named.search(deprecated):
-                problems.append(f"docs/deprecated.md does not name the old distribution {dist}")
-            continue
         if not re.search("pip install [\"']?" + named.pattern, readme):
             problems.append(f"README does not advertise `pip install {dist}`")
         for form, name in ((bug_form, "bug_report.yml"), (feature_form, "feature_request.yml")):
@@ -299,8 +286,7 @@ def check_released_set(packages: list[str], version: str) -> list[str]:
 
     # The set the release path builds and the projects in the tree must match.
     # Standalone container services (STANDALONE_SERVICES) are accounted for separately.
-    discovered = [d.parent.name for folder in ("tooling", "oldnames")
-                  for d in (ROOT / folder).glob("*/pyproject.toml")]
+    discovered = [d.parent.name for d in (ROOT / "tooling").glob("*/pyproject.toml")]
     if (ROOT / "pyproject.toml").is_file():
         discovered.append("hive")
     standalone = sorted(STANDALONE_SERVICES & set(discovered))

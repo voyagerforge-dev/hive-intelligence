@@ -14,11 +14,11 @@ Extras keep the dependencies of one job out of the installs of the others.
 |---|---|---|
 | `vf-hive` | `src/hive/`, root `pyproject.toml` | Active: every job, with extras `serve`, `app`, `ingest`, `dbparse`, `r2`, `local-docling` and `local-ml` |
 | `vf-hive-prep` | `tooling/hive-prep/` | [Deprecated](../deprecated.md#hive-prep). Stays apart until its legacy Office formats have a replacement, because its PDF library is AGPL |
-| `vf-hive-gen`, `vf-hive-serve`, `vf-hive-app`, `vf-hive-ingest`, `vf-hive-dbparse`, `vf-hive-apispec` | `oldnames/` | One last release each. No job code: they depend on `vf-hive` and keep the [old imports and commands](../deprecated.md#old-distribution-names) |
-| `vf-hive-author`, `vf-hive-zendesk` | `oldnames/` | One last release each, which only says the job is retired |
+| `vf-hive-gen`, `vf-hive-serve`, `vf-hive-app`, `vf-hive-ingest`, `vf-hive-dbparse`, `vf-hive-apispec` | none (removed) | Last released at 0.13.0. No job code: they depend on `vf-hive==0.13.0` and keep the [old imports and commands](../deprecated.md#old-distribution-names) |
+| `vf-hive-author`, `vf-hive-zendesk` | none (removed) | Last released at 0.13.0, which only says the job is retired |
 
-After the release that carries them, the `oldnames/` folders, their names in
-`tools/released-packages.sh` and their release jobs are removed.
+The `oldnames/` folders, their names in `tools/released-packages.sh` and their release jobs were
+removed after the 0.13.0 release that carried them.
 
 [`tooling/hive-reader/`](../../tooling/hive-reader/README.md) is a standalone self-hosted GPU
 container service built from its `Dockerfile`, intentionally outside the PyPI release set.
@@ -47,8 +47,8 @@ config:
 ---
 flowchart TB
     accTitle: One version from one tag
-    accDescr: The root package, hive-prep and the old names are stamped locally with one version, built and smoke-tested from the installed wheels in CI, published as wheels to PyPI via Trusted Publishing on a pushed v tag, and pinned by consumers.
-    source[("src/hive · hive-prep<br/>old names")] --> stamp["Stamp one version<br/>tools/set-release-version.sh (local)"]
+    accDescr: The root package and hive-prep are stamped locally with one version, built and smoke-tested from the installed wheels in CI, published as wheels to PyPI via Trusted Publishing on a pushed v tag, and pinned by consumers.
+    source[("src/hive · hive-prep")] --> stamp["Stamp one version<br/>tools/set-release-version.sh (local)"]
     stamp --> tag["Pushed v* tag"]
     tag --> build["CI builds and installs<br/>tools/build-release.sh + smoke-installed.py"]
     build --> pypi[("PyPI · wheels only<br/>Trusted Publishing · no token")]
@@ -80,7 +80,8 @@ by a `push` event on a `refs/tags/v*` tag in `.github/workflows/release.yml`.
 - **Pending publisher setup:** Before tagging the first release of any new distribution, the
   owner must create its GitHub environment and register its pending Trusted
   Publisher on PyPI (PyPI allows at most 3 pending publishers at once, and pending publishers do
-  not reserve names).
+  not reserve names). For a new name, the publisher check below also creates the PyPI project,
+  which claims the name; the first run of it did so for `vf-hive` before the 0.13.0 tag.
 - **Irreversible uploads and `report`:** PyPI refuses re-uploads of an existing version. The final
   `report` job fails the workflow run if any distribution in `tools/released-packages.sh` did not
   record a successful upload. Close a partial release by cutting a **new** version, never by
@@ -96,7 +97,8 @@ gh workflow run release.yml --ref <branch> -f trusted_publisher_check=true
 ```
 
 This exchanges one OIDC token per environment at `https://pypi.org/_/oidc/mint-token` and reports
-HTTP `200` without building or uploading anything.
+HTTP `200` without building or uploading anything. For a name PyPI does not have yet, the exchange
+also creates the PyPI project.
 
 ## Cutting a release
 

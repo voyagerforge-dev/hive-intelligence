@@ -149,7 +149,7 @@ python3 - "$outdir" "$version" "${RELEASED_PACKAGES[@]}" <<'PY'
 import pathlib, sys, zipfile, email
 
 outdir, version, packages = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
-# released name -> distribution name by convention: hive-gen ships as vf-hive-gen. The
+# released name -> distribution name by convention: hive-prep ships as vf-hive-prep. The
 # metadata check below is what holds that convention true; tools/released.py derives the
 # same mapping for the proof scripts.
 dist_of = {p: "vf-" + p for p in packages}

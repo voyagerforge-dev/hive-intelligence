@@ -19,9 +19,12 @@ deployments.**
 Releases up to 0.12.0 shipped one distribution for each job. Later releases ship one distribution,
 `vf-hive`, with one `hive` command. The import packages moved under `hive`.
 
-The first release after 0.12.0 also publishes one last release under each old name. It holds no job
-code of its own. It depends on the same version of `vf-hive`, and it keeps the old imports and
-commands working. An old import emits a `DeprecationWarning`. An old command runs without one.
+Version 0.13.0, the first release after 0.12.0, also published one last release under each old
+name. It holds no job code of its own. It depends on `vf-hive` at 0.13.0, and it keeps the old
+imports and commands working. An old import emits a `DeprecationWarning`. An old command runs
+without one. No later release is made under an old name, and a later `vf-hive` does not provide the
+old import names. While a `vf-hive-*` name is installed, keep `vf-hive` at 0.13.0, and move the
+imports before you upgrade.
 
 | Old distribution | Install instead | Old import | New import | Old command | New command |
 |---|---|---|---|---|---|
@@ -37,7 +40,7 @@ commands working. An old import emits a `DeprecationWarning`. An old command run
 The `local-docling` and `local-ml` extras of `vf-hive-ingest` are extras of `vf-hive` now.
 
 Shared code moved to `hive.core`. `hivegen.corpus` is `hive.core.corpus` now, and the old import
-still works. The constant `hiveserve.records.MAX_INDEXED_TABLE_ROWS` is
+still works with the 0.13.0 old-name releases. The constant `hiveserve.records.MAX_INDEXED_TABLE_ROWS` is
 `hive.core.corpus.BULK_TABLE_ROWS` now. Its old name is gone, so change any code that imports it.
 
 To move a deployment:

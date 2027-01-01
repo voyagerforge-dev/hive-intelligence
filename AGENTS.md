@@ -69,7 +69,7 @@ quality for any model without a `calibrated_gain` verdict from `python -m hive.s
 
 CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy` and `pytest` for the projects selected
 by `tools/ci_detect_services.py`: `.`, `tooling/hive-prep` and `tooling/hive-reader`. Changes under
-`src/`, `tests/`, `scripts/`, `deploy/`, `examples/` or `oldnames/` select `.`; a root
+`src/`, `tests/`, `scripts/`, `deploy/` or `examples/` select `.`; a root
 `pyproject.toml`, the workflow, or another CI-relevant input outside a project selects every
 project. Docs-only PRs still run the cheap `docs-check` job (`tools/check-docs.py`: links, version
 pins, released set, metadata, Mermaid structure); only `ci-ok` is required. It runs again on every
@@ -108,10 +108,9 @@ stripes every node in it on a dark page, so territories are drawn in the classic
 
 ## Releasing it
 
-A release is **one version** across `vf-hive`, `vf-hive-prep` and the projects under `oldnames/`.
-`oldnames/` holds the last releases of the distributions that `vf-hive` replaced: alias packages
-and old command names only, so never add code there. `tools/released-packages.sh` is the ONE place
-the released set and each folder are stated; everything on the release path derives from it.
+A release is **one version** across `vf-hive` and `vf-hive-prep`. `tools/released-packages.sh` is
+the ONE place the released set and each folder are stated; everything on the release path derives
+from it.
 `tools/set-release-version.sh` writes the version to every released `pyproject.toml`, every
 `vf-hive...==` pin and the root `uv.lock`. `tools/build-release.sh` refuses a set that disagrees
 with itself, a lockfile still on the previous version, or a wheel whose own metadata is wrong, and
@@ -142,7 +141,9 @@ publisher registered on PyPI first, in **its own GitHub environment**: a trusted
 be pending at a time. Whether PyPI still matches those four fields is answerable without
 publishing anything - `gh workflow run release.yml --ref <branch> -f trusted_publisher_check=true`
 exchanges one OIDC token per environment and reports the status - and that check has to stay in
-`release.yml`, because the workflow file name is one of the four. A release can therefore
+`release.yml`, because the workflow file name is one of the four. For a name PyPI does not have
+yet, a successful run also creates the PyPI project, which claims the name; the first run did so
+for `vf-hive` before its 0.13.0 tag. A release can therefore
 legitimately be partial; the workflow's `report` job fails the run and names what it could not
 account for, and the gap is closed by a NEW version, never by re-running the tag.
 [docs/architecture/engine-distribution.md](docs/architecture/engine-distribution.md) has all of

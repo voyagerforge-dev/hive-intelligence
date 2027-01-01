@@ -6,7 +6,7 @@
 # Run after changing either file, and before building for publication.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-for pkg in "$root"/tooling/*/ "$root"/oldnames/*/; do
+for pkg in "$root"/tooling/*/; do
   cp "$root/LICENSE" "$pkg/LICENSE"
   cp "$root/NOTICE"  "$pkg/NOTICE"
   echo "synced: $(basename "$pkg")"
