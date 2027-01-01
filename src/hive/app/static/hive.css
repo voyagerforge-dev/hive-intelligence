@@ -172,6 +172,7 @@ a.metric:hover { background: var(--quiet); border-color: var(--input-line); }
 .recipe-area { padding: .5rem 1.25rem; margin-bottom: .75rem; }
 .recipe-area h3 { font-size: .88rem; margin: .75rem 0 0; color: var(--muted); }
 .recipe-others { padding-bottom: .75rem; }
+.group-heading + .recipe-area, .group-heading + .note { margin-top: .75rem; }
 .recipe-list { list-style: none; margin: 0 0 .5rem; padding: 0; }
 .recipe-list li { border-top: 1px solid var(--line); padding: .6rem 0; overflow-wrap: anywhere; }
 .recipe-list li:first-child { border-top: 0; }
