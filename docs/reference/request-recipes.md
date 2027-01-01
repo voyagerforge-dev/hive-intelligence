@@ -2,7 +2,9 @@
 
 A request recipe is data that says how to build the text of an API request. Hive App turns a recipe,
 an environment and a few values into the exact method, URL, headers and body, and lists what to check
-before sending. A person pastes the text into an API client such as Postman and sends it there.
+before sending. A person uses the [Requests page](#the-requests-page) or the
+[connector tools](#connector-tools), pastes the text into an API client such as Postman and sends it
+there.
 
 Hive builds text only. It sends no request, opens no connection to the target system, and stores no
 secret. Package `hive.recipes`, installed with `pip install "vf-hive[app]"`.
@@ -25,6 +27,7 @@ A changed file is read again on the next call. No restart and no code change is 
 | `checks.yaml` | Rules that stop or warn before a request is sent |
 | `fragments.yaml` | Fields and steps that several recipes share |
 | `values.yaml` | Tables that expressions read as `lookup` |
+| `tree.yaml` | The areas and processes under which the Requests page lists the variants |
 | `examples/*.yaml` | Payloads that the recipes must reproduce |
 
 Check a folder before a server reads it:
@@ -35,6 +38,34 @@ hive recipes check clients/acme/requests
 
 It builds every variant on every environment, requires one `requests.yaml` entry for each call, and
 compares each example with its recipe.
+
+## The Requests page
+
+Hive App shows **Requests** in its navigation when `HIVE_APP_CLIENTS_DIR` is set. It lists the
+recipes of your own projects under the areas and processes of `tree.yaml`. The search box matches the
+titles, the summaries and the names of the collection requests. A variant the tree does not list
+stands under "Other recipes".
+
+Choose a variant, an environment and your values, then copy each address, set of headers and body. The
+page builds with the same code as the connector tools, so the same input gives the same text.
+
+- A value you have not changed takes its default again on every build. "Use the default" gives up a
+  value you typed.
+- Your browser remembers the next free numbers and the settings of each project and environment.
+  Nothing else is stored, and no token is ever asked for.
+- A switch to or from a production environment clears the values you typed.
+- "I sent them: use new ids" moves the numbers on, so that the next build makes new records.
+- Typed values travel in the body of a request, not in its address. A value that looks like a secret
+  is refused and not written back to the page.
+
+The page also gives these files. The secret variables in them are empty.
+
+| Export | Holds |
+|---|---|
+| curl commands | One command for each request, with the variables set at the top |
+| Collection | A Postman v2.1 collection of the requests shown, with scripts that keep the ids a later request reads |
+| Whole process | One Postman collection with a folder for each variant of the process. Each takes new ids and its defaults; the one on screen takes your values. A variant that does not build is named and left out |
+| Environment | A Postman environment file for the chosen environment |
 
 ## Connector tools
 
@@ -166,6 +197,24 @@ A rule with `step` or `operation` also sees `body`, `step` and `requests`. `reci
 limits it to those recipes, and `for: [{as: line, in: body.Lines}]` evaluates it once per item. Rules wait while a
 value is missing, because a body with holes would be reported twice. `always: true` runs a rule
 anyway.
+
+## The tree
+
+```yaml
+areas:
+  - id: inbound
+    title: Inbound
+    processes:
+      - id: receive-shipment
+        title: Receive a shipment
+        entries:
+          - {title: Standard shipment, recipe: inbound-shipment, variant: standard}
+          - title: Shipment from a paper note
+            summary: Type it in the warehouse system. The example API takes no paper note.
+```
+
+An entry names a variant, or says in `summary` why no request makes that data. An entry may carry
+both. The folder is refused when an entry names a recipe or variant it does not hold.
 
 ## Examples and proof levels
 

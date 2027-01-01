@@ -14,10 +14,6 @@ CHANGE_WARNING = "This request changes production data."
 READ_NOTE = "This search reads production data."
 
 
-def _fill(text: str, values: Mapping[str, str]) -> str:
-    return VARIABLE.sub(lambda found: values.get(found[1], found[0]), text)
-
-
 @dataclass(frozen=True)
 class Environment:
     name: str
@@ -32,16 +28,25 @@ class Environment:
     def label(self) -> str:
         return f"{self.name} (production)" if self.production else self.name
 
-    def resolved(self) -> dict[str, str]:
-        """Each variable that has a value, with the `{{x}}` inside it filled. An empty one is
+    def resolved(self, typed: Mapping[str, str] | None = None) -> dict[str, str]:
+        """Each variable that has a value, with the `{{x}}` inside it filled. A typed value takes the
+        place of the environment's own, so that a variable built from it follows, and is never filled
+        itself: what a person types must not be able to grow the result without bound. An empty one is
         left out, so that `{{token}}` stays a variable in the request."""
-        values = {row["key"]: row["value"] for row in self.values if row["value"]}
-        for _ in range(len(values)):
-            filled = {key: _fill(value, values) for key, value in values.items()}
-            if filled == values:
-                break
-            values = filled
-        return values
+        own = {row["key"]: row["value"] for row in self.values if row["value"]}
+        done = {key: str(value) for key, value in (typed or {}).items() if value}
+
+        def fill(key: str, inside: frozenset[str]) -> str:
+            if key in done:
+                return done[key]
+            if key not in own or key in inside:
+                return "{{" + key + "}}"
+            done[key] = VARIABLE.sub(lambda found: fill(found[1], inside | {key}), own[key])
+            return done[key]
+
+        for key in own:
+            fill(key, frozenset())
+        return done
 
 
 @dataclass(frozen=True)

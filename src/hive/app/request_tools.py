@@ -29,7 +29,9 @@ Variant = Annotated[str, Field(description="A variant id of that recipe.")]
 Environment = Annotated[str, Field(description="An environment name. Empty takes the default one.")]
 
 
-def _folder_of(clients_dir: Path, client: str) -> Path | None:
+def project_folder(clients_dir: Path, client: str) -> Path | None:
+    """The recipe folder of one project, or None when it has none. The tools and the requests
+    page both read through here, so that neither can reach another project's recipes."""
     if client in ("", "..") or Path(client).name != client:
         return None
     folder = clients_dir / client / REQUESTS
@@ -66,7 +68,7 @@ def register_requests(mcp: MCPServer, clients_dir: str,
         if client not in await projects(ctx):
             raise ToolError(NO_PROJECT)
         with refusals(RecipeError):
-            path = _folder_of(root, client)
+            path = project_folder(root, client)
             if path is None:
                 raise ToolError(NO_PROJECT)
             return await run_in_threadpool(load, path)
@@ -83,7 +85,7 @@ def register_requests(mcp: MCPServer, clients_dir: str,
         out = []
         for name in sorted(mine if not client else {client}):
             try:
-                path = _folder_of(root, name)
+                path = project_folder(root, name)
                 if path is None:
                     continue
                 out.append({"client": name, **_listing(await run_in_threadpool(load, path))})

@@ -40,6 +40,13 @@ _FIELD_TEXT = {
 }
 
 
+_FROM = {"sample": "a test value of the environment", "setting": "a setting you give",
+         "counter": "a counter you give", "now": "the time now", "ask": "you give it",
+         "default": "the recipe"}
+# The sources whose value is worked out anew, so that it can differ from one build to the next.
+COMPUTED_FROM = (_FROM["sample"], _FROM["counter"], _FROM["now"])
+
+
 def _counter(value: Any, prefix: str) -> int | None:
     if value is None or value == "":
         return None
@@ -252,7 +259,7 @@ def _address(folder: Folder, path: str, query: Mapping | None) -> str:
     return url
 
 
-def _request_name(folder: Folder, step: Mapping) -> dict | None:
+def request_name(folder: Folder, step: Mapping) -> dict | None:
     operation = step["operation"]
     rows = [row for row in folder.operations
             if row["method"] == operation["method"] and row["path"] == operation["path"]]
@@ -378,6 +385,31 @@ def _rule_checks(folder: Folder, recipe: Mapping, chain: list[Request], skipped:
     return out
 
 
+def secret_variables(env: Environment) -> set[str]:
+    """The variables of an environment whose value only the API client holds."""
+    return {row["key"] for row in env.values if row["type"] == "secret" or names_secret(row["key"])} | {"token"}
+
+
+def check_variables(folder: Folder, env: Environment, variables: Mapping[str, str]) -> None:
+    """A variable a person may set: one the environments know, whose value is no secret."""
+    refuse_secrets(dict(variables), "variables")
+    secret = secret_variables(env)
+    for name in variables:
+        if name not in folder.environments.names or name in secret:
+            raise RecipeError(f"variables cannot set {name!r}")
+
+
+def check_inputs(folder: Folder, env: Environment, *, values: Mapping[str, Any], settings: Mapping[str, str],
+                 counters: Mapping[str, Any], variables: Mapping[str, str]) -> None:
+    """Refuse what no build or export may take, whether or not a request reads it: a text that looks
+    like a secret, a counter that is no number, and a variable a person may not set."""
+    for name, typed in (("values", values), ("settings", settings), ("counters", counters)):
+        refuse_secrets(dict(typed), name)
+    for prefix, value in counters.items():
+        _counter(value, prefix)
+    check_variables(folder, env, variables)
+
+
 def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *,
           values: Mapping[str, Any] | None = None, counters: Mapping[str, Any] | None = None,
           settings: Mapping[str, str] | None = None, steps: Mapping[str, bool] | None = None,
@@ -392,8 +424,6 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
     variables = dict(variables or {})
     if view not in VIEWS:
         raise RecipeError(f"view is one of {', '.join(VIEWS)}")
-    for name, typed in (("values", given), ("settings", settings), ("variables", variables)):
-        refuse_secrets(typed, name)
     environments = folder.environments
     env = environments.get(environment or environments.default)
     recipe = folder.recipe(recipe_id)
@@ -402,12 +432,9 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
     if unknown := set(steps) - optional:
         raise RecipeError(f"no optional step {', '.join(sorted(unknown))}. "
                           f"The optional steps are {', '.join(sorted(optional)) or 'none'}")
-    secret_names = {row["key"] for row in env.values
-                    if row["type"] == "secret" or names_secret(row["key"])} | {"token"}
-    for name in variables:
-        if name not in environments.names or name in secret_names:
-            raise RecipeError(f"variables cannot set {name!r}")
-    filled = env.resolved() | {k: str(v) for k, v in variables.items() if v}
+    secret_names = secret_variables(env)
+    check_inputs(folder, env, values=given, settings=settings, counters=counters or {}, variables=variables)
+    filled = env.resolved(variables)
     extra = {"env": _env_context(env), "lookup": folder.lookup, "settings": settings}
     now = now or datetime.now(UTC)
 
@@ -493,7 +520,7 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
             add("check", f"{at}No environment value fills {{{{{name}}}}} on {env.label}. "
                          f"Set it in the API client before you send.", number)
         proof = _proof(step, request.body, proofs.get(step["id"]))
-        named = _request_name(folder, step)
+        named = request_name(folder, step)
         if named is None and folder.operations:
             add("check", _unnamed(folder, step), number)
         if proof:
@@ -585,9 +612,7 @@ def describe(folder: Folder, recipe_id: str, variant: str, environment: str = ""
             out["default"] = held.values[name]
         if source == "sample" and is_empty(out.get("default")):
             source = "ask"
-        out["from"] = {"sample": "a test value of the environment", "setting": "a setting you give",
-                       "counter": "a counter you give", "now": "the time now", "ask": "you give it",
-                       "default": "the recipe"}[source if source != "given" else "default"]
+        out["from"] = _FROM[source if source != "given" else "default"]
         fields.append(out)
     return {
         "recipe": recipe_id, "variant": variant, "title": f"{recipe['title']}: {picked['title']}",

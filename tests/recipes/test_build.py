@@ -65,6 +65,25 @@ def test_values_view_fills_the_environment_and_keeps_the_token_a_variable(sample
     assert body["Attributes"] == {"Customer": "C-9"}
 
 
+def test_a_typed_host_reaches_the_addresses_built_from_it(sample):
+    # The sample builds `receiving` from `envurl`, and every path starts at `receiving`.
+    result = shipment(sample, view="values", variables={"envurl": "https://qa.example.invalid"})
+    assert result["requests"][0]["url"] == "https://qa.example.invalid/receiving/api/shipments"
+
+
+def test_a_typed_variable_is_sent_as_typed_and_never_expanded(sample):
+    # Filled again and again, a value that names itself grows without bound.
+    typed = "{{organization}}{{organization}}"
+    result = shipment(sample, view="values", variables={"organization": typed})
+    assert result["requests"][0]["headers"]["Organization"] == typed
+
+
+def test_a_folder_variable_that_reads_itself_stays_a_variable(folder_copy):
+    change(folder_copy, "environments.yaml", 'value: "{environment}"', 'value: "{{organization}}-{environment}"')
+    result = shipment(load(folder_copy), view="values")
+    assert result["requests"][0]["headers"]["Organization"] == "{{organization}}-QA"
+
+
 def test_a_value_only_an_earlier_answer_gives_is_said_to_be_set_by_hand(sample):
     result = shipment(sample, steps={"arrive": True})
     arrive = result["requests"][1]
@@ -226,6 +245,15 @@ def test_a_secret_named_variable_is_not_filled(folder_copy):
     change(folder_copy, "environments.yaml", '{key: facility, value: ""}', '{key: apiKey, value: ""}')
     with pytest.raises(RecipeError, match="variables cannot set 'apiKey'"):
         shipment(load(folder_copy), variables={"apiKey": "abc123"})
+
+
+@pytest.mark.parametrize(("counter", "words"), [
+    ("soon", "the counter SHP is the next free number"),
+    ("Bearer abcdefgh12345678abcdefgh", "counters: SHP stores a bearer token"),
+])
+def test_a_counter_no_request_reads_is_still_checked(sample, counter, words):
+    with pytest.raises(RecipeError, match=words):
+        shipment(sample, counters={"SHP": counter}, values={"shipment_id": "SHP000007"})
 
 
 def test_a_mapped_payload_proves_the_fields_of_the_item_it_is_compared_with(folder_copy):
