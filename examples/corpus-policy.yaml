@@ -10,14 +10,14 @@ cards:
 
 products:                 # cards under concepts/<product>/
   types: [concept, correction, dbobject]
-  statuses: [approved, draft, superseded]
+  statuses: [approved, draft, superseded, retired]
   statusless_types: [dbobject]
   extra_statuses: {}      # more statuses for one product, such as {widgets: [generated]}
   no_client_names: []     # card types that must not name a declared client
 
 clients:                  # cards under clients/<client>/memory/
   types: [memory, issue]
-  statuses: [approved, draft, superseded]
+  statuses: [approved, draft, superseded, retired]
   strict_layout: false    # true: everything under clients/ must be a memory card
   require_product: false
   require_memory: false   # true: every declared client needs a memory card

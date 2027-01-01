@@ -24,7 +24,7 @@ from hive.app.cli import propose
 from hive.app.db import Identity, Store, initialize
 from hive.app.publication import Export, GitHub, Outbox, ReviewWorker
 from hive.app.web import build_http_app
-from hive.serve.tools import find_concepts
+from hive.serve.tools import find_concepts, get_card_text
 from tests.app.test_notes import PROXY_SECRET, tool
 from tests.app.test_review import REVIEWER, decide, elapsed, file, open_card, publish_all
 from tests.app.test_shell import Provider
@@ -282,14 +282,21 @@ def test_the_export_holds_current_cards_and_search_reads_them(hive, settings, tm
     publish([{"card_id": "paper-craft/corrections/fold", "content": concept(
         "Fold", "Fold twice.", kind="correction", extra="corrects: paper-craft/nowhere\n")}])
     assert not (folder / "concepts/paper-craft/corrections/fold.md").exists()
-    publish([{"card_id": "paper-craft/glue", "retire": True}])
-    # An earlier search server returns any concept it can read, so a retired one leaves the export.
-    assert not (folder / "concepts/paper-craft/glue.md").exists()
+    # Intent: a card that Hive App ends stays traceable outside it. A server that reads the export
+    # still answers for the card, and its search leaves the card out.
+    publish([{"card_id": "paper-craft/glue", "retire": True},
+             {"card_id": CONCEPT, "content": concept("Folding tolerance", "Fold within one unit.",
+                                                     status="superseded", extra="until: 2026-01-02\n")},
+             {"card_id": "paper-craft/fold-tighter", "content": concept(
+                 "Folding tolerance", "Fold within half a unit.", extra=f"supersedes: [{CONCEPT}]\n")}])
 
     found = find_concepts(folder / "concepts", "folding tolerance glue smear", folder / "clients",
                           client="cobalt-kites")
-    assert CONCEPT in [hit["id"] for hit in found]
-    assert "paper-craft/glue" not in [hit["id"] for hit in found]
+    assert [hit["id"] for hit in found] == ["paper-craft/fold-tighter"]
+    retired = get_card_text(folder / "concepts", "paper-craft/glue", folder / "clients")
+    assert "Wipe glue early." in retired and "it was retired." in retired
+    replaced = get_card_text(folder / "concepts", CONCEPT, folder / "clients")
+    assert "Fold within one unit." in replaced and "Read instead: `paper-craft/fold-tighter`." in replaced
 
     def bytes_of(root):
         return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -484,7 +491,7 @@ def test_web_pages_show_history_and_differences_to_members_only(connector, datab
     # The reader sees the lines, not the markers that place them in a file.
     assert "@@" not in compare.text
 
-    # A retired concept leaves the served corpus; its old link still leads to what it said.
+    # This app serves no corpus, so a link to the card leads to its versions.
     publish_change(client, database, store, tmp_path, [{"card_id": CONCEPT, "content": concept("Folding", "Fold.")}])
     publish_change(client, database, store, tmp_path, [{"card_id": CONCEPT, "retire": True}])
     gone = client.get("/knowledge/card", params={"id": CONCEPT})
@@ -530,13 +537,19 @@ def export_app(settings, served, monkeypatch, **update):
     return TestClient(build_http_app(settings), base_url=settings.public_origin, follow_redirects=False), provider
 
 
-def test_history_pages_link_a_card_page_only_when_there_is_one(hive, settings, tmp_path, monkeypatch):
+def test_history_pages_link_a_card_page_and_say_when_search_leaves_the_card_out(hive, settings, tmp_path, monkeypatch):
     client, database, store, outbox = hive
     for text in ("Use the blue bin.", "Use the green bin."):
         publish_change(client, database, store, outbox,
                        [{"card_id": MEMORY, "content": memory("Ribbon bin", text)}])
     publish_change(client, database, store, outbox, [{"card_id": CONCEPT, "content": concept("Folding", "Fold.")}])
     publish_change(client, database, store, outbox, [{"card_id": CONCEPT, "retire": True}])
+    repo = tmp_path / "corpus"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    for day, text in (("01", concept("Smear", "Wipe.")), ("02", concept("Smear", "Wipe early.")), ("03", None)):
+        commit(repo, {"concepts/paper-craft/smear.md": text}, "Change the smear card", day=day)
+    git_import.import_git(store, repo)
     served = tmp_path / "served"
     web, provider = export_app(settings, served, monkeypatch, concepts_dir=str(served / "concepts"),
                                clients_dir=str(served / "clients"))
@@ -548,7 +561,12 @@ def test_history_pages_link_a_card_page_only_when_there_is_one(hive, settings, t
             page = web.get(f"/knowledge/card/{path}", params={"id": MEMORY, **extra}).text
             assert card_page in page and "Search does not return" not in page, path
             page = web.get(f"/knowledge/card/{path}", params={"id": CONCEPT, **extra}).text
+            assert f'href="/knowledge/card?id={CONCEPT}"' in page, path
+            page = web.get(f"/knowledge/card/{path}", params={"id": "paper-craft/smear", **extra}).text
             assert ">Card</a>" not in page, path
+        for ended in (CONCEPT, "paper-craft/smear"):
+            page = web.get("/knowledge/card/history", params={"id": ended}).text
+            assert "Search does not return this card now." in page, ended
 
 
 def test_a_reviewer_of_an_export_only_app_sees_a_dangling_link(hive, settings, tmp_path, monkeypatch):

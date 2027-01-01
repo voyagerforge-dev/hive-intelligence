@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("backup", help="write an encrypted snapshot of the app database")
     recovery = commands.add_parser("restore", help="restore a snapshot into an empty database")
     recovery.add_argument("source", type=Path, help="encrypted file produced by hive app backup")
-    exporting = commands.add_parser("export", help="write every current card as Markdown folders")
+    exporting = commands.add_parser("export", help="write the current version of every card as Markdown folders")
     exporting.add_argument("folder", type=Path, help="an empty folder, or one an earlier export made")
     importing = commands.add_parser("import-git", help="add a corpus repository's history as card versions")
     importing.add_argument("repository", type=Path, help="the root of the corpus checkout")

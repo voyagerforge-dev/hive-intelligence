@@ -649,7 +649,7 @@ def build_http_app(settings: Settings) -> FastAPI:
         user, context, scope = found
         card = browse.card(corpus, card_id, request.path_params.get("project")) if corpus else None
         if card is None:
-            # A retired card leaves the exported corpus, but its old links must still explain it.
+            # A card that is not in the served corpus may have versions, which its old links must show.
             if versions_of(user, scope, card_id) is None:
                 return Response(status_code=404)
             return RedirectResponse(f"{request.url.path}/history?{request.url.query}", status_code=303)
@@ -668,7 +668,8 @@ def build_http_app(settings: Settings) -> FastAPI:
             return None
 
     def versioned(request: Request, card_id: str) -> tuple[Identity, dict[str, Any], list[dict]] | Response:
-        """What a history page needs: the reader, the versions and the card's page if search returns it."""
+        """What a history page needs: the reader, the versions, the card's page if it has one and
+        whether search returns it."""
         found = reader(request)
         if isinstance(found, Response):
             return found
@@ -678,8 +679,9 @@ def build_http_app(settings: Settings) -> FastAPI:
             return Response(status_code=404)
         client = client_of_id(card_id)
         # A client card has its page in its own project, also when reached from the workspace.
-        listed = corpus and browse.card(corpus, card_id, client)
+        listed = browse.card(corpus, card_id, client) if corpus else None
         context["card_page"] = (f"/projects/{client}" if client else context["prefix"]) if listed else None
+        context["searched"] = listed is not None and not listed["notice"]
         return user, context, versions
 
     @app.get("/knowledge/card/history")
