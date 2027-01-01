@@ -473,6 +473,15 @@ def _card_blocks(body: str) -> Iterator[Block]:
         yield block
 
 
+def _prose(block: Block) -> str:
+    """What a block says in words. A paragraph or list item that is only code says nothing, and a
+    list item that is only a link or a record citation points elsewhere."""
+    text = " ".join(line.shown for line in block.lines).strip()
+    if block.code_only or (block.kind == "item" and (block.link_only or _ID.fullmatch(text))):
+        return ""
+    return text
+
+
 def _section(block: Block) -> str:
     return " > ".join(block.headings)
 
@@ -619,11 +628,7 @@ def _format_table_row_sentence(headers: Sequence[str], cells: Sequence[str]) -> 
 
 
 def _extract_card_claims(body: str) -> list[_Claim]:
-    """Split a card body into atomic factual claims for NLI Direction A.
-
-    A paragraph or list item that is only code states nothing, and a list item that is only a link
-    or a record citation points elsewhere.
-    """
+    """Split a card body into atomic factual claims for NLI Direction A."""
     claims: list[_Claim] = []
     table_headers: list[str] = []
     table_number = 0
@@ -642,12 +647,9 @@ def _extract_card_claims(body: str) -> list[_Claim]:
                 claims.append(_Claim(row_text, section))
             continue
 
-        text = " ".join(line.shown for line in block.lines).strip()
-        if block.code_only or (block.kind == "item" and (block.link_only or _ID.fullmatch(text))):
-            continue
         claims.extend(
             _Claim(sentence, section)
-            for sentence in _split_sentences(_strip_record_ids(text))
+            for sentence in _split_sentences(_strip_record_ids(_prose(block)))
             if _is_substantive_claim(sentence)
         )
     return claims
@@ -1165,14 +1167,14 @@ def _extract_card_passages(body: str) -> list[str]:
 
     A card with no claim still has to be matched against the caveats, so it gives its prose. A card
     with text but no prose gives an empty passage, so that its caveats are still reported and its
-    code and comments never stand in as what it says.
+    code, comments and links never stand in as what it says.
     """
     claims = _extract_card_claims(body)
     if claims:
         return [claim.text for claim in claims]
     if not body.strip():
         return []
-    prose = " ".join(line.shown for block in _card_blocks(body) for line in block.lines)
+    prose = " ".join(_prose(block) for block in _card_blocks(body))
     return [" ".join(_strip_record_ids(prose).split())[:MAX_PREMISE_CHARS]]
 
 

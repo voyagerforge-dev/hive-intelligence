@@ -183,7 +183,10 @@ def test_findings_name_the_card_section_and_the_cited_section(tmp_path: Path):
 def test_a_card_that_states_nothing_is_matched_as_empty_not_as_its_code(tmp_path: Path):
     body = (
         "> ```\n> A failed widget job must be retried only once.\n> ```\n\n"
-        "<!-- A failed widget job was retried forever. -->\n"
+        "<!-- A failed widget job was retried forever. -->\n\n"
+        "`A failed widget job must be retried only once.`\n\n"
+        "- `A failed widget job must be retried only once.`\n"
+        "- [A failed widget job must be retried only once](widgets/other.md)\n"
     )
     caveat = "A failed widget job must be retried only once."
     pairs, findings = _scored(
