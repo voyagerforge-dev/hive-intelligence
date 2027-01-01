@@ -2,7 +2,8 @@
 
 Local ingest CLI and stdio MCP server. Package `hive.ingest`, installed with
 `pip install "vf-hive[ingest]"`. This reference also covers the two deterministic schema/API
-parsers: [`hive apispec`](#api-specifications) and [`hive dbparse`](#database-schemas).
+parsers: [`hive apispec`](#api-specifications) and [`hive dbparse`](#database-schemas). With a
+[corpus store](corpus-store.md), both can build without `--out`.
 
 Run `hive ingest <command> --help` for exhaustive flags. For the step-by-step workflow, see
 [Building a corpus](../guides/building-a-corpus.md).
@@ -17,7 +18,8 @@ hive ingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 ```
 
 - `--jobs-dir`: job store directory (default `$XDG_STATE_HOME/hive-ingest/jobs` or
-  `~/.local/state/hive-ingest/jobs`). Empty values are refused.
+  `~/.local/state/hive-ingest/jobs`). Empty values are refused. A [corpus store](corpus-store.md)
+  changes the default to `<store>/data/ingest-runs/` and refuses a folder outside `<store>/data`.
 - `--reader-url` / `--reader-api-key-file`: unified GPU reader service
   ([`hive-reader`](../../tooling/hive-reader/README.md)); falls back to local Docling when omitted.
   Mutually exclusive with legacy `--docling-url` / `--docling-api-key-file`.
@@ -57,7 +59,7 @@ hive ingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `diagram-elements <job> [--state STATE] [--offset N] [--limit N]` | Page extracted shapes and pictures of a job |
 | `pictures <job> [--limit N]` | List waiting pictures with their local `view` paths for transcription |
 | `transcribe <job> <file.json>` | Submit picture transcriptions from a JSON list |
-| `apispec <job> --out DIR --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`). For that layout pass `--id-prefix PROD`; the default gives ids that resolve to no file |
+| `apispec <job> [--out DIR] --product PROD [--id-prefix P] [--plugin PY]` | Build `dbobject` API records from files claimed by the `api` handler into `DIR/db/`; `DIR` is the product folder (for example `concepts/<product>`) and `P` is its id below `concepts/` (default `PROD/api`). For that layout pass `--id-prefix PROD`; the default gives ids that resolve to no file. With a [corpus store](corpus-store.md), leave both out |
 
 ### 4. Corpus gaps, placement, typed links, splits, and verification
 

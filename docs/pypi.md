@@ -29,6 +29,7 @@ hive index generate <concepts_dir>
 hive cards citation-lint <concepts_dir>
 hive apispec --help
 hive dbparse --help
+hive store --help
 ```
 
 ## Documentation

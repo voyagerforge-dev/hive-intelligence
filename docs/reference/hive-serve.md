@@ -12,6 +12,7 @@ For settings, see [Configuration](configuration.md#hive-serve).
 ```bash
 hive serve [--http | --stdio]
 hive index build [--concepts DIR] [--clients DIR] [--records DIR] [--out FILE]
+hive index build --cards DIR --snapshot SNAPSHOT --corpus DIR [--out FILE]
 hive eval-deep <scenarios.jsonl> [--out DIR] [--corpus-root DIR] [--client NAME] [--max-spend USD]
 python -m hive.serve.run_eval <progressive|ceiling> <qa-set>
 python -m hive.serve.calibrate <qa-set> [--records FILE | --replay FILE]
@@ -162,6 +163,9 @@ hive index build --out /path/to/corpus.sqlite   # the corpus settings of hive se
 INDEX_PATH=/path/to/corpus.sqlite hive serve
 ```
 
+- **Cards and a store snapshot.** With `--cards`, `--snapshot` and `--corpus`, the build first
+  [puts reviewed cards and a snapshot together](corpus-store.md#serve-cards-and-a-snapshot-together)
+  in a new folder, and indexes that folder.
 - **Same answers.** The index changes where the words come from. Client, product, kind, date and
   card scoping, and the scoring, are the code that serves without it. `get_card`, `get_record` and
   `resolve` still read the files.

@@ -20,7 +20,7 @@ directories before writing anything.
 | `hive cards conformance-pass` | Deterministic, LLM-free | Normalise frontmatter, set `resource` (`CARD_BASE_URL`, default `/card`), set `timestamp`, and regenerate `## Related` and `# Citations`; unchanged files keep their mtime |
 | `hive cards citation-lint` | Deterministic, LLM-free | Resolve every record ID cited in `sources:`, flag `SOURCE CHANGED` drift, and warn on dense cards (`> 8` substantive docs) |
 | `hive index generate` | Deterministic, LLM-free | Regenerate root `index.md` (the only file holding `okf_version`) and per-product `index.md` |
-| `hive index build` | Deterministic, LLM-free | Write the [search index](hive-serve.md#search-index) that `hive serve` reads with `INDEX_PATH` |
+| `hive index build` | Deterministic, LLM-free | Write the [search index](hive-serve.md#search-index) that `hive serve` reads with `INDEX_PATH`, also over [cards and a store snapshot](corpus-store.md#serve-cards-and-a-snapshot-together) |
 | `hive cards corrections-lint` | Deterministic, LLM-free | Lint `correction` cards and validate `corrects:` / `supersedes:` chains |
 | `hive cards memory-lint` | Deterministic, LLM-free | Lint client `memory` cards, validate `supersedes:` chains, and list same-client conflict candidates |
 | `hive cards export-notes` | Deterministic, LLM-free | Write approved shared cards as Markdown notes with `[[links]]`, grouped by taxonomy area, with an `index.md` |

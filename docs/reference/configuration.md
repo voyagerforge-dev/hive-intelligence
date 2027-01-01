@@ -3,8 +3,8 @@
 Jobs with settings read them from the environment or a local `.env` file. The commented examples
 are `examples/serve.env.example`, `examples/app.env.example` and `examples/gen.env.example`. Each
 job's `config.py` (or `hive_reader/settings.py`) is authoritative.
-`hive dbparse` and `hive apispec` take CLI flags only; `hive ingest` reads only its Jev key,
-`XDG_STATE_HOME`, and `SSL_CERT_FILE`.
+`hive dbparse`, `hive apispec`, `hive ingest` and `hive store` have no settings file. They take
+CLI flags and read the few environment variables listed below, which must be exported.
 
 For deprecated package settings (`hive-prep`, `hive-author`, `hive-zendesk`, and deprecated
 `hive-gen` model stages), see [Deprecated packages](../deprecated.md).
@@ -71,6 +71,7 @@ No `config.py` or env example. Pass paths and reader URLs as CLI flags (`--jobs-
 
 | Variable | Default | Notes |
 |---|---|---|
+| `CORPUS_STORE_DIR` | unset | Optional [corpus store](#corpus_store_dir); jobs then live in `<store>/data/ingest-runs/` |
 | `HIVE_INGEST_TYPESAFE_API_KEY` | unset | Jev key for `hive ingest`, the only source of it (does **not** read `TYPESAFE_API_KEY`); see [The Jev key](hive-ingest.md#the-jev-key) |
 | `XDG_STATE_HOME` | unset | Sets default `--jobs-dir` to `$XDG_STATE_HOME/hive-ingest/jobs` when absolute |
 | `SSL_CERT_FILE` | unset | Optional private CA bundle for `--reader-url` or `--docling-url` |
@@ -131,8 +132,9 @@ for legacy distillation variables):
 
 ## hive apispec and hive dbparse
 
-Neither job has `config.py`, an env example, or environment settings. Pass all inputs on the
-command line; see [API specifications](hive-ingest.md#api-specifications) and
+Neither job has `config.py` or an env example. Pass all inputs on the command line; the only
+environment setting is `CORPUS_STORE_DIR`, which also gives `--out` its default. See
+[API specifications](hive-ingest.md#api-specifications) and
 [Database schemas](hive-ingest.md#database-schemas).
 
 ## hive corpus
@@ -143,10 +145,25 @@ command line; see [API specifications](hive-ingest.md#api-specifications) and
 
 The other rules come from files in the corpus, not from the environment.
 
+## CORPUS_STORE_DIR
+
+An optional folder outside Git for the files that Hive generates: records with their rows,
+database cards and manifests, and ingest run logs. `hive ingest`, `hive dbparse` and
+`hive apispec` write there, and `hive store` keeps dated snapshots of it. See
+[Corpus store](corpus-store.md) for the layout and the commands.
+
+- Unset, these jobs write where their flags say, as for a corpus kept in Git.
+- Set, the value must name a folder that exists and is not inside a Git work tree. An empty,
+  missing or wrong value refuses with a message that names `CORPUS_STORE_DIR`.
+- `hive store` needs it and refuses when it is unset. So does `hive index build` when `--snapshot`
+  is a name and not a path.
+- No command reads it from a `.env` file, and `hive serve` and Hive App do not read it.
+
 ## Where the corpus is
 
 The corpus (`CORPUS_DIR`, `CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`, `EVAL_DIR`,
-`CARD_CORPUS_ROOT`) lives in a separate repository from this engine. Nothing derives a corpus path
+`CARD_CORPUS_ROOT`) is kept apart from this engine, in the operator's own storage: a Git
+repository, plus a [corpus store](#corpus_store_dir) if you use one. Nothing derives a corpus path
 by walking up from `__file__`, and no env example may hold a personal home-directory path.
 
 The deprecated `hive-prep` has one exception: its `CORPUS_ROOT` is a corpus-profile lookup hint that

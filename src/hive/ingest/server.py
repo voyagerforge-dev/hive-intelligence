@@ -284,14 +284,16 @@ def build_server(store: JobStore, reader: DoclingReader,
             list_elements, store, job, document, state, offset, limit)
 
     @tool()
-    async def run_apispec(job: str, out: str, product: str,
+    async def run_apispec(job: str, product: str, out: str | None = None,
                           id_prefix: str | None = None) -> dict[str, object]:
         """Build API records from the files that the api handler claimed in a job.
 
         out: absolute path of the folder that receives the db/ record tier, for example the
-        corpus folder concepts/<product>/api.
+        corpus folder concepts/<product>/api. With a corpus store (CORPUS_STORE_DIR), leave it
+        out: the records go to concepts/<product> of the store.
         product: product the specifications belong to.
-        id_prefix: record id of `out` below concepts/. The default is <product>/api.
+        id_prefix: record id of `out` below concepts/. The default is <product>/api, and
+        <product> when `out` is left out.
 
         Fails when an operation or a schema cannot be read, or when a record differs from its
         source. A file that the failure names becomes unhandled in the job ledger. Returns

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hive.dbparse.run import RunError, run
+from hive.dbparse.run import RunError, main, run
 
 
 def _write(p: Path, s: str):
@@ -418,3 +418,56 @@ def test_unattached_aux_is_reported_but_not_fatal(tmp_path):
     assert rep.unparsed == []
     assert any("SOMETHING_NOT_CARDED" in u for u in rep.unattached)
     assert (out / "unattached.log").exists()
+
+
+# Intent, from the request for a corpus store: dbparse writes its database cards, manifest
+# and run record into the store, and a corpus kept in Git, with no store set, works as before.
+def _ddl(tmp_path):
+    _write(tmp_path / "src/Oracle/DBScripts/Product/STOCK.sql", "CREATE TABLE WIDGET (ID NUMBER);\n")
+    return str(tmp_path / "src")
+
+
+def test_with_a_store_the_cards_manifest_and_record_go_into_it(tmp_path, monkeypatch):
+    store = tmp_path / "store"
+    store.mkdir()
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(store))
+    assert main(["--src", _ddl(tmp_path), "--product", "widget"]) == 0
+    db = store / "data/concepts/widget/db"
+    for name in (".hive-schema.run.json", "manifest.jsonl", "tables/WIDGET.md"):
+        assert (db / name).is_file(), name
+
+
+def test_a_home_relative_out_is_written_inside_the_store(tmp_path, monkeypatch):
+    # A shell leaves the `~` of `--out=~/x` as it is.
+    (tmp_path / "store").mkdir()
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert main(["--src", _ddl(tmp_path), "--product", "widget", "--out=~/store/data/mine"]) == 0
+    assert (tmp_path / "store/data/mine/tables/WIDGET.md").is_file()
+    assert not (tmp_path / "~").exists()
+
+
+def test_a_default_out_that_a_link_leads_out_of_the_store_writes_nothing(tmp_path, monkeypatch):
+    (tmp_path / "store/data").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "store/data/concepts").symlink_to(tmp_path / "elsewhere")
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "store"))
+    with pytest.raises(SystemExit) as stop:
+        main(["--src", _ddl(tmp_path), "--product", "widget"])
+    assert "outside the corpus store" in str(stop.value)
+    assert not list((tmp_path / "elsewhere").iterdir())
+
+
+@pytest.mark.parametrize("store, out", [("store", "corpus"), ("", None), ("absent", None),
+                                        ("", "corpus")])
+def test_a_wrong_store_or_an_out_beside_it_writes_nothing(store, out, tmp_path, monkeypatch):
+    source = _ddl(tmp_path)
+    (tmp_path / "store").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / store) if store else "")
+    before = sorted(tmp_path.rglob("*"))
+    with pytest.raises(SystemExit) as stop:
+        main(["--src", source, *(["--out", str(tmp_path / out)] if out else [])])
+    assert "CORPUS_STORE_DIR" in str(stop.value)
+    assert sorted(tmp_path.rglob("*")) == before

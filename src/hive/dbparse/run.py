@@ -51,12 +51,15 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from hive.core.corpus import CONCEPTS
+from hive.core.store import SETTING, StoreError, output_folder
 from hive.dbparse.emit import (
     DEFAULT_PRODUCT,
     manifest_line,
@@ -733,6 +736,21 @@ def run_info_schema(
     return report
 
 
+def _out_dir(parser: argparse.ArgumentParser, given: str | None, product: str) -> Path:
+    try:
+        # A product that is not its own path segment would file cards where no id finds them.
+        if given is None and SETTING in os.environ and safe_path_segment(product) != product:
+            parser.error(f"--product {product!r} cannot name a folder, so pass --out")
+        out = output_folder(given, CONCEPTS, product, "db", option="--out")
+    except (StoreError, ValueError) as refusal:
+        raise SystemExit(f"error: {refusal}") from None
+    if out is None:
+        parser.error(f"--out is required unless {SETTING} is set")
+    if not out.strip():
+        parser.error("--out is empty")
+    return Path(out)
+
+
 def main(argv: list[str] | None = None) -> int:
     # sqlglot logs a WARNING for every statement it degrades to a `Command`
     # (PL/SQL bodies, EXECUTE IMMEDIATE, `CREATE OR REPLACE SYNONYM ... FOR &1..x`,
@@ -756,7 +774,11 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="MySQL information_schema.COLUMNS .xlsx workbook",
     )
-    parser.add_argument("--out", required=True, type=Path, help="cards + manifest output dir")
+    parser.add_argument(
+        "--out",
+        help=(f"cards + manifest output dir; required unless {SETTING} is set, which gives "
+              "concepts/<product>/db there"),
+    )
     parser.add_argument(
         "--product",
         default=DEFAULT_PRODUCT,
@@ -776,6 +798,7 @@ def main(argv: list[str] | None = None) -> int:
         help="optional snapshot label to tag imported information_schema cards",
     )
     args = parser.parse_args(argv)
+    args.out = _out_dir(parser, args.out, args.product)
 
     if args.info_schema is not None:
         if args.limit_modules is not None:

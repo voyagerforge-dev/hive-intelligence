@@ -40,8 +40,9 @@ CLIENT_SCOPED_TYPES = tuple(CLIENT_FOLDERS)
 BULK_TABLE_ROWS = 10_000
 
 _WHY_NO_DEFAULT = (
-    "The corpus is a separate repository from the engine, and nothing about where it sits "
-    "on disk follows from where this code is installed. There is no default worth guessing: "
+    "The corpus is kept apart from the engine, in the operator's own storage, and nothing "
+    "about where it sits on disk follows from where this code is installed. There is no "
+    "default worth guessing: "
     "a guess resolves to a directory that exists, is not yours, and holds nothing, which "
     "reads exactly like a corpus with nothing in it."
 )

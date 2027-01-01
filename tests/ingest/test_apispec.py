@@ -250,3 +250,22 @@ def test_the_command_line_builds_a_job(folder, tmp_path, capsys):
     b.write(folder / "orders.xsd", XSD.replace("Order", "Other"))
     assert main(["--jobs-dir", jobs, "apispec", job, "--out", out, "--product", "widgets"]) == 1
     assert "changed since the scan" in capsys.readouterr().err
+
+
+# Intent, from the request for a corpus store: database cards and manifests go into it.
+def test_with_a_store_the_records_are_filed_where_their_ids_resolve(folder, tmp_path, monkeypatch):
+    (tmp_path / "store").mkdir()
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "store"))
+    store = JobStore(tmp_path / "jobs")
+    job = scan_folder(folder, store)["job"]
+    run_apispec(store, job, None, "widgets")
+    concepts = tmp_path / "store/data/concepts"
+    first = json.loads((concepts / "widgets/db/manifest.jsonl").read_text().splitlines()[0])
+    assert (concepts / f"{first['id']}.md").is_file()
+
+
+def test_without_a_store_an_out_folder_is_required(folder, tmp_path):
+    store = JobStore(tmp_path / "jobs")
+    job = scan_folder(folder, store)["job"]
+    with pytest.raises(ApiSpecError, match="--out is required"):
+        run_apispec(store, job, None, "widgets")
