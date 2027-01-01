@@ -266,8 +266,28 @@ The bench screen opens from the order list.
             in _export(tmp_path, cards)["concepts/widget/screens.md"])
 
 
+def test_a_taxonomy_that_names_no_product_covers_every_product(tmp_path):
+    cards = CARDS | {"taxonomy.dispatch.yaml": """\
+concepts:
+- id: routing-rules
+  title: Gadget Routing Rules
+"""}
+    assert "concepts/gadget/dispatch/routing-rules.md" in _export(tmp_path, cards)
+
+
 def test_the_order_the_file_system_lists_files_in_does_not_change_the_notes(tmp_path, monkeypatch):
-    first = _export(tmp_path)
+    # Two corrections of one card: the corrected note lists them in the order they were read.
+    cards = CARDS | {"concepts/widget/corrections/interval-restated.md": """\
+---
+type: correction
+title: Recalibration is every 60 days
+corrects: widget/calibration-routine
+status: approved
+---
+
+The recalibration interval is 60 days.
+"""}
+    first = _export(tmp_path, cards)
     walk = os.walk
 
     def backwards(top, **kwargs):
@@ -305,6 +325,32 @@ Check the line.
     assert not (tmp_path / "notes").exists()
 
 
+@pytest.mark.parametrize(("name", "why"), [
+    ("concepts/widget/Assembly-Process.md",
+     "widget/Assembly-Process and widget/assembly-process would be the same note"),
+    ("concepts/widget/part#2.md", "widget/part#2 has a name that a [[link]] cannot hold"),
+])
+def test_a_card_name_that_no_link_could_reach_is_refused(tmp_path, name, why):
+    cards = CARDS | {"taxonomy.widget.line-work.yaml": """\
+concepts:
+- id: assembly-process
+- id: Assembly-Process
+""", name: """\
+---
+type: concept
+title: Second Card
+status: approved
+---
+
+Second.
+"""}
+    with pytest.raises(SystemExit) as refused:
+        _export(tmp_path, cards)
+
+    assert why in str(refused.value)
+    assert not (tmp_path / "notes").exists()
+
+
 def test_a_corpus_with_nothing_approved_is_refused_by_name(tmp_path):
     cards = {name: CARDS[name] for name in
              ("concepts/widget/torque-settings.md", "concepts/widget/packing.md")}
@@ -315,16 +361,28 @@ def test_a_corpus_with_nothing_approved_is_refused_by_name(tmp_path):
     assert not (tmp_path / "notes").exists()
 
 
-@pytest.mark.parametrize("notes_dir", ["", "used", "corpus/notes"])
+def test_an_empty_corpus_dir_does_not_mean_the_corpus_you_stand_in(tmp_path, monkeypatch):
+    monkeypatch.chdir(_corpus(tmp_path / "corpus"))
+
+    with pytest.raises(SystemExit) as refused:
+        export_notes.main(["", str(tmp_path / "notes")])
+
+    assert "corpus_dir is not set" in str(refused.value)
+    assert not (tmp_path / "notes").exists()
+
+
+@pytest.mark.parametrize("notes_dir", ["", "../used", "../corpus/notes"])
 def test_notes_are_only_written_to_a_new_folder_outside_the_corpus(tmp_path, monkeypatch, notes_dir):
-    _corpus(tmp_path / "corpus")
+    corpus = _corpus(tmp_path / "corpus")
     (tmp_path / "used").mkdir()
     (tmp_path / "used" / "mine.md").write_text("keep this\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
+    # An empty folder to stand in, where an empty notes_dir read as "." would look writable.
+    (tmp_path / "here").mkdir()
+    monkeypatch.chdir(tmp_path / "here")
     before = _files(tmp_path)
 
     with pytest.raises(SystemExit) as refused:
-        export_notes.main(["corpus", notes_dir])
+        export_notes.main([str(corpus), notes_dir])
 
     assert "notes_dir" in str(refused.value)
     assert _files(tmp_path) == before
