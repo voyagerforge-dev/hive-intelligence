@@ -9,6 +9,7 @@
   {% if card.description %}<p>{{ card.description }}</p>{% endif %}
   {% if card.since or card.until %}<p>{% if card.since %}Since {{ card.since }}{% endif %}{% if card.since and card.until %} · {% endif %}{% if card.until %}Until {{ card.until }}{% endif %}</p>{% endif %}
   {% if card.notice %}<p><span class="badge attention">{{ card.notice }}</span></p>{% endif %}
+  {% if has_history %}<p><a class="text-link" href="{{ prefix }}/knowledge/card/history?id={{ card.id | urlencode }}">History</a></p>{% endif %}
 </div>
 {% macro links(title, id, items) %}
 <section class="panel settings-panel" aria-labelledby="{{ id }}">

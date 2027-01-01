@@ -254,7 +254,7 @@ def test_shared_cards_with_one_title_publish_to_separate_files(connector, databa
     client, _ = connector
     store = Store(database[1], settings.admin_group)
     ids = [file(client, f"Sample spools use label {n}.", kind="correction", title="Sample Spools",
-                extra="product: demo-supplies\n") for n in ("one", "two")]
+                extra="product: demo-supplies\nrelated: [demo-supplies/spools]\n") for n in ("one", "two")]
     for identifier in ids:
         assert "decision_id" in decide(client, identifier, open_card(client, identifier))
     publish_all(database, store, tmp_path)

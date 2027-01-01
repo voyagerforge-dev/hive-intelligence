@@ -34,9 +34,12 @@ class CardState(StrEnum):
     REPLACED = "superseded"
     RETIRED = "retired"
     DECLINED = "declined"
+    # A published change: its card files are in the version history.
+    APPLIED = "applied"
 
 
-STATE_LABELS = dict(zip(CardState, ("Needs review", "Current", "Replaced", "Retired", "Declined")))
+STATE_LABELS = dict(zip(CardState, ("Needs review", "Current", "Replaced", "Retired", "Declined",
+                                   "Applied")))
 
 
 @dataclass(frozen=True)

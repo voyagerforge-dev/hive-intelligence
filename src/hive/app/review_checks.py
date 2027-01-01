@@ -1,10 +1,13 @@
 """Deterministic checks for review; no contributor content leaves Hive."""
 
 import re
+from datetime import date
 from hashlib import sha256
 
 import yaml
 from psycopg.rows import DictRow
+
+from hive.core.corpus import CLIENT_FOLDERS
 
 from .cards import PROJECT_SLUG, _header, parse_draft
 
@@ -74,7 +77,49 @@ def render_card(row: DictRow, *, status: str = "draft", hide_type: bool = False,
     return f"---\n{yaml.safe_dump(meta, sort_keys=False)}---\n{markdown.rstrip()}\n"
 
 
+def corpus_id(row: DictRow) -> str:
+    if row["published_id"]:
+        return row["published_id"]
+    note = f"note-{row['id']}"
+    if row["proposed_type"] not in SHARED:
+        folder = CLIENT_FOLDERS.get(row["proposed_type"])
+        if folder is None:
+            raise ValueError(f"Unsupported client card type: {row['proposed_type']!r}.")
+        return f"clients/{row['project_slug']}/{folder}/{note}"
+    product = shared_product(_header(row["body"])[0])
+    if product is None:
+        raise ValueError("A shared card needs a product.")
+    slug = re.sub(r"[^a-z0-9]+", "-", row["title"].lower()).strip("-")[:60].rstrip("-")
+    # The note id keeps every published card on its own path.
+    name = f"{slug}-{row['id']}" if slug else note
+    return f"{product}/corrections/{name}" if row["proposed_type"] == "correction" else f"{product}/{name}"
+
+
+def corpus_path(card_id: str) -> str:
+    """The file of a card below the corpus root. An imported id may be any plain file name."""
+    parts = card_id.split("/")
+    if (not card_id.isprintable() or "\\" in card_id
+            or any(not part or part.startswith(".") for part in parts)):
+        raise ValueError("Invalid corpus card id.")
+    return f"{card_id}.md" if parts[0] == "clients" else f"concepts/{card_id}.md"
+
+
+def note_versions(row: DictRow, target: DictRow | None, effective: date) -> dict[str, str]:
+    """The card files that publishing a note writes: the note, and the card it replaces."""
+    linked_id = (target["published_id"] or target["id"]) if target else None
+    new_id = corpus_id(row)
+    versions = {new_id: render_card(row, status="approved", replaces=linked_id)}
+    if target and linked_id:
+        if linked_id == new_id:
+            raise ValueError("The card would overwrite the card it replaces.")
+        versions[linked_id] = render_card(dict(target, until=row["since"] or effective), status="superseded")
+    return versions
+
+
 def statement_key(row: DictRow) -> bytes:
+    if row.get("proposed_type") == "change":
+        # Two changes are never copies of each other, whatever their reasons say.
+        return sha256(row["id"].encode()).digest()
     try:
         _, markdown = _header(row["body"])
     except ValueError:
@@ -84,6 +129,8 @@ def statement_key(row: DictRow) -> bytes:
 
 def private_marker(row: DictRow) -> str:
     """Names the contributed card text a reviewer cleared. Reviewer-set defaults are not part of that text."""
+    if row["proposed_type"] == "change":
+        return "private_data:" + sha256(row["added"].encode()).hexdigest()
     header, markdown = _header(render_card(row))
     kept = yaml.safe_dump({key: header[key] for key in CONTRIBUTED if key in header})
     return "private_data:" + sha256((kept + markdown.strip()).encode()).hexdigest()
@@ -91,6 +138,10 @@ def private_marker(row: DictRow) -> str:
 
 def check_card(row: DictRow, *, exact_copy: bool = False, product: str | None = None) -> list[str]:
     """Check extension point. Findings carry kinds, not matched private data."""
+    if row["proposed_type"] == "change":
+        # Each card file was checked for format when the change was filed.
+        private = PRIVATE.search(row["added"]) and private_marker(row) not in row["cleared_findings"]
+        return ["private_data"] if private else []
     findings = []
     try:
         header, markdown = _header(row["body"])
@@ -116,4 +167,4 @@ def review_group(row: DictRow, findings: list[str]) -> str:
         return BLOCKED
     if "exact_copy" in findings:
         return COPY
-    return EYE if row["replaces"] or row["publication_error"] else READY
+    return EYE if row["proposed_type"] == "change" or row["replaces"] or row["publication_error"] else READY

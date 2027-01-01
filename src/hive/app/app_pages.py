@@ -228,7 +228,7 @@ def contributors(store: Store, user: Identity, project: str | None, days: int,
             entry["projects"].add(card["project_name"])
             if not card["in_period"]:
                 continue
-            if card["status"] in ("approved", "superseded", "retired") and card["decided_at"] is not None:
+            if card["status"] in ("approved", "superseded", "retired", "applied") and card["decided_at"] is not None:
                 entry["approved"] += 1
             elif card["status"] == "declined":
                 entry["declined"] += 1

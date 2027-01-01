@@ -4,6 +4,7 @@ Usage: hive cards corrections-lint <concepts_dir>"""
 import argparse
 import glob
 import os
+from types import MappingProxyType
 
 import yaml
 
@@ -18,7 +19,8 @@ def _fm(p):
     return yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
 
 
-def lint(concepts_dir):
+def lint(concepts_dir, known=MappingProxyType({})):
+    """`known.get(id)` gives the header of a card that exists outside `concepts_dir`, else None."""
     concepts_dir = str(concepts_dir)
     cards = {}  # id -> fm
     for p in glob.glob(f"{concepts_dir}/**/*.md", recursive=True):
@@ -30,20 +32,27 @@ def lint(concepts_dir):
     errors, warnings = [], []
     active_by_target = {}
     superseded_targets = set()
+
+    def header(card_id):
+        if not isinstance(card_id, str):
+            return None
+        return cards[card_id] if card_id in cards else known.get(card_id)
+
     for cid, fm in corrections.items():
         errors.extend(validate_link_entries(fm.get("links"), label=cid)[1])
         tgt = fm.get("corrects")
-        if tgt not in cards or cards.get(tgt, {}).get("type") == "correction":
+        target = header(tgt)
+        if target is None or target.get("type") == "correction":
             errors.append(f"{cid}: dangling corrects target '{tgt}'")
         sup = fm.get("supersedes") or []
         if isinstance(sup, str):
             sup = [sup]
         for sid in sup:
-            if sid not in corrections:
+            if (header(sid) or {}).get("type") != "correction":
                 errors.append(f"{cid}: supersedes unknown correction '{sid}'")
             elif fm.get("status") == "approved":
                 superseded_targets.add(sid)
-        if fm.get("status") == "approved" and tgt in cards:
+        if fm.get("status") == "approved" and target is not None and tgt in cards:
             active_by_target.setdefault(tgt, []).append(cid)
     for sid in superseded_targets:
         if corrections.get(sid, {}).get("status") == "approved":

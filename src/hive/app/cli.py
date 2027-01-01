@@ -8,11 +8,28 @@ import psycopg
 import uvicorn
 from pydantic import ValidationError
 
+from . import changes, export, git_import
 from .backup import backup, restore
 from .config import BackupSettings, DatabaseSettings, Settings
-from .db import Store, initialize
+from .corpus import open_app_corpus
+from .db import Identity, ProjectUnavailable, Store, initialize
 from .digest import Digests
 from .web import build_http_app
+
+
+def propose(store: Store, settings: Settings, args: argparse.Namespace) -> tuple[str, int]:
+    """File the folder's new and changed cards as one change by a person Hive has seen sign in."""
+    with store.auth_transaction() as conn:
+        seen = conn.execute("SELECT display_name, verified_email, groups FROM hive_app.seen_people "
+                            "WHERE subject=%s", (args.submitted_by,)).fetchone()
+    if seen is None:
+        raise ValueError("Hive has not seen that person sign in, so it cannot tell their projects.")
+    user = Identity(args.submitted_by, tuple(seen["groups"]), seen["display_name"], seen["verified_email"])
+    edits = changes.differing(store, user, args.project, args.folder)
+    card_id = changes.file_change(store, user, project=args.project, title=args.title,
+                                  reason=args.reason, edits=edits, corpus=open_app_corpus(settings),
+                                  display_author=seen["display_name"])
+    return card_id, len(edits)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -28,6 +45,18 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("backup", help="write an encrypted snapshot of the app database")
     recovery = commands.add_parser("restore", help="restore a snapshot into an empty database")
     recovery.add_argument("source", type=Path, help="encrypted file produced by hive app backup")
+    exporting = commands.add_parser("export", help="write every current card as Markdown folders")
+    exporting.add_argument("folder", type=Path, help="an empty folder, or one an earlier export made")
+    importing = commands.add_parser("import-git", help="add a corpus repository's history as card versions")
+    importing.add_argument("repository", type=Path, help="the root of the corpus checkout")
+    proposing = commands.add_parser("propose-change",
+                                    help="file the cards that differ in a folder as one change for review")
+    proposing.add_argument("folder", type=Path, help="card files laid out as hive app export writes them")
+    proposing.add_argument("--project", required=True, help="the project whose reviewers decide")
+    proposing.add_argument("--title", required=True)
+    proposing.add_argument("--reason", required=True, help="why the cards change")
+    proposing.add_argument("--submitted-by", required=True, metavar="SUBJECT",
+                           help="the sign-in subject of the person proposing the change")
     args = parser.parse_args(argv)
     try:
         if args.command == "init-db":
@@ -39,6 +68,24 @@ def main(argv: list[str] | None = None) -> None:
             print(f"Hive digests: {sent} sent, {failed} failed.")
             if failed:
                 raise SystemExit(1)
+        elif args.command == "export":
+            store = Store(DatabaseSettings().database_dsn.get_secret_value())
+            written, removed = export.export(store, args.folder.resolve())
+            print(f"Hive export: {written} card files written, {removed} removed in {args.folder}.")
+        elif args.command == "import-git":
+            store = Store(DatabaseSettings().database_dsn.get_secret_value())
+            result = git_import.import_git(store, args.repository)
+            print(f"Hive import: {result.versions} versions added from {result.commits} commits.")
+            for path in result.skipped:
+                print(f"Skipped, not a readable card: {path}")
+        elif args.command == "propose-change":
+            settings = Settings()
+            store = Store(settings.database_dsn.get_secret_value(), settings.admin_group)
+            try:
+                card_id, edits = propose(store, settings, args)
+            except ProjectUnavailable as error:
+                parser.error(str(error))
+            print(f"Filed {edits} cards for review: {settings.public_origin}/memos/{card_id}")
         elif args.command in {"backup", "restore"}:
             recovery_settings = BackupSettings()
             dsn = recovery_settings.database_dsn.get_secret_value()

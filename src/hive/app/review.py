@@ -14,6 +14,9 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from hive.serve.retrieval import Corpus
+
+from . import changes, corpus_checks
 from .db import Identity, Store
 from .review_checks import (
     BLIND,
@@ -22,6 +25,7 @@ from .review_checks import (
     READY,
     SHARED,
     check_card,
+    note_versions,
     private_marker,
     render_card,
     review_group,
@@ -77,8 +81,11 @@ def current(conn: Connection[DictRow], project: str, card_id: str) -> DictRow | 
 
 
 class Review:
-    def __init__(self, store: Store, secret: str, notes_link: str):
+    def __init__(self, store: Store, secret: str, notes_link: str, corpus: Corpus | None = None,
+                 complete_history: bool = False):
         self.store = store
+        self.corpus = corpus
+        self.complete_history = complete_history
         self.key = sha256(b"hive-review-version\x00" + secret.encode()).digest()
         self.notes_link = notes_link
 
@@ -145,6 +152,8 @@ class Review:
                 if name:
                     revisions[project, name] = card["review_revision"]
         for row in queue:
+            if row["proposed_type"] == "change":
+                changes.load(conn, row)
             row["target_revision"] = revisions.get((row["project_slug"], row["replaces"]))
             row["statement_key"] = statement_key(row)
             row["rule_findings"] = check_card(row, exact_copy=(row["project_slug"], row["statement_key"]) in copies)
@@ -290,7 +299,7 @@ class Review:
                 groups[row["group"]].append({
                     "card_id": row["id"], "version": self._token(row, user, now), "project": row["project_slug"],
                     "level": row["review_level"], "kind": "audit" if row["blind_kind"] == "audit" else
-                    "replacement" if row["replaces"] and not row["blind_kind"] else "new card",
+                    "change" if row["proposed_type"] == "change" else "replacement" if row["replaces"] and not row["blind_kind"] else "new card",
                     "card_content_title": row["title"], "card_content_submitter": row["display_author"],
                     "age": age(now, row["entered_at"]),
                     "group_size": 1 if row["blind_kind"] else copies[self._key(row)],
@@ -313,7 +322,7 @@ class Review:
         marks: list = []
         if row["blind_kind"]:
             marks.append(BLIND)
-        elif row["proposed_type"] in SHARED:
+        elif row["proposed_type"] in SHARED or row.get("shared"):
             marks.append("Shared layer")
         if row["asked_at"]:
             marks.append({"state": "Waiting for clarification", "card_content_asked": row["asked"],
@@ -345,7 +354,8 @@ class Review:
                                "card_content_verified_email": seen["verified_email"] if seen else card["submitter_email"]}
         return list(people.values())
 
-    def card(self, user: Identity, card_id: str) -> dict:
+    def card(self, user: Identity, card_id: str, offset: int = 0) -> dict:
+        checks = None
         with self._scope(user) as conn:
             now = clock(conn)
             row, peers = self._card(conn, user, card_id)
@@ -376,6 +386,10 @@ class Review:
             reply["rule_checks"] = [{"kind": f, "description": FINDINGS[f]} for f in row["rule_findings"]]
             reply["group_members"] = [r["id"] for r in peers if not r["blind_kind"] and self._key(r) == self._key(row)]
             reply["publication_error"] = row["publication_error"]
+            if row["proposed_type"] == "change":
+                reply["card_content_change"] = changes.page(conn, row, offset)
+            if not blind and (edits := self._edits(conn, row, target, now)):
+                checks = corpus_checks.snapshot(conn, row["project_slug"]), edits, row["project_slug"]
             if output:
                 reply["card_content_checker_output"] = output
             if target and not target["blind_kind"]:
@@ -384,7 +398,22 @@ class Review:
                     {"card_id": r["id"], "card_content": r["body"], "card_content_submitter": r["display_author"],
                      "since": r["since"], "state": r["status"]} for r in (row, target)
                 ]
-            return reply
+        if checks:
+            current_cards, edits, project = checks
+            reply["card_content_corpus_checks"] = corpus_checks.findings(
+                current_cards, edits, self.corpus, project, self.complete_history)
+        return reply
+
+    @staticmethod
+    def _edits(conn: Connection[DictRow], row: DictRow, target: DictRow | None,
+               now: datetime) -> dict[str, str]:
+        """The card files that publishing this card would write, or none while it cannot be told."""
+        if row["proposed_type"] == "change":
+            return {edit["card_id"]: edit["content"] for edit in row["edits"]}
+        try:
+            return note_versions(row, target, now.date())
+        except ValueError:
+            return {}  # A rule check already blocks the card and says why.
 
     def clarify(self, user: Identity, card_id: str, version: str, asked: list[str]) -> dict:
         with self._scope(user) as conn:
@@ -407,6 +436,10 @@ class Review:
     def _options(self, conn: Connection[DictRow], row: DictRow, item: Decision, roles: set[str]) -> dict:
         if row["blind_kind"] == "audit":
             raise ValueError(UNAVAILABLE)
+        if row["proposed_type"] == "change" and (
+                item.action == "approve_and_replace"
+                or any(v is not None for v in (item.project, item.type, item.product, item.replaces))):
+            raise ValueError("Approve or decline a change. Only its private data finding can be changed.")
         if item.action == "decline":
             if not item.reason or any(v is not None for v in (item.project, item.type, item.product, item.replaces, item.wrong_findings)):
                 raise ValueError("Decline requires exactly one fixed reason and no default changes.")
@@ -491,7 +524,7 @@ class Review:
 
     def _check_batch(self, chosen: list[tuple[DictRow, Decision, dict]], queue: list[DictRow]) -> None:
         if len({r["review_level"] for r, _, _ in chosen}) != 1 or any(
-            r["blind_kind"] or i.action not in ("approve", "decline") or i.project or i.type or i.product
+            r["blind_kind"] or r["proposed_type"] == "change" or i.action not in ("approve", "decline") or i.project or i.type or i.product
             or (i.action == "approve" and r["group"] != READY) for r, i, _ in chosen
         ):
             raise ValueError("Batch only non-blind cards at one level; only ready cards can be approved.")
@@ -512,11 +545,14 @@ class Review:
             conn.execute("""UPDATE hive_app.approval_decisions SET status='rerouted'
                          WHERE project_slug=%s AND card_id=%s AND status='applied'""", key)
         updated = dict(row, project_slug=options["project"], proposed_type=options["type"], replaces=options["replaces"])
+        # A change's body lists its edits; it is not a card file with a header to rewrite.
+        body = (row["body"] if row["proposed_type"] == "change"
+                else render_card(updated, product=options.get("product")))
         conn.execute("""UPDATE hive_app.cards SET project_slug=%s, proposed_type=%s, replaces=%s, body=%s,
             approval_route=%s, review_level=%s, level_since=%s, first_pull_at=%s, cleared_findings=%s,
             checker_output=NULL, publication_error=NULL
             WHERE project_slug=%s AND id=%s""",
-                     (options["project"], options["type"], options["replaces"], render_card(updated, product=options.get("product")), Jsonb(options["route"]),
+                     (options["project"], options["type"], options["replaces"], body, Jsonb(options["route"]),
                       1 if reroute else row["review_level"], now if reroute else row["level_since"],
                       None if reroute else row["first_pull_at"], options["cleared_findings"], *key))
 

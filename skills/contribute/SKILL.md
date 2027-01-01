@@ -1,6 +1,6 @@
 ---
 name: contribute
-description: Use when someone wants to capture a project fact, issue, or correction for Hive Notes. Draft a Hive card from the conversation and file it only after the person confirms. Not for answering questions or publishing knowledge.
+description: Use when someone wants to capture a project fact, issue, or correction for Hive Notes, or to change, restore or retire published cards. Draft it from the conversation and file it only after the person confirms. Not for answering questions or publishing knowledge.
 ---
 
 # Draft and file a Hive card
@@ -33,4 +33,15 @@ status: draft
 Spare wind ribbons are in the blue drawer before practice.
 ```
 
-The card uses `client` for the project slug and `description` for the summary. Include `since` as `YYYY-MM-DD` if known; never invent a date. Omit `until` and `submitted_by`; Notes records the signed-in identity. If the person says a card should end without a replacement, identify the current card and ask why, but explain that filing retirement requests is not yet available. You cannot approve, decline, publish, or file without consent.
+The card uses `client` for the project slug and `description` for the summary. Include `since` as `YYYY-MM-DD` if known; never invent a date. Omit `until` and `submitted_by`; Notes records the signed-in identity.
+
+# Change published cards
+
+Use this when the person wants to edit, restore or retire cards that are already published. It files one change for review; its cards publish together or not at all.
+
+1. **Identify each card.** Use its exact ID. Read the current text with `card_history(card_id, version: <current version>)`. Use `compare_card_versions` when the person asks what changed.
+2. **Prepare the edits.** Give each card its whole new file as `content`, or `restore_version` with a version from `card_history`, or `retire: true` when the card should end without a replacement. Keep the header of a card and change only what the person asked. A shared card declares `type: concept`, or `type: correction` in a `corrections` folder. The privacy rules above apply.
+3. **Show every edit and why, then ask “Is that right?”** If anything changes, show it again and ask again.
+4. **File only after yes.** Call `propose_change(project, title, reason, edits)`. Report the returned link. A filed change is **Needs review**; nothing is published.
+
+You cannot approve, decline, publish, or file without consent.

@@ -64,7 +64,7 @@ flowchart TB
     decide -->|"unsettled items"| person{{"Person queue<br/>settle and restore"}}
     decide -->|"records and placement plans"| writer["Assistant writes card drafts<br/>MCP via Hive App"]
     writer --> review{{"Human review<br/>Hive App connector"}}
-    review ==>|"approved cards"| corpus[("Git corpus")]
+    review ==>|"approved cards"| corpus[("Card corpus<br/>Git or export folder")]
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
     classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
     classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
@@ -87,9 +87,12 @@ drafting uses a reasoning assistant, and every draft passes human review.
 
 Hive separates durable knowledge from ephemeral work state, and exposes two distinct doors:
 
-- **Store 1 - Git corpus (knowledge):** Cards, records, and taxonomies live in Git. Review is a
-  pull request or Hive App approval. History is `git log`, and rollback is `git revert`. Generated
-  files in a corpus store are outside that history; its snapshots record them instead.
+- **Store 1 - Corpus (knowledge):** Cards, records, and taxonomies are files, by default in Git.
+  Review is a pull request or Hive App approval. History is `git log`, and rollback is
+  `git revert`. With an [export folder](../reference/hive-app.md#export-folder), Hive App is the only
+  place for reviewed cards: it keeps their versions, restores one through review, and writes the
+  current cards to that folder. Generated files in a corpus store are outside that history; its
+  snapshots record them instead.
 - **Store 2 - Postgres ledger (work state):** `hive serve` keeps objectives, entries, and personal
   memories in Postgres (`LEDGER_DSN`), keyed by caller owner. Personal notes never enter shared
   knowledge without explicit promotion and human review.
@@ -98,7 +101,7 @@ Hive separates durable knowledge from ephemeral work state, and exposes two dist
   holds no Git write credential.
 - **Door 2 - Write and review door (`hive app`):** The only supported write route. Assistants file
   drafts and corrections through `/mcp`, reviewers approve or decline them, and Hive App publishes
-  approved cards to an outbox folder or a GitHub pull request. With a
+  approved cards to an outbox folder, a GitHub pull request or its export folder. With a
   [corpus configured](../reference/hive-app.md#serve-the-hives-corpus), the same connector also
   serves the 8 retrieval tools and web pages show the cards and records, each limited to the
   signed-in person's projects.
@@ -126,15 +129,15 @@ config:
 ---
 flowchart TB
     accTitle: Two stores and two doors in Hive
-    accDescr: hive serve reads the Git corpus and writes only the Postgres work ledger. Hive App searches and shows the corpus for signed-in people, takes assistant drafts and reviewer decisions, and publishes approved cards back to the Git corpus.
+    accDescr: hive serve reads the corpus and writes only the Postgres work ledger. Hive App searches and shows the corpus for signed-in people, takes assistant drafts and reviewer decisions, and publishes approved cards back to the corpus.
     agent(["Assistant or operator"]) --> serve["hive serve<br/>REST and MCP · reads corpus only"]
     agent --> app["hive app<br/>Web UI and OAuth MCP"]
-    serve --> corpus[("Git corpus<br/>cards · records")]
+    serve --> corpus[("Card corpus<br/>cards · records")]
     serve <--> ledger[("Postgres work ledger<br/>objectives · personal memory")]
     corpus -->|"search"| app
     app --> appdb[("Postgres app DB<br/>drafts · approvals")]
     app --> review{{"Human review"}}
-    review ==>|"PR or outbox"| corpus
+    review ==>|"PR, outbox or export"| corpus
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
     classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
     classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
