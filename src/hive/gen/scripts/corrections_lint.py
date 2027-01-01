@@ -1,22 +1,19 @@
-"""Lint OKF correction cards. Errors (exit 1): dangling corrects target, invalid typed link,
-bad supersedes, status inconsistency. Warning: >1 active correction on one concept (potential conflict).
+"""Lint OKF correction cards. Errors (exit 1): a card whose header cannot be read,
+dangling corrects target, invalid typed link, bad supersedes, status inconsistency. Warning: >1 active
+correction on one concept (potential conflict).
 Usage: hive cards corrections-lint <concepts_dir>"""
 import argparse
 import glob
 import os
 from types import MappingProxyType
 
-import yaml
-
-from hive.core.corpus import require_dir
+from hive.core.corpus import UNREADABLE, require_dir, split_card, unreadable_reason
 from hive.gen.links import validate_link_entries
 
 
 def _fm(p):
     with open(p) as _fh:
-        _text = _fh.read()
-    parts = _text.split("---", 2)
-    return yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
+        return split_card(_fh.read())[0]
 
 
 def lint(concepts_dir, known=MappingProxyType({}), unreadable=frozenset()):
@@ -24,13 +21,18 @@ def lint(concepts_dir, known=MappingProxyType({}), unreadable=frozenset()):
     `unreadable` holds the ids of cards that exist, but whose header the caller could not read."""
     concepts_dir = str(concepts_dir)
     cards = {}  # id -> fm
+    errors, warnings = [], []
+    unreadable = set(unreadable)
     for p in glob.glob(f"{concepts_dir}/**/*.md", recursive=True):
         if os.path.basename(p) in ("index.md", "log.md"):
             continue
         cid = os.path.relpath(p, concepts_dir)[:-3]
-        cards[cid] = _fm(p) or {}
+        try:
+            cards[cid] = _fm(p)
+        except UNREADABLE as error:
+            unreadable.add(cid)
+            errors.append(f"{cid}: its header cannot be read: {unreadable_reason(error)}")
     corrections = {cid: fm for cid, fm in cards.items() if fm.get("type") == "correction"}
-    errors, warnings = [], []
     active_by_target = {}
     superseded_targets = set()
 

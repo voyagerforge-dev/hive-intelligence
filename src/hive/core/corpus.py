@@ -69,12 +69,26 @@ _FRONTMATTER = re.compile(
     r"\A\ufeff?---[ \t]*\r?\n(.*?)^---[ \t]*(?:\r?\n|\Z)", re.MULTILINE | re.DOTALL)
 
 
-def split_card(text: str) -> tuple[dict, str]:
+# What a card that cannot be read raises from `read_text` and `split_card`: bytes that are no text,
+# broken YAML, and a value YAML itself refuses, such as 30 February. A job that reads many cards
+# catches these for each card, so that one of them does not stop the others.
+UNREADABLE = (yaml.YAMLError, ValueError, OverflowError, RecursionError)
+
+
+def unreadable_reason(error: Exception) -> str:
+    """Why a card cannot be read, in one line. A line number counts from the top of the card."""
+    if isinstance(error, yaml.MarkedYAMLError) and error.problem_mark is not None:
+        # The YAML starts on the second line of the card and the mark counts from zero.
+        return f"{error.problem} (line {error.problem_mark.line + 2})"
+    return " ".join(str(error).split())[:200]
+
+
+def split_card(text: str, loader: type[yaml.SafeLoader] = yaml.SafeLoader) -> tuple[dict, str]:
     """(frontmatter, body) of a card; no frontmatter gives ({}, text)."""
     # Only a leading mapping is metadata; scalar paragraphs between thematic breaks are prose.
     match = _FRONTMATTER.match(text)
     if match is not None:
-        fm = yaml.safe_load(match[1])
+        fm = yaml.load(match[1], Loader=loader)
         if isinstance(fm, dict):
             return fm, text[match.end():]
     return {}, text

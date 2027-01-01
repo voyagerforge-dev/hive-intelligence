@@ -56,3 +56,25 @@ def test_lint_rejects_typed_links_outside_the_closed_vocabulary(tmp_path):
     errors, _ = mod.lint(tmp_path)
     assert len(errors) == 1
     assert errors[0].startswith("widgets/corrections/a: links[0] has invalid kind 'triggers'")
+
+
+def test_lint_names_a_card_it_cannot_read_and_goes_on(tmp_path, capsys):
+    """One broken header stopped the lint with a traceback, so no other card was checked."""
+    (tmp_path / "widgets").mkdir()
+    (tmp_path / "widgets" / "c.md").write_text("---\ntitle: Widget: the big one\n---\n\nbody\n")
+    _w(tmp_path / "widgets" / "corrections" / "a.md", type="correction", corrects="widgets/c",
+       status="approved", title="A")
+    _w(tmp_path / "widgets" / "corrections" / "d.md", type="correction", corrects="widgets/nope",
+       status="approved", title="D")
+    assert mod.main([str(tmp_path)]) == 1
+    assert set(capsys.readouterr().out.splitlines()) == {
+        "ERROR widgets/c: its header cannot be read: mapping values are not allowed here (line 2)",
+        "ERROR widgets/corrections/a: the header of corrects target 'widgets/c' cannot be read",
+        "ERROR widgets/corrections/d: dangling corrects target 'widgets/nope'",
+        "corrections_lint: 3 errors, 0 warnings"}
+
+
+def test_lint_reads_a_header_as_the_server_does(tmp_path):
+    """Three dashes inside a title do not end the header."""
+    _w(tmp_path / "widgets" / "c.md", type="concept", title="Inbound --- outbound")
+    assert mod.lint(tmp_path) == ([], [])

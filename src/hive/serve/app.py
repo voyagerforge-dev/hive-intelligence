@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict
 
 from hive.core.corpus import require_dir
 from hive.serve import metrics, search_index, tools
-from hive.serve.resolver import get_card
+from hive.serve.resolver import unreadable_cards
 from hive.serve.semantic import SemanticLayer
 
 
@@ -34,7 +34,14 @@ def build_rest_router(settings, semantic=None, prebuilt=None) -> APIRouter:
 
     @router.get("/healthz")
     async def healthz() -> dict:
-        return {"ok": True}
+        shared, of_clients = unreadable_cards(cdir, settings.clients_dir)
+        answer: dict = {"ok": True}
+        if shared:
+            answer["unreadable_cards"] = shared
+        if of_clients:
+            # This door serves nothing of a client, and the id of a client's card names the client.
+            answer["unreadable_client_cards"] = of_clients
+        return answer
 
     @router.get("/metrics")
     def prometheus_metrics() -> PlainTextResponse:
@@ -53,9 +60,10 @@ def build_rest_router(settings, semantic=None, prebuilt=None) -> APIRouter:
 
     @router.get("/card/{card_id:path}")
     def card(card_id: str) -> dict:
-        if get_card(cdir, card_id) is None:
+        text = tools.find_card_text(cdir, card_id, prebuilt=prebuilt)
+        if text is None:
             raise HTTPException(status_code=404, detail=f"no card '{card_id}'")
-        return {"id": card_id, "markdown": tools.get_card_text(cdir, card_id, prebuilt=prebuilt)}
+        return {"id": card_id, "markdown": text}
 
     @router.post("/resolve")
     def resolve(req: ResolveRequest) -> dict:

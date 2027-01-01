@@ -21,8 +21,8 @@ directories before writing anything.
 | `hive cards citation-lint` | Deterministic, LLM-free | Resolve every record ID cited in `sources:`, flag `SOURCE CHANGED` drift, and warn on dense cards (`> 8` substantive docs) |
 | `hive index generate` | Deterministic, LLM-free | Regenerate root `index.md` (the only file holding `okf_version`) and per-product `index.md` |
 | `hive index build` | Deterministic, LLM-free | Write the [search index](hive-serve.md#search-index) that `hive serve` reads with `INDEX_PATH`, also over [cards and a store snapshot](corpus-store.md#serve-cards-and-a-snapshot-together) |
-| `hive cards corrections-lint` | Deterministic, LLM-free | Lint `correction` cards and validate `corrects:` / `supersedes:` chains |
-| `hive cards memory-lint` | Deterministic, LLM-free | Lint client `memory` cards, validate `supersedes:` chains, and list same-client conflict candidates |
+| `hive cards corrections-lint` | Deterministic, LLM-free | Lint `correction` cards, validate `corrects:` / `supersedes:` chains, and report each shared card whose header cannot be read |
+| `hive cards memory-lint` | Deterministic, LLM-free | Lint client `memory` cards, report each whose header cannot be read, validate `supersedes:` chains, and list same-client conflict candidates |
 | `hive cards export-notes` | Deterministic, LLM-free | Write approved shared cards as Markdown notes with `[[links]]`, grouped by taxonomy area, with an `index.md` |
 | `hive cards correction-from-issue` | Deterministic, LLM-free | Parse a forge issue body into a `correction` card (path-traversal guarded) |
 | `hive cards memory-from-issue` | Deterministic, LLM-free | Parse a forge issue body into a `memory` card (`ISSUE_AUTHOR`, path-traversal guarded) |

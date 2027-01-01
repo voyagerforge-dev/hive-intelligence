@@ -1,6 +1,9 @@
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from hive.serve import resolver
 from hive.serve.app import build_rest_router
 from hive.serve.config import Settings
 
@@ -49,6 +52,36 @@ def test_card_route_accepts_path_id_with_slash(tmp_path):
     assert r.status_code == 200
     assert "Omni body." in r.json()["markdown"]
     assert r.json()["id"] == "gadgets/omni-framework"
+
+
+def test_a_card_removed_after_it_was_read_is_still_given(tmp_path, monkeypatch):
+    """The route read the file twice, and answered 200 with the not-found text in between."""
+    client = _client(tmp_path)
+    read = Path.read_text
+
+    def read_then_remove(path, *args, **kwargs):
+        text = read(path, *args, **kwargs)
+        if path.name == "wave-replen.md":
+            path.unlink()
+        return text
+
+    monkeypatch.setattr(Path, "read_text", read_then_remove)
+    answer = client.get("/card/wave-replen")
+    assert (answer.status_code, answer.json()["markdown"]) == (200, CARD)
+    assert client.get("/card/wave-replen").status_code == 404
+
+
+def test_a_card_removed_before_it_is_read_is_not_found(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    find = resolver.card_path
+
+    def find_then_remove(*args):
+        path = find(*args)
+        path.unlink()
+        return path
+
+    monkeypatch.setattr(resolver, "card_path", find_then_remove)
+    assert client.get("/card/wave-replen").status_code == 404
 
 
 def test_find_concepts_route_serves_no_client_card_and_takes_no_client(tmp_path):

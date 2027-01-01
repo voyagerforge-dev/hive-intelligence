@@ -1,6 +1,6 @@
-"""Lint OKF client-memory cards. Structural errors (exit 1): bad client/product, dangling
-link target, invalid typed link, bad supersedes, status inconsistency. Also emits conflict CANDIDATES (same
-client + shared link target/tag) for the LLM conflict scorer to judge, candidates do NOT fail.
+"""Lint OKF client-memory cards. Structural errors (exit 1): a card whose header cannot be
+read, bad client/product, dangling link target, invalid typed link, bad supersedes, status
+inconsistency. Also emits conflict CANDIDATES (same client + shared link target/tag) for the LLM conflict scorer to judge, candidates do NOT fail.
 Usage: hive cards memory-lint <clients_dir> <concepts_dir>"""
 import argparse
 import glob
@@ -11,7 +11,7 @@ from types import MappingProxyType
 
 import yaml
 
-from hive.core.corpus import MEMORY, require_dir
+from hive.core.corpus import MEMORY, UNREADABLE, require_dir, split_card, unreadable_reason
 from hive.gen.links import extract_link_targets, validate_link_entries
 from hive.gen.profile import load_profile
 
@@ -32,9 +32,7 @@ _TextDates.yaml_implicit_resolvers = {
 
 def _fm(p):
     with open(p) as _fh:
-        _text = _fh.read()
-    parts = _text.split("---", 2)
-    return yaml.load(parts[1], Loader=_TextDates) if len(parts) >= 3 else {}
+        return split_card(_fh.read(), _TextDates)[0]
 
 
 # The repository-relative prefix client memory lives under. Card ids are built from it
@@ -49,8 +47,7 @@ def _fm(p):
 CLIENTS_PREFIX = "clients/"
 
 
-def _memories(clients_dir):
-    out = {}
+def _memory_files(clients_dir):
     for p in glob.glob(f"{clients_dir}/**/*.md", recursive=True):
         if os.path.basename(p) in ("index.md", "log.md"):
             continue
@@ -58,8 +55,13 @@ def _memories(clients_dir):
         parts = rel[:-3].split(os.sep)
         if len(parts) < 3 or parts[1] != MEMORY:
             continue
-        out[CLIENTS_PREFIX + "/".join(parts)] = _fm(p) or {}
-    return out
+        yield CLIENTS_PREFIX + "/".join(parts), p
+
+
+def _memories(clients_dir):
+    """{memory id: its header}. One that cannot be read stops this: the conflict gate reports
+    success for what it scored, and must not pass a memory that nobody could score."""
+    return {cid: _fm(p) for cid, p in _memory_files(clients_dir)}
 
 
 def _concept_ids(concepts_dir):
@@ -97,9 +99,15 @@ def _valid_optional_day(value: object) -> bool:
 def lint(clients_dir, concepts_dir, known=MappingProxyType({}), unreadable=frozenset()):
     """`known.get(id)` gives the type and client of a card outside these folders, else None.
     `unreadable` holds the ids of cards that exist, but whose header the caller could not read."""
-    mems = _memories(str(clients_dir))
+    mems, errors = {}, []
+    unreadable = set(unreadable)
+    for cid, path in _memory_files(str(clients_dir)):
+        try:
+            mems[cid] = _fm(path)
+        except UNREADABLE as error:
+            unreadable.add(cid)
+            errors.append(f"{cid}: its header cannot be read: {unreadable_reason(error)}")
     concept_ids = _concept_ids(str(concepts_dir))
-    errors = []
     superseded = set()
     for cid, fm in mems.items():
         for field in ("since", "until"):

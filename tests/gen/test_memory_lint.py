@@ -51,6 +51,20 @@ def test_lint_reports_an_unquoted_invalid_date_and_continues(tmp_path):
         "clients/kite-club/memory/bad-until: until must be empty or a valid YYYY-MM-DD date"]
 
 
+def test_lint_names_a_memory_it_cannot_read_and_goes_on(tmp_path):
+    """One broken header stopped the lint with a traceback, so no other memory was checked."""
+    concepts = tmp_path / "concepts"
+    clients = tmp_path / "clients"
+    broken = _mem(clients, "kite-club", "broken", title="Winch: the big one")
+    newer = _mem(clients, "kite-club", "newer", product="widgets", status="approved",
+                 supersedes=f"[{broken}]", related="[widgets/nope]")
+    errors, _ = lint(clients, concepts)
+    assert sorted(errors) == [
+        f"{broken}: its header cannot be read: mapping values are not allowed here (line 4)",
+        f"{newer}: dangling link target 'widgets/nope'",
+        f"{newer}: the header of superseded card '{broken}' cannot be read"]
+
+
 def test_lint_dangling_related_and_bad_product(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "ALLOWED_PRODUCTS", {"widgets"})
     concepts = tmp_path / "concepts"

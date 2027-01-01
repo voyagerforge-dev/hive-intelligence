@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from hive.core.corpus import UNREADABLE
 from hive.gen.links import extract_link_targets
 from hive.serve.resolver import load_index, parse_frontmatter
 
@@ -43,7 +44,10 @@ def apply_format_pass(concepts_dir) -> dict:
         if p.name in ("index.md", "log.md"):
             continue
         before = p.read_text()
-        after = render_crosslinks(before, titles)
+        try:
+            after = render_crosslinks(before, titles)
+        except UNREADABLE:  # `load_index` left this card out and logged it
+            continue
         if after != before:
             p.write_text(after)
             updated.append(p.relative_to(concepts_dir).with_suffix("").as_posix())

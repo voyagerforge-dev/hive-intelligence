@@ -107,3 +107,14 @@ def test_apply_format_pass_updates_subfolder_cards_and_skips_reserved(tmp_path):
     assert "## Related" in (sub / "alpha.md").read_text()
     assert "[Beta](./gadgets/beta.md)" in (sub / "alpha.md").read_text()
     assert "log entry" == (sub / "log.md").read_text().splitlines()[-1]  # untouched
+
+
+def test_apply_format_pass_leaves_a_card_it_cannot_read_as_it_is(tmp_path):
+    """One card with a broken header stopped the pass for every card."""
+    broken = "---\ntitle: Kite: the big one\n---\n\nbody\n"
+    (tmp_path / "broken.md").write_text(broken)
+    (tmp_path / "kite.md").write_text("---\ntitle: Kite\ndescription: d\nrelated: [string]\n---\n\nbody\n")
+    (tmp_path / "string.md").write_text("---\ntitle: String\ndescription: d\n---\n\nbody\n")
+    assert apply_format_pass(tmp_path)["updated"] == ["kite"]
+    assert (tmp_path / "broken.md").read_text() == broken
+    assert "broken" not in (tmp_path / "index.md").read_text()

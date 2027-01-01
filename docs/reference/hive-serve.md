@@ -34,7 +34,7 @@ Six routes, serving **shared `concepts/` only**. REST never loads `CLIENTS_DIR` 
 
 | Route | Purpose |
 |---|---|
-| `GET /healthz` | Process liveness (`{"ok":true}`); does **not** check corpus health |
+| `GET /healthz` | Process liveness (`{"ok":true}`); does **not** check corpus health, but names the [cards that cannot be read](#cards-that-cannot-be-read) |
 | `GET /metrics` | Prometheus exposition (unauthenticated; keep internal) |
 | `GET /concepts` | Lean shared index (`id`, `title`, `product`, `type`) excluding `db/` and `corrections/` |
 | `GET /find_concepts?q=...` | Ranked metadata hits (no card bodies); empty or stopword-only queries return `[]` |
@@ -130,6 +130,32 @@ Keep the old file in Git with its new status, as Hive App's
 [export folder](hive-app.md#export-folder) does. A deleted file answers `No card found`, which names
 no replacement.
 
+### Cards that cannot be read
+
+A card whose header cannot be read costs the other cards nothing. Its YAML is broken (an unquoted
+colon in a title is enough), it holds a date that does not exist, the file is not UTF-8 text, its
+`title` or `description` is not text (a bare number is not), or its `tags` is not a list.
+
+| Request | What it gives |
+|---|---|
+| `find_concepts`, `list_concepts`, a link that `resolve` follows | The card is left out |
+| `get_card`, `GET /card/{card_id}`, an ID given to `resolve` | The text of the card, without its links |
+| An approved correction that cannot be read | It is not attached to the card it corrects |
+
+The server log names each such card once, with the reason and, for broken YAML, the line.
+`GET /healthz` keeps status `200`, because the server works, and names the shared cards:
+
+```json
+{"ok": true, "unreadable_cards": ["kites/tape"], "unreadable_client_cards": 1}
+```
+
+A client's cards are only counted there, because their IDs name the client; the log has the IDs.
+Each field is absent when there is nothing to name. The answer tells what the server found when it
+last read the cards: at startup, and after a change at the next search, listing or metrics scrape.
+
+Find these cards before they are served with `hive cards corrections-lint` and
+`hive cards memory-lint`.
+
 ## Search
 
 `find_concepts` (`src/hive/serve/ranking.py`) runs deterministic **BM25F + exact-identifier** ranking
@@ -207,7 +233,9 @@ INDEX_PATH=/path/to/corpus.sqlite hive serve
   takes it up at its next search.
 - **Deterministic.** The same files and the same version of Hive, on the same Python and SQLite,
   give the same bytes, wherever the folders are. They can be plain folders or a Git checkout.
-- **A record that cannot be read fails the build**, and the index from before stays.
+- **A record that cannot be read fails the build**, and the index from before stays. A
+  [card that cannot be read](#cards-that-cannot-be-read) does not: the build names it and leaves
+  it out.
 - **Client text.** With `CLIENTS_DIR` set, the file holds client cards and records. Protect it as
   you protect `CLIENTS_DIR`.
 

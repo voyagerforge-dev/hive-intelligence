@@ -71,8 +71,15 @@ def _cards(conn: sqlite3.Connection, concepts: Path, clients: Path | None,
         source = _Source(scope, relative, path)
         _record(conn, source)
         sources.append(source)
-    for doc, card in enumerate(resolver.card_files(concepts, clients), 1):
-        row, tokens, identifiers = resolver.card_row(card, card.path.read_text())
+    for card in resolver.card_files(concepts, clients):
+        read = resolver.read_row(card)
+        if isinstance(read, resolver.UnreadableCard):
+            resolver.log_unreadable(read)
+            conn.execute("INSERT INTO unreadable VALUES (?, ?, ?)",
+                         (read.client, read.id, read.reason))
+            continue
+        row, tokens, identifiers = read
+        doc += 1
         row["_cited_records"] = sorted(row["_cited_records"])
         conn.execute("INSERT INTO card VALUES (?, ?, ?, ?, ?)",
                      (doc, card.client, card.id, len(tokens), search_index.dump_value(row)))
