@@ -54,7 +54,7 @@ Docker image and not as a wheel (no `[project]` table; tests install `requiremen
 settings are in `hive_reader/settings.py`).
 
 Where a job has settings, its `config.py` is the authority and `examples/` holds what an operator
-copies. `hive dbparse`, `hive apispec`, `hive ingest` and `hive store` have neither: they are
+copies. `hive dbparse`, `hive apispec`, `hive ingest`, `hive store` and `hive recipes` have neither: they are
 configured on the command line and `CORPUS_STORE_DIR` (`hive ingest` also reads its Jev key from
 `HIVE_INGEST_TYPESAFE_API_KEY` only).
 

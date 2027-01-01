@@ -3,7 +3,7 @@
 Jobs with settings read them from the environment or a local `.env` file. The commented examples
 are `examples/serve.env.example`, `examples/app.env.example` and `examples/gen.env.example`. Each
 job's `config.py` (or `hive_reader/settings.py`) is authoritative.
-`hive dbparse`, `hive apispec`, `hive ingest` and `hive store` have no settings file. They take
+`hive dbparse`, `hive apispec`, `hive ingest`, `hive store` and `hive recipes` have no settings file. They take
 CLI flags and read the few environment variables listed below, which must be exported.
 
 For deprecated package settings (`hive-prep`, `hive-author`, `hive-zendesk`, and deprecated
@@ -105,7 +105,7 @@ All variables use the `HIVE_APP_` prefix (`src/hive/app/config.py`):
 | `HIVE_APP_DATABASE_DSN` | required | Postgres DSN (owner for `init-db`/`restore`, runtime role for `serve`/`send-digests`, `BYPASSRLS` reader for `backup`) |
 | `HIVE_APP_PUBLIC_ORIGIN` | required | Public HTTPS origin without path or query |
 | `HIVE_APP_CONCEPTS_DIR` | empty | Concept cards the app searches and shows ([Serve the Hive's corpus](hive-app.md#serve-the-hives-corpus)); empty serves review only |
-| `HIVE_APP_CLIENTS_DIR` / `HIVE_APP_RECORDS_DIR` / `HIVE_APP_ASSETS_DIR` | empty | Optional client cards, shared records and pictures, as `CLIENTS_DIR`, `RECORDS_DIR` and `ASSETS_DIR` under [hive serve](#hive-serve) |
+| `HIVE_APP_CLIENTS_DIR` / `HIVE_APP_RECORDS_DIR` / `HIVE_APP_ASSETS_DIR` | empty | Optional client cards, shared records and pictures, as `CLIENTS_DIR`, `RECORDS_DIR` and `ASSETS_DIR` under [hive serve](#hive-serve). A project's [request recipes](request-recipes.md) live in `clients/<slug>/requests/` |
 | `HIVE_APP_SKILLS_DIR` | empty | Optional corpus skills served beside the app's own `contribute` and `review` |
 | `HIVE_APP_INDEX_PATH` / `HIVE_APP_CORPUS_DIR` | empty | Optional search index and corpus repository folder, as `INDEX_PATH` and `CORPUS_DIR` under [hive serve](#hive-serve) |
 | `HIVE_APP_MAX_CARDS` / `HIVE_APP_MAX_CHARS` | `8` / `40000` | Bounds on one `resolve` answer |

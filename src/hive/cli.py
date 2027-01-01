@@ -31,6 +31,7 @@ JOBS = {
     "apispec": Job("hive.apispec.cli", None, "catalogue API specifications"),
     "store": Job("hive.store.cli", None, "snapshot, verify and restore the corpus store"),
     "dbparse": Job("hive.dbparse.run", "dbparse", "turn database schemas into cards"),
+    "recipes": Job("hive.recipes.cli", "app", "check a folder of API request recipes"),
 }
 
 # Grouped commands, `hive <group> <name>`. Every module of hive.gen.scripts is in one of them.

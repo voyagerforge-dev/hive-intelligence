@@ -1,0 +1,53 @@
+id: inbound-shipment
+order: 1
+title: Inbound shipment
+summary: Make a shipment that a warehouse can receive.
+form:
+  - id: shipment_id
+    label: Shipment id
+    kind: text
+    required: true
+    new_id: {prefix: SHP, digits: 6}
+    default: SHP000001
+  - {id: item_id, label: Item, kind: text, required: true, sample: item, default: SAMPLE-WIDGET}
+  - {id: quantity, label: Quantity, kind: number, required: true, default: 10}
+  - {id: expected_at, label: Expected at, kind: text, now: 60, default: "2030-01-01T08:00:00Z"}
+  - {id: customer, label: Customer, kind: text, setting: customer_id, default: ""}
+  - {id: note, label: Note, kind: text, default: ""}
+variants:
+  - {id: standard, title: Standard, values: {priority: NORMAL}}
+  - {id: urgent, title: Urgent, values: {priority: HIGH}}
+steps:
+  - id: create
+    title: Create the shipment
+    why: The shipment is what the dock receives against.
+    operation: {method: POST, path: /receiving/api/shipments}
+    body:
+      ShipmentId: ${shipment_id}
+      Priority: ${priority}
+      ExpectedAt: ${expected_at}
+      Note: ${note}
+      Lines:
+        - {ItemId: "${item_id}", Quantity: "${quantity}"}
+      Attributes: {}
+    attributes:
+      - {name: Customer, value: "${customer}", target: Attributes, when: customer}
+    post_response_vars: {shipmentId: data.ShipmentId}
+  - id: arrive
+    title: Arrive the shipment
+    operation: {method: POST, path: "/receiving/api/shipments/{shipmentId}/arrive"}
+    optional: {label: Arrive it at the dock, default: false}
+    body:
+      ShipmentId: "{{shipmentId}}"
+    sources:
+      ShipmentId: "Mapping row 4"
+  - id: find
+    title: Find the shipment
+    operation: {method: POST, path: /receiving/api/shipments/search}
+    body:
+      Query: "ShipmentId = '${shipment_id}'"
+  - id: list
+    title: List the shipments
+    operation: {method: GET, path: /receiving/api/shipments}
+    optional: {label: List it, default: false}
+    query: {shipmentId: "${shipment_id}"}

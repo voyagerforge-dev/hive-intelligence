@@ -1,0 +1,8 @@
+# The name of each request in the API client's collection.
+collection: Sample
+operations:
+  - {method: POST, path: /receiving/api/shipments, folder: Inbound, name: Create shipment}
+  - {method: POST, path: "/receiving/api/shipments/{shipmentId}/arrive", folder: Inbound, name: Arrive shipment}
+  - {method: POST, path: /receiving/api/shipments/search, folder: Inbound, name: Search shipments}
+  - {method: GET, path: /receiving/api/shipments, folder: Inbound, name: List shipments}
+  - {method: POST, path: /receiving/api/cartons, folder: Inbound, name: Create carton}

@@ -77,8 +77,8 @@ already serves them and refuses to start on a second copy.
 
 Every session also receives short MCP `instructions`
 ([`connector-instructions.md`](../../src/hive/app/connector-instructions.md)). They say how to
-search, name both skills, give the card's types and front matter, and keep the filing and review
-rules, so an assistant without Skills support still files only after a yes and decides only on the
+search and how to build request text, name both skills, give the card's types and front matter, and
+keep the filing and review rules, so an assistant without Skills support still files only after a yes and decides only on the
 reviewer's word.
 
 ### Connector authentication
@@ -110,6 +110,12 @@ with the same inputs and answers, held to the caller's projects.
 The work ledger and personal memory tools are not served here. A skill that uses them, such as
 `learn-a-topic`, works without saved progress on this connector. They remain in `hive serve`'s
 `full` profile.
+
+### Request tools (3, with a client folder)
+
+`list_request_recipes`, `describe_request` and `build_request` give the exact text of the API
+requests that a project's [request recipes](request-recipes.md) describe, for its members only. They
+appear when `HIVE_APP_CLIENTS_DIR` is set. They send nothing.
 
 ### Filing and review tools (13)
 

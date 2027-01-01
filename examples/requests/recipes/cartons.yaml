@@ -1,0 +1,26 @@
+id: cartons
+order: 2
+title: Cartons
+summary: Make several cartons of stock in one go.
+form:
+  - id: cartons
+    label: Cartons
+    kind: table
+    columns:
+      - {id: carton_id, label: Carton id, kind: text, required: true, new_id: {prefix: CTN, digits: 5}}
+      - {id: item_id, label: Item, kind: text, required: true, default_expr: env.samples.item}
+      - {id: quantity, label: Quantity, kind: number, required: true, default: 1}
+      - {id: serial, label: Serial number, kind: text}
+    rows: [{}]
+variants:
+  - {id: loose, title: Loose stock}
+steps:
+  - id: carton
+    title: Create a carton
+    operation: {method: POST, path: /receiving/api/cartons}
+    each: cartons
+    body:
+      CartonId: ${row.carton_id}
+      ItemId: ${row.item_id}
+      Quantity: ${row.quantity}
+      SerialNumber: ${row.serial}

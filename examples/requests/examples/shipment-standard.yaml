@@ -1,0 +1,14 @@
+title: A standard shipment that the sandbox accepted
+source: Made up for this example.
+recipe: inbound-shipment
+variant: standard
+step: create
+form: {shipment_id: SHP000900, quantity: 5, expected_at: "2030-02-01T09:30:00Z"}
+payload:
+  ShipmentId: SHP000900
+  Priority: NORMAL
+  ExpectedAt: "2030-02-01T09:30:00Z"
+  Lines:
+    - {ItemId: SAMPLE-WIDGET, Quantity: 5}
+covers:
+  - {variants: [urgent], varies: [Priority]}

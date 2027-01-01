@@ -101,6 +101,7 @@ parsers.
 |---|---|---|
 | [Serve cards](docs/reference/hive-serve.md) over REST and MCP | `pip install "vf-hive[serve]"` | `hive serve` |
 | [Review and publish cards](docs/reference/hive-app.md) in Hive App | `pip install "vf-hive[app]"` | `hive app` |
+| [Check request recipes](docs/reference/request-recipes.md) that Hive App builds from | `pip install "vf-hive[app]"` | `hive recipes` |
 | [Ingest source files](docs/reference/hive-ingest.md) into records and drafts | `pip install "vf-hive[ingest]"` | `hive ingest` |
 | [Parse database schemas](docs/reference/hive-ingest.md#database-schemas) | `pip install "vf-hive[dbparse]"` | `hive dbparse` |
 | [Parse API specifications](docs/reference/hive-ingest.md#api-specifications) | `pip install vf-hive` | `hive apispec` |
