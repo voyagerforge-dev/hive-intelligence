@@ -33,9 +33,18 @@ class Composed:
     digest: str
 
 
+def _own(cards: Path, name: str) -> Path:
+    """`cards / name`, refused when a link on the way there could bring in what is not a card."""
+    path = cards / name
+    if path.resolve() != cards.resolve() / name:
+        raise StoreError(f"{path} is a link or leads through one, and a corpus is put together "
+                         "from plain files only")
+    return path
+
+
 def _layout(cards: Path) -> dict[str, str]:
     """The folder of each part in the cards folder: as its manifest says, else the part's name."""
-    if not (cards / MANIFEST_NAME).is_file():
+    if not _own(cards, MANIFEST_NAME).is_file():
         return {part: part for part in PARTS}
     folders = load_manifest(cards).folders
     return {part: getattr(folders, part) or part for part in PARTS}
@@ -44,9 +53,10 @@ def _layout(cards: Path) -> dict[str, str]:
 def _files(cards: Path, layout: dict[str, str]) -> Iterator[tuple[str, Path]]:
     """Each file of the reviewed cards, by the path it has in the corpus."""
     for folder in layout.values():
-        if not (cards / folder).is_dir():
+        root = _own(cards, folder)
+        if not root.is_dir():
             continue
-        for name, path in snapshot.walk(cards / folder, snapshot.is_transient):
+        for name, path in snapshot.walk(root, snapshot.is_transient):
             if not snapshot.plain(path):
                 raise StoreError(f"{path} is a link or not a regular file, and a corpus is put "
                                  "together from plain files only")
@@ -69,6 +79,8 @@ def _put(source: Path, root: Path, name: str, origin: str) -> str:
 
 
 def _new_folder(folder: Path, sources: tuple[Path, ...]) -> Path:
+    if folder.is_symlink():
+        raise StoreError(f"--corpus {folder} is a link. Name a new folder.")
     if folder.exists() and not (folder.is_dir() and not any(folder.iterdir())):
         raise StoreError(f"--corpus {folder} is not an empty folder. Name a new one, so that a "
                          "card removed since an earlier build cannot stay.")

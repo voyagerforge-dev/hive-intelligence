@@ -437,6 +437,28 @@ def test_with_a_store_the_cards_manifest_and_record_go_into_it(tmp_path, monkeyp
         assert (db / name).is_file(), name
 
 
+def test_a_home_relative_out_is_written_inside_the_store(tmp_path, monkeypatch):
+    # A shell leaves the `~` of `--out=~/x` as it is.
+    (tmp_path / "store").mkdir()
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert main(["--src", _ddl(tmp_path), "--product", "widget", "--out=~/store/data/mine"]) == 0
+    assert (tmp_path / "store/data/mine/tables/WIDGET.md").is_file()
+    assert not (tmp_path / "~").exists()
+
+
+def test_a_default_out_that_a_link_leads_out_of_the_store_writes_nothing(tmp_path, monkeypatch):
+    (tmp_path / "store/data").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "store/data/concepts").symlink_to(tmp_path / "elsewhere")
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "store"))
+    with pytest.raises(SystemExit) as stop:
+        main(["--src", _ddl(tmp_path), "--product", "widget"])
+    assert "outside the corpus store" in str(stop.value)
+    assert not list((tmp_path / "elsewhere").iterdir())
+
+
 @pytest.mark.parametrize("store, out", [("store", "corpus"), ("", None), ("absent", None),
                                         ("", "corpus")])
 def test_a_wrong_store_or_an_out_beside_it_writes_nothing(store, out, tmp_path, monkeypatch):

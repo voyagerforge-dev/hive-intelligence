@@ -30,8 +30,8 @@ def require_store() -> Path:
     except SystemExit as refusal:
         # Also raised inside the ingest MCP server, which must not exit on a tool call.
         raise StoreError(str(refusal)) from None
-    # The data folder is checked too, because it may be a link into a work tree.
-    for folder in (store, (store / DATA).resolve()):
+    # The folders below are checked too, because each may be a link into a work tree.
+    for folder in (store, (store / DATA).resolve(), (store / SNAPSHOTS).resolve()):
         tree = next((p for p in (folder, *folder.parents) if (p / ".git").exists()), None)
         if tree is not None:
             raise StoreError(
@@ -43,17 +43,19 @@ def require_store() -> Path:
 def output_folder(given: str | None, *default: str, option: str) -> str | None:
     """Where a generator writes.
 
-    Without a store, `given` as it is. With one, `given` must lie below its data folder, and
-    when it is None the answer is `default` below that folder.
+    Without a store, `given` as it is. With one, the answer is the full path of `given`, or of
+    `default` below the data folder when `given` is None. It must lie below that folder.
     """
     if SETTING not in os.environ:
         return given
     data = require_store() / DATA
-    if given is not None and not (
-            given.strip() and within(Path(given).expanduser(), data.resolve())):
+    # A `~` that the shell left alone is expanded here, so the checked path is the written one.
+    target = data.joinpath(*default) if given is None else Path(given).expanduser()
+    if (given is not None and not given.strip()) or not within(target, data.resolve()):
+        named = str(target) if given is None else f"{option} {given!r}"
         raise StoreError(
-            f"{option} {given!r} is outside the corpus store. With {SETTING} set, generated "
-            f"files stay below {data}: leave {option} out, or name a folder there.")
+            f"{named} is outside the corpus store. With {SETTING} set, generated files stay "
+            f"below {data}: leave {option} out, or name a folder there.")
     # Client records land here, so only their owner reads them.
     data.mkdir(mode=0o700, exist_ok=True)
-    return str(data.joinpath(*default)) if given is None else given
+    return str(target.resolve())

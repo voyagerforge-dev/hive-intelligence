@@ -219,17 +219,19 @@ def restore(snapshot: Path, folder: Path) -> dict[str, object]:
         raise StoreError(f"snapshot {snapshot.name} does not match its checksums, so nothing is "
                          f"restored. Run `hive store verify` to see which files differ.")
     sums = read_sums(snapshot)
+    # lexists, because a link that leads nowhere would otherwise pass as a free path.
+    if os.path.lexists(folder) and not folder.is_dir():
+        raise StoreError(f"{folder} is not a folder")
     root = folder.resolve()
     if root.is_relative_to(snapshot.resolve()):
         raise StoreError(f"{folder} is inside the snapshot")
-    if root.exists() and not root.is_dir():
-        raise StoreError(f"{folder} is not a folder")
     wanted: list[str] = []
     taken: list[str] = []
     for name, digest in sums.items():
         target = root / name
         between = (p for p in target.parents if p != root and p.is_relative_to(root))
-        if not within(target.parent, root) or any(p.exists() and not p.is_dir() for p in between):
+        if not within(target.parent, root) or any(
+                os.path.lexists(p) and not p.is_dir() for p in between):
             taken.append(name)
         elif target.is_symlink() or target.exists():
             if not plain(target) or digest_of(target) != digest:

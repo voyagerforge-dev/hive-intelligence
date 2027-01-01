@@ -101,11 +101,13 @@ def test_the_index_and_the_server_read_cards_and_snapshot_as_one_corpus(
                                              query="sprocket", client="alpha")
 
 
-def test_the_corpus_keeps_the_folders_that_its_manifest_names(store, cards, tmp_path, capsys):
+def test_the_corpus_keeps_the_folders_that_its_manifest_names(store, cards, tmp_path, capsys,
+                                                              monkeypatch):
     (cards / "corpus-manifest.yaml").write_text(MANIFEST, encoding="utf-8")
     taken = _snapshot(capsys)
     corpus, out = tmp_path / "corpus", tmp_path / "corpus.sqlite"
     # By its path, a snapshot needs no store setting.
+    monkeypatch.delenv("CORPUS_STORE_DIR")
     assert _build(cards, str(store / "snapshots" / taken["snapshot"]), corpus, out) == 0
     assert (corpus / "corpus-manifest.yaml").read_text(encoding="utf-8") == MANIFEST
     assert _tree(corpus / "sources") == _tree(store / "data/records")
@@ -140,11 +142,29 @@ def _damaged_snapshot(store, cards, corpus):
     card.write_text("damaged", encoding="utf-8")
 
 
+def _linked_concepts_folder(store, cards, corpus):
+    (cards / "concepts").rename(cards.parent / "elsewhere")
+    (cards / "concepts").symlink_to(cards.parent / "elsewhere")
+
+
+def _linked_manifest(store, cards, corpus):
+    (cards.parent / "elsewhere.yaml").write_text(MANIFEST, encoding="utf-8")
+    (cards / "corpus-manifest.yaml").symlink_to(cards.parent / "elsewhere.yaml")
+
+
+def _linked_corpus(store, cards, corpus):
+    (cards.parent / "elsewhere").mkdir()
+    corpus.symlink_to(cards.parent / "elsewhere")
+
+
 @pytest.mark.parametrize("damage, said", [
     (_other_bytes, "different content at 'concepts/widget/db/tables/WIDGET_REGISTRY.md'"),
     (_used_corpus, "is not an empty folder"),
     (_wrong_cards_folder, "holds no concepts/ folder"),
     (_linked_card, "is a link"),
+    (_linked_concepts_folder, "concepts is a link or leads through one"),
+    (_linked_manifest, "corpus-manifest.yaml is a link or leads through one"),
+    (_linked_corpus, "is a link. Name a new folder"),
     (_damaged_snapshot, "does not match its checksums"),
 ])
 def test_a_merge_that_cannot_be_done_writes_nothing(damage, said, store, cards, tmp_path, capsys):

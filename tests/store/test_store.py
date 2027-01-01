@@ -168,6 +168,18 @@ def test_restore_writes_nothing_outside_the_folder(store, run, tmp_path):
     assert not (tmp_path / "fresh").exists() and not (tmp_path / "escaped").exists()
 
 
+def test_restore_writes_nothing_through_a_link_that_leads_nowhere(store, run, tmp_path):
+    name = run("build")["snapshot"]
+    # `concepts` sorts before `records`, so a check that misses the link would write files first.
+    (tmp_path / "to").mkdir()
+    (tmp_path / "to" / "records").symlink_to(tmp_path / "to" / "gone")
+    assert "nothing is restored" in run("restore", name, str(tmp_path / "to"), code=1)
+    assert not tree(tmp_path / "to")
+    (tmp_path / "folder-link").symlink_to(tmp_path / "gone")
+    assert "is not a folder" in run("restore", name, str(tmp_path / "folder-link"), code=1)
+    assert not (tmp_path / "gone").exists()
+
+
 def test_restore_refuses_a_snapshot_that_no_longer_matches(store, run, tmp_path):
     name = run("build")["snapshot"]
     (store / "snapshots" / name / "concepts/widget/db/tables/WIDGET.md").unlink()
@@ -197,3 +209,9 @@ def test_a_store_inside_a_git_work_tree_is_refused(run, tmp_path, monkeypatch):
     (tmp_path / "linked" / "data").symlink_to(tmp_path / "repo" / "store" / "data")
     monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "linked"))
     assert "inside the Git work tree" in run("build", code=1)
+    # So would a snapshots folder that leads into one.
+    put(tmp_path / "snapped" / "data", FILES)
+    (tmp_path / "snapped" / "snapshots").symlink_to(tmp_path / "repo")
+    monkeypatch.setenv("CORPUS_STORE_DIR", str(tmp_path / "snapped"))
+    assert "inside the Git work tree" in run("build", code=1)
+    assert [path.name for path in (tmp_path / "repo").iterdir() if path.name != "store"] == [".git"]
