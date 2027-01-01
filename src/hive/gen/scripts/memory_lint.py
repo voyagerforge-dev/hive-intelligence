@@ -93,7 +93,8 @@ def _valid_optional_day(value: object) -> bool:
     return True
 
 
-def lint(clients_dir, concepts_dir):
+def lint(clients_dir, concepts_dir, known=()):
+    """`known` answers `id in known` for cards that exist outside these folders."""
     mems = _memories(str(clients_dir))
     concept_ids = _concept_ids(str(concepts_dir))
     errors = []
@@ -106,10 +107,12 @@ def lint(clients_dir, concepts_dir):
             errors.append(f"{cid}: bad or missing product '{fm.get('product')}'")
         errors.extend(validate_link_entries(fm.get("links"), label=cid)[1])
         for rid in _link_targets(fm):
-            if rid not in concept_ids:
+            if rid not in concept_ids and rid not in known:
                 errors.append(f"{cid}: dangling link target '{rid}'")
         for sid in _as_list(fm.get("supersedes")):
             sup = mems.get(sid)
+            if sup is None and sid in known:
+                continue
             if sup is None:
                 errors.append(f"{cid}: supersedes unknown memory '{sid}'")
             elif sup.get("client") != fm.get("client"):

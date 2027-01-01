@@ -75,6 +75,13 @@ def populate(dsn):
                 '2026-11-25T08:00:00Z', '2026-11-25T08:01:00Z');
             INSERT INTO hive_app.digest_scheduler (last_run_at) VALUES ('2026-11-25T08:15:00Z');
             INSERT INTO hive_app.contributor_display (enabled) VALUES (false);
+            INSERT INTO hive_app.card_versions (card_id, client, content, changed_by, approvals,
+                published_at, source, origin, summary)
+                VALUES ('clients/kites/memory/green-kite', 'kites', 'Fictional approved body', 'Sample Maker',
+                    '[{"level": 1, "name": "Sample Reviewer"}]', '2026-11-25T09:16:00Z', 'review',
+                    'sample-job', 'Green kite');
+            INSERT INTO hive_app.change_edits (project_slug, change_id, card_id, content, base_version)
+                SELECT 'kites', 'blue', card_id, 'Fictional newer body', version_id FROM hive_app.card_versions;
         """)
 
 
@@ -106,7 +113,7 @@ def test_backup_restore_drill(database, empty_database, tmp_path):
         "hives", "projects", "cards", "card_words", "retirement_requests", "approval_decisions",
         "review_sends", "review_clarifications", "seen_people", "digest_log", "digest_scheduler",
         "approver_roles", "approval_routes", "contributor_display", "sessions", "oauth_clients",
-        "oauth_codes", "oauth_grants", "oauth_spent_refresh",
+        "oauth_codes", "oauth_grants", "oauth_spent_refresh", "card_versions", "change_edits",
     }
     assert all(original.values())
     assert len(original["cards"]) == 2

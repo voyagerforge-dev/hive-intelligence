@@ -45,7 +45,7 @@ def connector(settings, database, monkeypatch):
     provider = Provider(settings, monkeypatch)
     with psycopg.connect(database[0]) as conn:
         conn.execute("TRUNCATE hive_app.approval_decisions, hive_app.card_words, hive_app.retirement_requests, hive_app.cards, "
-                     "hive_app.projects, hive_app.hives CASCADE")
+                     "hive_app.card_versions, hive_app.projects, hive_app.hives CASCADE")
     store = Store(database[1])
     for slug, group, name in (("cobalt-kites", "sample-kites", "Cobalt Kites"),
                                ("plum-robots", "sample-robots", "Plum Robots")):
@@ -202,6 +202,7 @@ def test_legacy_connector_replays_deployed_tool_contract(connector, database, mo
     assert {t["name"] for t in description} == set(fixture["schemas"]) | {
         "submit_card", "get_project_state", "list_my_cards", "my_review_tasks", "list_review_tasks",
         "get_review_card", "decide", "decide_batch", "undo_decision", "record_clarification",
+        "propose_change", "card_history", "compare_card_versions",
     }
     for entry in description:
         if entry["name"] in fixture["schemas"]:

@@ -1,0 +1,40 @@
+{% extends 'shell.html' %}
+{% from 'review_parts.html' import timestamp %}
+{% block title %}Card history{% endblock %}
+{% set title = versions | map(attribute='title') | select | first or card_id %}
+{% set here = prefix ~ '/knowledge/card/compare?id=' ~ (card_id | urlencode) %}
+{% block content %}
+<div class="page-heading">
+  <p class="breadcrumb"><a href="{{ prefix }}/knowledge">Knowledge</a> / {% if listed %}<a href="{{ prefix }}/knowledge/card?id={{ card_id | urlencode }}">Card</a> / {% endif %}History</p>
+  <h1>{{ title }}</h1>
+  <p class="card-id">{{ card_id }}</p>
+  {% if not listed %}<p>Search does not return this card now. Its versions stay here.</p>{% endif %}
+</div>
+{% if versions | length > 1 %}
+<form class="panel settings-panel compare-form" action="{{ prefix }}/knowledge/card/compare" method="get">
+  <input type="hidden" name="id" value="{{ card_id }}">
+  {% for name, label, chosen in (('from', 'Compare', versions[1].version), ('to', 'With', versions[0].version)) %}
+  <label>{{ label }}
+    <select name="{{ name }}">
+      {% for row in versions %}<option value="{{ row.version }}"{% if row.version == chosen %} selected{% endif %}>Version {{ row.version }} · {{ row.published_at.strftime('%d %b %Y') }}</option>{% endfor %}
+    </select>
+  </label>
+  {% endfor %}
+  <button class="primary" type="submit">Show differences</button>
+</form>
+{% endif %}
+<ol class="notes" aria-label="Versions, newest first">
+  {% for row in versions %}
+  <li class="panel note">
+    <h2>Version {{ row.version }}{% if row.current %} <span class="badge">Current</span>{% endif %}{% if row.deleted %} <span class="badge attention">Deleted</span>{% endif %}</h2>
+    {% if row.summary %}<p>{{ row.summary }}</p>{% endif %}
+    <dl class="report-facts">
+      <div><dt>Published</dt><dd>{{ timestamp(row.published_at) }}</dd></div>
+      <div><dt>Changed by</dt><dd>{{ row.changed_by }}</dd></div>
+      <div><dt>Approved by</dt><dd>{% for approval in row.approvals %}{{ approval.name }} (level {{ approval.level }}, {{ approval.decided_at[:10] }}){% if not loop.last %}; {% endif %}{% else %}{{ 'Not recorded (imported from Git)' if row.source == 'import' else 'Not recorded' }}{% endfor %}</dd></div>
+    </dl>
+    {% if not loop.last %}<p><a class="text-link" href="{{ here }}&amp;from={{ versions[loop.index].version }}&amp;to={{ row.version }}">What changed in version {{ row.version }}</a></p>{% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% endblock %}

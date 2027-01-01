@@ -18,7 +18,8 @@ def _fm(p):
     return yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
 
 
-def lint(concepts_dir):
+def lint(concepts_dir, known=()):
+    """`known` answers `id in known` for cards that exist outside `concepts_dir`."""
     concepts_dir = str(concepts_dir)
     cards = {}  # id -> fm
     for p in glob.glob(f"{concepts_dir}/**/*.md", recursive=True):
@@ -33,13 +34,13 @@ def lint(concepts_dir):
     for cid, fm in corrections.items():
         errors.extend(validate_link_entries(fm.get("links"), label=cid)[1])
         tgt = fm.get("corrects")
-        if tgt not in cards or cards.get(tgt, {}).get("type") == "correction":
+        if (tgt not in cards and tgt not in known) or cards.get(tgt, {}).get("type") == "correction":
             errors.append(f"{cid}: dangling corrects target '{tgt}'")
         sup = fm.get("supersedes") or []
         if isinstance(sup, str):
             sup = [sup]
         for sid in sup:
-            if sid not in corrections:
+            if sid not in corrections and sid not in known:
                 errors.append(f"{cid}: supersedes unknown correction '{sid}'")
             elif fm.get("status") == "approved":
                 superseded_targets.add(sid)

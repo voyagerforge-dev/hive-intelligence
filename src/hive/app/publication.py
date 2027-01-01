@@ -6,42 +6,72 @@ import os
 import re
 import shutil
 import tempfile
+from base64 import b64decode
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from time import monotonic
 from typing import Literal, Protocol
 from urllib.parse import quote
 
 import httpx
+import yaml
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from hive.core.corpus import CLIENT_FOLDERS
+from hive.core.corpus import split_card
+from hive.serve.retrieval import Corpus
 
-from .cards import CARD_ID, _header
+from . import changes, corpus_checks, export, history
 from .db import Identity, Store
 from .review import Review, clock, current
-from .review_checks import SHARED, check_card, render_card, shared_product, statement_key
+from .review_checks import (
+    SHARED,
+    check_card,
+    corpus_id,
+    corpus_path,
+    note_versions,
+    statement_key,
+)
 
 LOG = logging.getLogger(__name__)
-LOCK = 626154229
-Result = Literal["published", "pending", "failed"]
+LOCK = history.LOCK
+# "differs" is a repository whose card files no longer read as Hive's history says they do.
+Result = Literal["published", "pending", "failed", "differs"]
+FAILURES = {
+    "failed": "The corpus checks rejected the change.",
+    "differs": "A card in the corpus repository differs from Hive's history. Import the "
+               "repository's history, then file the change again.",
+}
 
 
 @dataclass(frozen=True)
 class Plan:
     decision_id: str
     job: str
+    # The card files by corpus path and by card id.
     changes: dict[str, str]
+    versions: dict[str, str]
+    # What a change to many cards expects at each path, None for a new card. None for a note,
+    # whose replaced card the corpus may hold in another form.
+    expected: dict[str, str | None] | None
     content: str
-    new_id: str
+    new_id: str | None
     target_id: str | None
     ends: date
 
 
 class Publisher(Protocol):
-    def publish(self, job: str, changes: dict[str, str]) -> Result: ...
+    def publish(self, job: str, changes: dict[str, str],
+                expected: dict[str, str | None] | None = None) -> Result: ...
+
+
+class Export:
+    """Publication that ends in Hive's own history, which the worker writes out to a folder."""
+
+    def publish(self, job: str, changes: dict[str, str],
+                expected: dict[str, str | None] | None = None) -> Result:
+        return "published"
 
 
 class Outbox:
@@ -52,7 +82,8 @@ class Outbox:
             raise ValueError("HIVE_APP_PUBLICATION_OUTBOX must name an existing absolute directory.")
         self.root = root
 
-    def publish(self, job: str, changes: dict[str, str]) -> Result:
+    def publish(self, job: str, changes: dict[str, str],
+                expected: dict[str, str | None] | None = None) -> Result:
         dest = self.root / job
         if dest.is_dir():
             # A retry after a database rollback must be the same change.
@@ -85,7 +116,18 @@ class GitHub:
         response.raise_for_status()
         return response.json()
 
-    def publish(self, job: str, changes: dict[str, str]) -> Result:
+    def _file(self, path: str, ref: str) -> str | None:
+        """The text of a file at `ref`, or None when there is none."""
+        try:
+            found = self._api("GET", f"/contents/{quote(path, safe='/')}", params={"ref": ref})
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code != 404:
+                raise
+            return None
+        return b64decode(found["content"]).decode("utf-8", "replace")
+
+    def publish(self, job: str, changes: dict[str, str],
+                expected: dict[str, str | None] | None = None) -> Result:
         branch = f"hive-review/{job}"
         owner = self.repository.split("/")[0]
         pulls = self._api("GET", "/pulls", params={"head": f"{owner}:{branch}", "state": "all"})
@@ -107,8 +149,13 @@ class GitHub:
                 raise
             head = self._api("GET", f"/git/ref/heads/{quote(base, safe='/')}")["object"]["sha"]
             tree = self._api("GET", f"/git/commits/{head}")["tree"]["sha"]
-            # Do not overwrite an existing new-card path or retire a missing card.
             for path, content in changes.items():
+                if expected is not None:
+                    # Never undo an edit made in the repository that Hive has not seen.
+                    if self._file(path, head) != expected[path]:
+                        return "differs"
+                    continue
+                # Do not overwrite an existing new-card path or retire a missing card.
                 exists = True
                 try:
                     self._api("GET", f"/contents/{quote(path, safe='/')}", params={"ref": head})
@@ -128,35 +175,51 @@ class GitHub:
         return "pending"
 
 
-def corpus_id(row: DictRow) -> str:
-    if row["published_id"]:
-        return row["published_id"]
-    note = f"note-{row['id']}"
-    if row["proposed_type"] not in SHARED:
-        folder = CLIENT_FOLDERS.get(row["proposed_type"])
-        if folder is None:
-            raise ValueError(f"Unsupported client card type: {row['proposed_type']!r}.")
-        return f"clients/{row['project_slug']}/{folder}/{note}"
-    product = shared_product(_header(row["body"])[0])
-    if product is None:
-        raise ValueError("A shared card needs a product.")
-    slug = re.sub(r"[^a-z0-9]+", "-", row["title"].lower()).strip("-")[:60].rstrip("-")
-    # The note id keeps every published card on its own path.
-    name = f"{slug}-{row['id']}" if slug else note
-    return f"{product}/corrections/{name}" if row["proposed_type"] == "correction" else f"{product}/{name}"
+def _day(value: object) -> date | None:
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        return None
 
 
-def corpus_path(card_id: str) -> str:
-    if not CARD_ID.fullmatch(card_id) or {".", ".."}.intersection(card_id.split("/")):
-        raise ValueError("Invalid corpus card id.")
-    path = PurePosixPath(f"{card_id}.md")
-    return str(path if card_id.startswith("clients/") else "concepts" / path)
+def _sync(conn: Connection[DictRow], card_id: str, content: str) -> None:
+    """Carry a change to the queue row of a card first published as a note, which project
+    reads and later replacements are made from."""
+    try:
+        header = split_card(content)[0]
+    except yaml.YAMLError:
+        header = {}
+    title, summary, tags, status = (header.get(key) for key in ("title", "description", "tags", "status"))
+    conn.execute(
+        """UPDATE hive_app.cards SET body=%s, title=COALESCE(%s,title), summary=COALESCE(%s,summary),
+                  topics=COALESCE(%s,topics), status=COALESCE(%s,status), since=%s, until=%s
+            WHERE published_id=%s AND status IN ('approved','superseded','retired')""",
+        (content, title if isinstance(title, str) else None, summary if isinstance(summary, str) else None,
+         [str(tag) for tag in tags] if isinstance(tags, list) else None,
+         status if status in ("approved", "superseded", "retired") else None,
+         _day(header.get("since")), _day(header.get("until")), card_id))
+
+
+def _touched(conn: Connection[DictRow], project: str, row: DictRow) -> set[str]:
+    """The existing cards that publishing a queue row rewrites."""
+    if row["proposed_type"] == "change":
+        return {edit["card_id"] for edit in conn.execute(
+            "SELECT card_id FROM hive_app.change_edits WHERE project_slug=%s AND change_id=%s",
+            (row["project_slug"], row["id"])).fetchall()}
+    if not row["replaces"]:
+        return set()
+    target = current(conn, project, row["replaces"])
+    return {row["replaces"], *({target["published_id"] or target["id"]} if target else ())}
 
 
 class ReviewWorker:
-    def __init__(self, store: Store, publisher: Publisher | None):
+    def __init__(self, store: Store, publisher: Publisher | None, *, corpus: Corpus | None = None,
+                 export_dir: Path | None = None):
         self.store = store
         self.publisher = publisher
+        self.corpus = corpus
+        self.export_dir = export_dir
+        self._exported: int | None = None
         self._polls: dict[str, tuple[float, float]] = {}
 
     @staticmethod
@@ -178,6 +241,24 @@ class ReviewWorker:
                                       ORDER BY id""").fetchall()
         for row in pending:
             self._publish(row["project_slug"], row["id"])
+        self._export()
+
+    def _export(self) -> None:
+        """Keep the export folder at the newest version, whether a review or an import added it."""
+        if self.export_dir is None:
+            return
+        with self.store.scope(Identity("", ())) as conn:
+            self._enable(conn)
+            newest = conn.execute("SELECT COALESCE(max(version_id), 0) AS id "
+                                  "FROM hive_app.card_versions").fetchall()[0]["id"]
+        if newest == self._exported:
+            return
+        try:
+            export.export(self.store, self.export_dir)
+        except (OSError, ValueError) as error:
+            LOG.error("Hive could not write the export folder; it will try again: %s", error)
+            return
+        self._exported = newest
 
     @staticmethod
     def _release(conn: Connection[DictRow], row: DictRow, decision: DictRow) -> None:
@@ -224,7 +305,8 @@ class ReviewWorker:
         # Network and disk work run outside the lock and any transaction. Only a verdict from the
         # corpus rejects a card; an unreachable or misconfigured corpus leaves it waiting.
         try:
-            result = self.publisher.publish(plan.job, plan.changes)
+            result = (self.publisher.publish(plan.job, plan.changes) if plan.expected is None
+                      else self.publisher.publish(plan.job, plan.changes, plan.expected))
         except (httpx.HTTPError, OSError) as error:
             status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
             LOG.warning("Corpus unavailable; will retry publication (%s %s).", type(error).__name__, status or "")
@@ -239,8 +321,15 @@ class ReviewWorker:
             if conn.execute("SELECT 1 FROM hive_app.cards WHERE project_slug=%s AND id=%s AND publication_pending",
                             (project, card_id)).fetchone() is None:
                 return
-            if result == "failed":
-                self._fail(conn, row, plan.decision_id, "The corpus checks rejected the change.")
+            if result != "published":
+                self._fail(conn, row, plan.decision_id, FAILURES[result])
+                return
+            self._record(conn, row, plan)
+            if plan.new_id is None:
+                conn.execute("""UPDATE hive_app.cards SET status='applied',publication_pending=false,
+                    publication_error=NULL WHERE project_slug=%s AND id=%s""", (project, card_id))
+                for edited, content in plan.versions.items():
+                    _sync(conn, edited, content)
                 return
             conn.execute("""UPDATE hive_app.cards SET status='approved',publication_pending=false,body=%s,
                 published_id=%s,publication_error=NULL WHERE project_slug=%s AND id=%s""",
@@ -249,6 +338,14 @@ class ReviewWorker:
                 conn.execute("UPDATE hive_app.cards SET status='superseded',until=%s WHERE project_slug=%s AND id=%s",
                              (plan.ends, project, plan.target_id))
 
+    @staticmethod
+    def _record(conn: Connection[DictRow], row: DictRow, plan: Plan) -> None:
+        trail = history.approvals(conn, row["project_slug"], row["id"])
+        for card_id, content in plan.versions.items():
+            history.record(conn, card_id, content, source="review", origin=plan.job, approvals=trail,
+                           changed_by=row["display_author"] or row["submitted_by"] or "Unknown",
+                           summary=row["title"])
+
     def _back_off(self, job: str) -> None:
         delay = min(self._polls.get(job, (0.0, 30.0))[1] * 2, 600.0)
         self._polls[job] = (monotonic() + delay, delay)
@@ -256,12 +353,15 @@ class ReviewWorker:
     def _plan(self, conn: Connection[DictRow], row: DictRow, decision_id: str,
               effective_at: datetime) -> Plan | None:
         """Re-check an approved card and build its change; None when it was sent back or must wait."""
+        change = row["proposed_type"] == "change"
         key = (row["project_slug"], row["id"])
         if row["proposed_type"] in SHARED and not conn.execute("""SELECT 1 FROM hive_app.approval_decisions
             WHERE project_slug=%s AND card_id=%s AND level=1 AND status='applied' AND action IN ('approve','approve_and_replace')
             AND defaults->>'type' IN ('concept','correction') AND confirmation IS NOT NULL""", key).fetchone():
             self._fail(conn, row, decision_id, "Shared cards require a person's level 1 approval.")
             return None
+        if change:
+            changes.load(conn, row)
         if check_card(row):
             self._fail(conn, row, decision_id, "The card did not pass its rule checks.")
             return None
@@ -269,39 +369,65 @@ class ReviewWorker:
         if row["replaces"] and row["proposed_type"] not in SHARED and not target:
             self._fail(conn, row, decision_id, "The replacement is no longer current.")
             return None
-        statement = statement_key(row)
-        approved = conn.execute("""SELECT body FROM hive_app.cards
-            WHERE project_slug=%s AND id<>%s AND id<>%s AND NOT publication_pending AND status='approved'
-              AND (since IS NULL OR since <= (now() AT TIME ZONE 'UTC')::date)
-              AND (until IS NULL OR until > (now() AT TIME ZONE 'UTC')::date)""",
-                                (row["project_slug"], row["id"], target["id"] if target else "")).fetchall()
-        if any(statement_key(c) == statement for c in approved):
-            self._fail(conn, row, decision_id, "Another card in this project already has exactly this statement.")
-            return None
         # A card whose change entered publication earlier is never overtaken by a later one.
-        earlier = conn.execute("""SELECT c.id,c.body,c.replaces FROM hive_app.cards c
+        # Shared cards cross projects, so the cards it rewrites are looked for in every one.
+        earlier = conn.execute("""SELECT c.project_slug,c.id,c.body,c.replaces,c.proposed_type
+            FROM hive_app.cards c
             JOIN hive_app.approval_decisions d ON d.project_slug=c.project_slug AND d.card_id=c.id
                 AND d.level=c.review_level AND d.status='applied'
-            WHERE c.publication_pending AND c.project_slug=%s AND c.id<>%s AND (d.take_effect_at,c.id)<(%s,%s)""",
-                               (row["project_slug"], row["id"], effective_at, row["id"])).fetchall()
-        if any(statement_key(c) == statement for c in earlier):
-            return None
-        linked_id = (target["published_id"] or target["id"]) if target else None
-        new_id = corpus_id(row)
-        content = render_card(row, status="approved", replaces=linked_id)
-        changes = {corpus_path(new_id): content}
+            WHERE c.publication_pending AND c.id<>%s AND (d.take_effect_at,c.id)<(%s,%s)""",
+                               (row["id"], effective_at, row["id"])).fetchall()
         ends = row["since"] or effective_at.astimezone(UTC).date()
-        if target and linked_id:
-            # The same card may not be in two pending replacement changes.
-            if any(c["replaces"] in (target["id"], linked_id) for c in earlier):
+        expected = None
+        if change:
+            versions = {edit["card_id"]: edit["content"] for edit in row["edits"]}
+            expected = {corpus_path(edit["card_id"]): edit["base"] for edit in row["edits"]}
+            new_id = None
+        else:
+            statement = statement_key(row)
+            approved = conn.execute("""SELECT body FROM hive_app.cards
+                WHERE project_slug=%s AND id<>%s AND id<>%s AND NOT publication_pending AND status='approved'
+                  AND (since IS NULL OR since <= (now() AT TIME ZONE 'UTC')::date)
+                  AND (until IS NULL OR until > (now() AT TIME ZONE 'UTC')::date)""",
+                                    (row["project_slug"], row["id"], target["id"] if target else "")).fetchall()
+            if any(statement_key(c) == statement for c in approved):
+                self._fail(conn, row, decision_id, "Another card in this project already has exactly this statement.")
                 return None
-            if corpus_path(linked_id) in changes:
-                raise ValueError("The card would overwrite the card it replaces.")
-            changes[corpus_path(linked_id)] = render_card(dict(target, until=ends), status="superseded")
+            if any(c["project_slug"] == row["project_slug"] and c["proposed_type"] != "change"
+                   and statement_key(c) == statement for c in earlier):
+                return None
+            new_id = corpus_id(row)
+            versions = note_versions(row, target, effective_at.astimezone(UTC).date())
+        rewritten = set(versions) | _touched(conn, row["project_slug"], row)
+        # The same card may not be in two pending changes.
+        if any(rewritten & _touched(conn, c["project_slug"], c) for c in earlier):
+            return None
         job = f"{decision_id}-{row['id']}"
         if not re.fullmatch(r"[a-f0-9-]+", job):
             raise ValueError("Invalid publication id.")
-        return Plan(decision_id, job, changes, content, new_id, target["id"] if target else None, ends)
+        if row["publication_checked"] != job:
+            if refusal := self._refusal(conn, row, versions):
+                self._fail(conn, row, decision_id, refusal)
+                return None
+            conn.execute("UPDATE hive_app.cards SET publication_checked=%s WHERE project_slug=%s AND id=%s",
+                         (job, *key))
+        return Plan(decision_id, job, {corpus_path(card_id): content for card_id, content in versions.items()},
+                    versions, expected, row["body"] if change else versions[new_id], new_id,
+                    target["id"] if target else None, ends)
+
+    def _refusal(self, conn: Connection[DictRow], row: DictRow, versions: dict[str, str]) -> str | None:
+        """Why this publication must not start, or None."""
+        if row["proposed_type"] == "change":
+            latest = history.latest(conn, list(versions))
+            if any((latest.get(edit["card_id"]) or {}).get("version_id") != edit["base_version"]
+                   for edit in row["edits"]):
+                return "A card in this change was changed after it was filed. File the change again."
+        found = corpus_checks.findings(conn, versions, self.corpus)
+        if not found["errors"]:
+            return None
+        # The messages may name another project's cards, so they go to the operator, not the card.
+        LOG.warning("The corpus checks blocked a publication: %s", "; ".join(found["errors"]))
+        return "The corpus checks found new problems. Open the card in your assistant to read them."
 
     @staticmethod
     def _fail(conn: Connection[DictRow], row: DictRow, decision_id: str, reason: str) -> None:

@@ -25,8 +25,9 @@ from starlette.templating import Jinja2Templates
 
 from hive.gen.records import RecordError
 from hive.serve.resolver import client_of_id
+from hive.serve.retrieval import may_read
 
-from . import app_pages, browse
+from . import app_pages, browse, export, history
 from .backup import backup_late
 from .cards import STATE_LABELS, CardState
 from .config import Settings, timezone
@@ -36,7 +37,7 @@ from .db import Identity, ProjectUnavailable, Store
 from .digest import MAIL_OFF, Digests, Preferences
 from .mcp_app import ConnectorGate, ReviewTransport, build_mcp, connector_app
 from .oidc import OIDC_FAILURES, SignIn
-from .publication import GitHub, Outbox, Publisher, ReviewWorker
+from .publication import Export, GitHub, Outbox, Publisher, ReviewWorker
 
 ASSETS = Path(__file__).parent
 LOG = logging.getLogger(__name__)
@@ -81,6 +82,9 @@ def build_http_app(settings: Settings) -> FastAPI:
     secret = settings.connector_proxy_secret
     key = settings.connector_encryption_key
     oauth = ConnectorOAuth(settings, store, sso, key.get_secret_value()) if key else None
+    if settings.publication_export is not None:
+        # Before the corpus opens: the served folders may be the export's own.
+        export.prepare(settings.publication_export)
     corpus, skills = open_app_corpus(settings), app_skills(settings)
     mcp = build_mcp(settings, store, corpus, skills) if secret or oauth else None
     interactive = build_mcp(settings, store, corpus, skills) if mcp else None
@@ -88,11 +92,14 @@ def build_http_app(settings: Settings) -> FastAPI:
                                  connector_app(interactive, settings, interactive=True))
                  if mcp and interactive else None)
     publisher: Publisher | None = None
+    export_dir = None
     if settings.publication_outbox is not None:
         publisher = Outbox(settings.publication_outbox)
     elif settings.publication_repository and settings.publication_token:
         publisher = GitHub(settings.publication_repository, settings.publication_token.get_secret_value())
-    worker = ReviewWorker(store, publisher)
+    elif settings.publication_export is not None:
+        publisher, export_dir = Export(), settings.publication_export
+    worker = ReviewWorker(store, publisher, corpus=corpus, export_dir=export_dir)
 
     scheduler_started = False
 
@@ -626,8 +633,57 @@ def build_http_app(settings: Settings) -> FastAPI:
         user, context, _ = found
         card = browse.card(corpus, card_id, request.path_params.get("project")) if corpus else None
         if card is None:
+            # A retired card leaves the exported corpus, but its old links must still explain it.
+            if isinstance(versioned(request, card_id), Response):
+                return Response(status_code=404)
+            return RedirectResponse(f"{request.url.path}/history?{request.url.query}", status_code=303)
+        with store.scope(user) as conn:
+            has_history = history.recorded(conn, card_id)
+        return shell(request, user, "card.html", section="knowledge", **context, card=card,
+                     has_history=has_history)
+
+    def versioned(request: Request, card_id: str) -> tuple[Identity, dict[str, Any], list[dict]] | Response:
+        """A card's versions, for a reader whose scope may open the card."""
+        found = reader(request)
+        if isinstance(found, Response):
+            return found
+        user, context, scope = found
+        if "\x00" in card_id or not may_read(scope, card_id):
             return Response(status_code=404)
-        return shell(request, user, "card.html", section="knowledge", **context, card=card)
+        try:
+            return user, context, history.versions(store, user, card_id)
+        except ValueError:
+            return Response(status_code=404)
+
+    @app.get("/knowledge/card/history")
+    @app.get("/projects/{project}/knowledge/card/history")
+    def history_view(request: Request,
+                     card_id: Annotated[str, Query(alias="id", max_length=512)]) -> Response:
+        found = versioned(request, card_id)
+        if isinstance(found, Response):
+            return found
+        user, context, versions = found
+        listed = corpus and browse.card(corpus, card_id, request.path_params.get("project"))
+        return shell(request, user, "history.html", section="knowledge", **context, card_id=card_id,
+                     versions=versions, listed=bool(listed))
+
+    @app.get("/knowledge/card/compare")
+    @app.get("/projects/{project}/knowledge/card/compare")
+    def compare_view(request: Request,
+                     card_id: Annotated[str, Query(alias="id", max_length=512)],
+                     old: Annotated[int, Query(alias="from")],
+                     new: Annotated[int, Query(alias="to")]) -> Response:
+        found = versioned(request, card_id)
+        if isinstance(found, Response):
+            return found
+        user, context, versions = found
+        by_id = {row["version"]: row for row in versions}
+        if old not in by_id or new not in by_id:
+            return Response(status_code=404)
+        # The two lines that name the versions are the page's heading instead.
+        lines = history.compare(store, user, card_id, old, new).split("\n")[2:]
+        return shell(request, user, "compare.html", section="knowledge", **context, card_id=card_id,
+                     versions=versions, old=by_id[old], new=by_id[new], lines=lines)
 
     @app.get("/knowledge/record")
     @app.get("/projects/{project}/knowledge/record")

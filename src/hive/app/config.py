@@ -97,6 +97,7 @@ class Settings(BackupDestination):
     publication_outbox: Path | None = None
     publication_repository: str | None = None
     publication_token: SecretStr | None = Field(default=None, min_length=1)
+    publication_export: Path | None = None
     legacy_project_slugs: set[str] = Field(default_factory=set)
     legacy_correction_projects: dict[str, str] = Field(default_factory=dict)
     smtp_host: str = ""
@@ -129,9 +130,16 @@ class Settings(BackupDestination):
             raise ValueError("HIVE_APP_PUBLICATION_REPOSITORY must be a GitHub owner/repository.")
         if bool(self.publication_repository) != bool(self.publication_token):
             raise ValueError("Set HIVE_APP_PUBLICATION_REPOSITORY and HIVE_APP_PUBLICATION_TOKEN together.")
-        if self.publication_outbox is not None and self.publication_repository:
-            raise ValueError("Choose either a publication outbox or a hosted repository.")
+        if sum(bool(value) for value in (self.publication_outbox, self.publication_repository,
+                                          self.publication_export)) > 1:
+            raise ValueError("Choose one of a publication outbox, a hosted repository or an export folder.")
         return self
+
+    @field_validator("publication_export", mode="before")
+    @classmethod
+    def blank_export(cls, value: object) -> object:
+        # An empty path would read as the working directory.
+        return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("concepts_dir", "clients_dir", "records_dir", "assets_dir", "skills_dir",
                      "index_path", "corpus_dir")

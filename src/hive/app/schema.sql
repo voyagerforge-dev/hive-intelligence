@@ -112,7 +112,7 @@ CREATE POLICY card_read ON hive_app.cards FOR SELECT USING (EXISTS (
 DROP POLICY IF EXISTS card_file ON hive_app.cards;
 CREATE POLICY card_file ON hive_app.cards FOR INSERT WITH CHECK (
     status = 'draft' AND until IS NULL AND decline_reason IS NULL
-    AND proposed_type IN ('memory', 'issue', 'concept', 'correction')
+    AND proposed_type IN ('memory', 'issue', 'concept', 'correction', 'change')
     AND submitted_by = current_setting('hive_app.subject', true)
     AND EXISTS (SELECT 1 FROM hive_app.projects p
                 WHERE p.slug = cards.project_slug AND hive_app.member_of(p.sign_in_group))
