@@ -11,16 +11,17 @@ What it checks, and why each exists:
 - **Relative markdown links resolve** (outside fenced code blocks, where a link is
   example text rather than navigation). Docs drift silently otherwise: a renamed or
   deleted page leaves a 404 that nothing but a human click discovers.
-- **`vf-hive-*==<version>` pins in docs agree with the engine version.** The released
-  packages ship as one engine at one version, and a doc that tells a consumer to pin a
+- **`vf-hive==<version>` pins in docs agree with the engine version.** The released
+  distributions ship as one engine at one version, and a doc that tells a consumer to pin a
   past version is the drift that rots without a reader noticing. Prose mentioning a
   historical version is fine and is not checked; install pins are.
 - **The released set is the whole engine and nothing else.** Re-stated from
-  `tools/released-packages.sh` (the one place it is stated): every name there exists as a
-  `tooling/<name>` package with a pyproject, all packages carry the same version, and each is
-  present in the README's package table and in both issue-form distribution dropdowns. A
-  package added to the release path without those surfaces would be built, shipped and
-  un-discoverable.
+  `tools/released-packages.sh` (the one place it is stated): every name there has a
+  pyproject (`hive` at the root, the rest under `tooling/` or `oldnames/`), all carry the same
+  version, and no other folder holds one. A distribution people install is advertised in the
+  README and offered in both issue-form dropdowns; the last release of an old name is listed in
+  `docs/deprecated.md`. One added to the release path without those surfaces would be built,
+  shipped and un-discoverable.
 - **Per-package pyproject metadata is complete.** Name, version, license expression,
   licence files, README, project URLs and a wheel target; a wheel that ships without
   `LICENSE`/`NOTICE` is an unlicensed artefact, and the build already refuses it - this
@@ -36,7 +37,7 @@ What it checks, and why each exists:
   are in `docs/reference/diagram-style.md`; `tools/restyle-diagrams.py` writes the header
   and class definitions, and `tools/render-diagrams.py` is the render pass that this
   static check cannot replace.
-- **No `.env.example` carries an absolute path under a home directory.** Those files are
+- **No example env file carries an absolute path under a home directory.** Those files are
   what a new operator copies, and a dead path there is invisible until it produces
   nothing; the packages' own rules say so, and this is the cheap tripwire.
 - **Package READMEs are link-checked** (both relative paths and self-repository GitHub
@@ -54,9 +55,8 @@ Exit status is non-zero with a one-line-per-problem report. Run from the reposit
 from __future__ import annotations
 
 import re
-from pathlib import Path
-
 import tomllib
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -71,7 +71,7 @@ SCANNED_MD = sorted(
 
 _LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]*)\)")
 _SELF_REPO_BLOB_PREFIX = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/"
-_VERSION_PIN_RE = re.compile(r"vf-hive-[a-z]+==(\d+\.\d+\.\d+)")
+_VERSION_PIN_RE = re.compile(r"vf-hive(?:-[a-z]+)?(?:\[[a-z,-]+\])?==(\d+\.\d+\.\d+)")
 _RELEASED_RE = re.compile(r"^RELEASED_PACKAGES=\((.*)\)$", re.MULTILINE)
 # Soft page-size budgets to catch PR-by-PR doc sprawl early.
 DOCS_LINE_BUDGET = 350
@@ -169,10 +169,23 @@ def _without_fenced_blocks(text: str) -> str:
     return "".join(out)
 
 
+def _package_dir(pkg: str) -> Path:
+    """The folder holding a released name's pyproject.toml, as `package_dir` in
+    tools/released-packages.sh gives it."""
+    if pkg == "hive":
+        return ROOT
+    old = ROOT / "oldnames" / pkg
+    return old if old.is_dir() else ROOT / "tooling" / pkg
+
+
+def _is_old_name(pkg: str) -> bool:
+    return _package_dir(pkg).parent.name == "oldnames"
+
+
 def _engine_version(packages: list[str]) -> str:
     versions = set()
     for pkg in packages:
-        pyproject = tomllib.loads((ROOT / "tooling" / pkg / "pyproject.toml").read_text())
+        pyproject = tomllib.loads((_package_dir(pkg) / "pyproject.toml").read_text())
         versions.add(pyproject["project"]["version"])
     if len(versions) != 1:
         raise SystemExit(
@@ -191,12 +204,11 @@ def _released_packages() -> list[str]:
 
 
 def _link_scanned_md() -> list[Path]:
-    """Product docs plus package READMEs under `tooling/*/README.md`."""
+    """Product docs plus the package READMEs under `tooling/` and `oldnames/`."""
     seen = set(SCANNED_MD)
     out = list(SCANNED_MD)
-    tooling_dir = ROOT / "tooling"
-    if tooling_dir.is_dir():
-        for readme in sorted(tooling_dir.glob("*/README.md")):
+    for folder in ("tooling", "oldnames"):
+        for readme in sorted((ROOT / folder).glob("*/README.md")):
             if readme not in seen:
                 out.append(readme)
                 seen.add(readme)
@@ -244,7 +256,7 @@ def check_version_pins(packages: list[str], version: str) -> list[str]:
             for pinned in _VERSION_PIN_RE.findall(line):
                 if pinned != version:
                     problems.append(
-                        f"{md.relative_to(ROOT)}:{i}: install pin is vf-hive-*=={pinned}, "
+                        f"{md.relative_to(ROOT)}:{i}: install pin names version {pinned}, "
                         f"engine is {version}. Docs must tell consumers to pin the current "
                         f"version; a historical version is prose, not a pin."
                     )
@@ -256,30 +268,41 @@ def check_released_set(packages: list[str], version: str) -> list[str]:
     readme = (ROOT / "README.md").read_text()
     bug_form = (ROOT / ".github" / "ISSUE_TEMPLATE" / "bug_report.yml").read_text()
     feature_form = (ROOT / ".github" / "ISSUE_TEMPLATE" / "feature_request.yml").read_text()
+    deprecated_page = ROOT / "docs" / "deprecated.md"
+    deprecated = deprecated_page.read_text() if deprecated_page.is_file() else ""
 
     for pkg in packages:
         dist = f"vf-{pkg}"
-        pkg_dir = ROOT / "tooling" / pkg
-        if not (pkg_dir / "pyproject.toml").exists():
-            problems.append(f"released package {pkg} has no tooling/{pkg}/pyproject.toml")
+        pyproject_path = _package_dir(pkg) / "pyproject.toml"
+        if not pyproject_path.exists():
+            problems.append(f"released package {pkg} has no pyproject.toml")
             continue
-        pyproject = tomllib.loads((pkg_dir / "pyproject.toml").read_text())
+        pyproject = tomllib.loads(pyproject_path.read_text())
         if pyproject["project"]["version"] != version:
             problems.append(
                 f"{pkg} is at {pyproject['project']['version']}, engine is {version}"
             )
-        if f"pip install {dist}" not in readme:
-            problems.append(f"README package table does not advertise `pip install {dist}`")
+        # Whole-name matches: `vf-hive` is a prefix of every other name.
+        named = re.compile(re.escape(dist) + r"(?![-\w])")
+        if _is_old_name(pkg):
+            if not named.search(deprecated):
+                problems.append(f"docs/deprecated.md does not name the old distribution {dist}")
+            continue
+        if not re.search("pip install [\"']?" + named.pattern, readme):
+            problems.append(f"README does not advertise `pip install {dist}`")
         for form, name in ((bug_form, "bug_report.yml"), (feature_form, "feature_request.yml")):
-            if dist not in form:
+            if not re.search(r"^\s*- " + named.pattern, form, re.MULTILINE):
                 problems.append(f"{name} distribution dropdown is missing {dist}")
 
     if problems:
         return problems
 
-    # The set the release path builds and the PyPI packages under tooling/ must match.
+    # The set the release path builds and the projects in the tree must match.
     # Standalone container services (STANDALONE_SERVICES) are accounted for separately.
-    discovered = sorted(d.parent.name for d in (ROOT / "tooling").glob("*/pyproject.toml"))
+    discovered = [d.parent.name for folder in ("tooling", "oldnames")
+                  for d in (ROOT / folder).glob("*/pyproject.toml")]
+    if (ROOT / "pyproject.toml").is_file():
+        discovered.append("hive")
     standalone = sorted(STANDALONE_SERVICES & set(discovered))
     for svc in standalone:
         svc_dir = ROOT / "tooling" / svc
@@ -294,11 +317,11 @@ def check_released_set(packages: list[str], version: str) -> list[str]:
         if f"tooling/{svc}" not in readme:
             problems.append(f"README does not list standalone service `tooling/{svc}`")
 
-    pypi_discovered = [name for name in discovered if name not in STANDALONE_SERVICES]
+    pypi_discovered = sorted(name for name in discovered if name not in STANDALONE_SERVICES)
     if pypi_discovered != sorted(packages):
         problems.append(
-            "tooling/ holds packages the release set does not (, and vice versa): "
-            f"released={sorted(packages)} tooling={pypi_discovered}"
+            "the tree holds projects the release set does not (, and vice versa): "
+            f"released={sorted(packages)} tree={pypi_discovered}"
         )
     return problems
 
@@ -306,7 +329,7 @@ def check_released_set(packages: list[str], version: str) -> list[str]:
 def check_package_metadata(packages: list[str]) -> list[str]:
     problems: list[str] = []
     for pkg in packages:
-        path = ROOT / "tooling" / pkg / "pyproject.toml"
+        path = _package_dir(pkg) / "pyproject.toml"
         data = tomllib.loads(path.read_text())
         project = data.get("project", {})
         for key in ("name", "version", "license", "readme", "requires-python", "classifiers"):
@@ -442,7 +465,8 @@ def check_mermaid() -> list[str]:
 
 def check_env_examples() -> list[str]:
     problems: list[str] = []
-    examples = sorted((ROOT / "tooling").glob("*/.env.example"))
+    examples = sorted((ROOT / "examples").glob("*.env.example"))
+    examples += sorted((ROOT / "tooling").glob("*/.env.example"))
     examples.append(ROOT / "corpus-profile.example.yaml")
     for example in examples:
         for i, line in enumerate(example.read_text().splitlines(), 1):

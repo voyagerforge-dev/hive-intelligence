@@ -25,14 +25,13 @@ A vulnerability is **not** an issue: [SECURITY.md](SECURITY.md) has the private 
 
 ## What is supported
 
-The distributions published to PyPI as one engine at one version.
+The `vf-hive` distribution and `vf-hive-prep`, published to PyPI at one version.
 [What is released](docs/architecture/engine-distribution.md#what-is-released) lists them, and
-[the package table](README.md#engine-packages) says what each one does. `vf-hive-zendesk` is
-deprecated; see the [deprecation and replacement workflow](docs/deprecated.md#hive-zendesk).
-`vf-hive-author` is a deprecated issue-filing service; see the
-[deprecation notice](docs/deprecated.md#hive-author).
-`vf-hive-prep` is deprecated in favour of `vf-hive-ingest`; see the
-[deprecation notice](docs/deprecated.md#hive-prep).
+[the job table](README.md#one-package-one-command) says what `vf-hive` does.
+`vf-hive-prep` is deprecated in favour of `hive ingest`; see the
+[deprecation notice](docs/deprecated.md#hive-prep). `hive-author` and `hive-zendesk` are retired;
+see [hive-author](docs/deprecated.md#hive-author) and
+[hive-zendesk](docs/deprecated.md#hive-zendesk).
 
 Support and fixes track the **current minor series on PyPI**.
 Older minors receive nothing; upgrading to the current minor is the supported path, and the
@@ -40,7 +39,7 @@ released packages move together because they ship as one engine at one version. 
 [docs/architecture/engine-distribution.md](docs/architecture/engine-distribution.md) for what a
 version means and what a consumer pins.
 
-The engine's current version lives in `tooling/*/pyproject.toml`, and `tools/check-docs.py`
+The engine's current version lives in `pyproject.toml`, and `tools/check-docs.py`
 keeps install-pin examples in the docs honest against it.
 
 ## What to expect
@@ -55,8 +54,8 @@ lives, and that is where fixes end up regardless.
 ## What is not supported from this repository
 
 - **A deployment.** A host, an address, a mount path or a compose file that is yours cannot be
-  fixed from here. The commented examples under `tooling/hive-serve/deploy/` and
-  `tooling/hive-author/deploy/` (deprecated, for existing consumers) are patterns, and the docs (notably
+  fixed from here. The commented examples under `deploy/serve/` and `examples/` are patterns, and
+  the docs (notably
   [docs/guides/serving-cards.md](docs/guides/serving-cards.md)) describe the pieces a deployment
   has to get right.
 - **A corpus.** It is a separate repository owned by whoever curated it; errors in its cards are
@@ -64,12 +63,10 @@ lives, and that is where fixes end up regardless.
 - **Third-party services** a deployment talks to - a model gateway, a forge, Postgres, object
   storage. A finding in a dependency belongs upstream first; tell us as well if it reaches a
   user through how we call it.
-- **New features for `vf-hive-zendesk`.** See the
-  [deprecation and replacement workflow](docs/deprecated.md#hive-zendesk).
-- **New features for `vf-hive-author`.** The only supported write route is the
-  [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant); see the
-  [deprecation notice](docs/deprecated.md#hive-author).
-- **New features for `vf-hive-prep`.** Use [`hive-ingest`](docs/reference/hive-ingest.md), which
+- **`hive-author` and `hive-zendesk`.** Both are retired. The only supported write route is the
+  [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant); see
+  [Deprecated packages](docs/deprecated.md).
+- **New features for `vf-hive-prep`.** Use [`hive ingest`](docs/reference/hive-ingest.md), which
   does not yet extract legacy `.doc`, `.xls` and `.ppt` files and has no route for a scripted run without an assistant session; see
   the [deprecation notice](docs/deprecated.md#hive-prep).
 - **New features for `hive-gen`'s model stages.** Taxonomy, assignment and distillation are

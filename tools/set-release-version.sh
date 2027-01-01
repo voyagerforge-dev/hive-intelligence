@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Set the engine version on every RELEASED package, in one place.
 #
-# The released packages ship as ONE engine: one version means exactly the set named in
+# The released distributions ship as ONE engine: one version means exactly the set named in
 # tools/released-packages.sh and no others, which is how the corpus repository consumes them
 # (one pin, one engine). So they carry one version, written here, and
 # `tools/build-release.sh` refuses to build if any of them disagrees.
@@ -11,8 +11,7 @@
 # package version was fiction. Editing six places by hand is how that happened.
 #
 # The set is not restated here. It is read from tools/released-packages.sh, so a distribution
-# added there is stamped by this script on the same edit - which is what happened to
-# hive-author for 0.7.0, and what stops the next addition from being stamped by hand.
+# added there is stamped by this script on the same edit, not by hand.
 set -euo pipefail
 
 usage() { echo "usage: $0 <version>   e.g. $0 <MAJOR.MINOR.PATCH>" >&2; exit 2; }
@@ -31,38 +30,25 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$root/tools/released-packages.sh"
 
 for pkg in "${RELEASED_PACKAGES[@]}"; do
-  f="$root/tooling/$pkg/pyproject.toml"
+  f="$root/$(package_dir "$pkg")/pyproject.toml"
   # Anchored to the [project] table's own `version = "..."` line. Every released pyproject
   # has exactly one; the check below fails loudly rather than silently editing nothing.
   before="$(grep -c '^version = "' "$f" || true)"
   [ "$before" = "1" ] || { echo "error: $f has $before top-level version lines, expected 1" >&2; exit 1; }
   sed -i -E "s|^version = \".*\"$|version = \"$version\"|" "$f"
+  # A pin on the engine, with or without extras. Unpinned, a consumer of an old name resolves
+  # any vf-hive, which is a mixed engine wearing one version number.
+  sed -i -E "s|\"(vf-hive(\[[a-z0-9,-]+\])?)==[^\"]*\"|\"\1==$version\"|g" "$f"
   echo "  $pkg -> $version"
 done
 
-# Some packages depend on others. Unconstrained, a consumer pinning vf-hive-serve==0.5.0
-# resolves ANY vf-hive-gen, which is a mixed engine wearing one version number.
-for edge in "${ENGINE_PINS[@]}"; do
-  pkg="${edge%%:*}"; dependency="vf-${edge#*:}"
-  f="$root/tooling/$pkg/pyproject.toml"
-  grep -q "\"$dependency==" "$f" || { echo "error: $f does not pin $dependency" >&2; exit 1; }
-  sed -i -E "s|\"$dependency==[^\"]*\"|\"$dependency==$version\"|" "$f"
-  echo "  $pkg requires $dependency==$version"
-done
-
-# The lockfiles record it too - each package's own member entry, and the entry of an engine
-# package in each lockfile that depends on it - so a bump that stopped at pyproject.toml would
-# commit a tree that disagrees with itself, which is the drift this script exists to end. Every
-# package under tooling/ is re-locked, which is now the whole released set.
+# The lockfile records it too, so a bump that stopped at pyproject.toml would commit a tree that
+# disagrees with itself, which is the drift this script exists to end.
 # Offline first, because a version bump changes no dependency and nothing else here needs an
 # index; the network is reached only if the cache cannot answer.
 echo
-for lock in "$root"/tooling/*/uv.lock; do
-  pkg="$(basename "$(dirname "$lock")")"
-  uv lock --offline --project "$root/tooling/$pkg" >/dev/null 2>&1 \
-    || uv lock --project "$root/tooling/$pkg" >/dev/null
-  echo "  relocked $pkg"
-done
+uv lock --offline --project "$root" >/dev/null 2>&1 || uv lock --project "$root" >/dev/null
+echo "  relocked uv.lock"
 
 echo
 echo "Set to $version. Next: tools/build-release.sh"

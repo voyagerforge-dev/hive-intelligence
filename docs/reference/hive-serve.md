@@ -1,7 +1,8 @@
-# hive-serve
+# hive serve
 
 Deterministic REST and MCP server for OKF cards, exact source records, database objects, visual
-assets, and the Postgres work ledger. Package `hiveserve`, distribution `vf-hive-serve`.
+assets, and the Postgres work ledger. Package `hive.serve`, installed with
+`pip install "vf-hive[serve]"`.
 
 For deployment, proxy setup, and Prometheus alerts, see [Serving cards](../guides/serving-cards.md).
 For settings, see [Configuration](configuration.md#hive-serve).
@@ -9,13 +10,13 @@ For settings, see [Configuration](configuration.md#hive-serve).
 ## CLI commands
 
 ```bash
-hiveserve serve [--http | --stdio]
-hiveserve eval-deep <scenarios.jsonl> [--out DIR] [--corpus-root DIR] [--client NAME] [--max-spend USD]
-python -m hiveserve.run_eval <progressive|ceiling> <qa-set>
-python -m hiveserve.calibrate <qa-set> [--records FILE | --replay FILE]
+hive serve [--http | --stdio]
+hive eval-deep <scenarios.jsonl> [--out DIR] [--corpus-root DIR] [--client NAME] [--max-spend USD]
+python -m hive.serve.run_eval <progressive|ceiling> <qa-set>
+python -m hive.serve.calibrate <qa-set> [--records FILE | --replay FILE]
 ```
 
-`hiveserve serve` selects transport from `--http`, `--stdio`, or `TRANSPORT` (default `stdio`).
+`hive serve` selects transport from `--http`, `--stdio`, or `TRANSPORT` (default `stdio`).
 `--http` serves both REST routes and Streamable HTTP MCP at `/mcp`.
 At startup, the server warms the database-object index, the concept index, and shared
 (`RECORDS_DIR`) record manifests in background daemon threads without delaying startup or
@@ -82,7 +83,7 @@ All ten ledger tools derive `owner` from `IDENTITY_HEADER` (never a tool paramet
 
 ## The resolver
 
-`hiveserve/resolver.py` implements the entire card resolution contract:
+`src/hive/serve/resolver.py` implements the entire card resolution contract:
 
 - **Scope isolation:** Client identity on a card is derived strictly from its path under
   `clients/<client>/`, never trusted from frontmatter. Without `client`, only shared `concepts/`
@@ -102,13 +103,13 @@ All ten ledger tools derive `owner` from `IDENTITY_HEADER` (never a tool paramet
 
 ## Search
 
-`find_concepts` (`hiveserve/ranking.py`) runs deterministic **BM25F + exact-identifier** ranking
+`find_concepts` (`src/hive/serve/ranking.py`) runs deterministic **BM25F + exact-identifier** ranking
 over the scoped candidate set with zero model calls:
 
 - **BM25F fields and weights:** `title` (`3.0`), `id` (`2.5`), `tags`/`facets` (`2.0`),
   `description` (`1.5`), and cached body terms (`0.5`), with `k1 = 1.2` and per-field length
   normalisation. Document frequency is computed live over the scoped collection.
-- **Exact-identifier boost:** `hivegen.exact_index.ExactIdentifierIndex` matches exact technical
+- **Exact-identifier boost:** `hive.gen.exact_index.ExactIdentifierIndex` matches exact technical
   tokens (error codes, dotted keys, API paths, table/symbol names) by strict normalized equality,
   weighting card-own identifiers (`8.0`) above identifiers propagated from cited records (`6.0`).
   Cited-record propagation runs only when the query contains exact identifiers and indexes only
@@ -125,7 +126,7 @@ Exact extracted source records live under `RECORDS_DIR/<product>/` (shared) and
 
 - `find_records` searches record text and metadata within the active scope.
 - **Bulk table cap (`10,000` rows):** A `table` record whose row count in `record.yaml` is above
-  `10,000` (`MAX_INDEXED_TABLE_ROWS`) is indexed by its `record.yaml` summary only (sheet names,
+  `10,000` (`BULK_TABLE_ROWS`) is indexed by its `record.yaml` summary only (sheet names,
   headers, row count, and source files); its `rows.jsonl` is never read into the search index.
   Table records with `10,000` or fewer rows keep full row-level indexing.
 - `get_record(record_id, client=None, offset=0, mode="auto", sections=None, table_format="markdown")`:
@@ -153,7 +154,7 @@ When `ASSETS_DIR` is configured (disjoint from `CONCEPTS_DIR`, `CLIENTS_DIR`, an
 `clients/<client>/<path>`), and `get_asset(asset_id, client=None)` returns metadata JSON plus a
 base64 image block.
 
-Guardrails in `hiveserve/assets.py`:
+Guardrails in `src/hive/serve/assets.py`:
 
 - Allowed MIME types verified from file magic bytes: `image/png`, `image/jpeg`, `image/webp`,
   `image/gif`.
@@ -190,7 +191,7 @@ which serves them itself.
 ## Semantic layer (optional, off by default)
 
 Controlled solely by `TYPESAFE_API_KEY`. When empty, serving makes zero network calls. When set,
-`hive-serve` consults the model-neutral System One contract (`hivegen/systemone.py`) to reorder
+`hive serve` consults the model-neutral System One contract (`src/hive/gen/systemone.py`) to reorder
 the deterministic candidate union on `find_concepts`:
 
 - **Privacy projection:** Only denylist-redacted query text (`SYSTEMONE_QUERY_DENYLIST`) and
@@ -220,9 +221,9 @@ The server does not open a connection at startup.
 
 ## The evaluation harness
 
-`hive-serve` provides two offline evaluation tools documented in
-[Evaluating a corpus](../guides/evaluating-a-corpus.md): single-turn `python -m hiveserve.run_eval`
-and multi-turn raw-source `hiveserve eval-deep`.
+`hive serve` provides two offline evaluation tools documented in
+[Evaluating a corpus](../guides/evaluating-a-corpus.md): single-turn `python -m hive.serve.run_eval`
+and multi-turn raw-source `hive eval-deep`.
 
 ### A model that returns nothing fails the run
 

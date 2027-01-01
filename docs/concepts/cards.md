@@ -50,7 +50,7 @@ The filesystem guarantees uniqueness. Renaming a file changes its ID so stale li
 |---|---|---|
 | `concept` | `concepts/<product>/` | One shared idea, procedure, or rule explained once |
 | `correction` | `concepts/<product>/corrections/` | Approved overlay amending an outdated concept without rewriting it |
-| `dbobject` | `concepts/<product>/db/` | Deterministic database object (`hive-dbparse`) or API record (`hive-apispec`) |
+| `dbobject` | `concepts/<product>/db/` | Deterministic database object (`hive dbparse`) or API record (`hive apispec`) |
 | `memory` | `clients/<client>/memory/` | Durable site-specific deviation or operational note for one client |
 | `issue` | `clients/<client>/issues/` | Recorded incident and resolution at one client |
 
@@ -62,7 +62,7 @@ Assistants search them on demand with `find_db_objects`.
 Every card carries a `status` field. On the active workflow, assistants file drafts (`status: draft`)
 through the [Hive App connector](../reference/hive-app.md#file-notes-through-an-assistant).
 Reviewers approve or decline them, and approved cards publish to Git with `status: approved`.
-In local `drafts/` directories, `hivegen.promote.promote()` moves only `status: approved` cards
+In local `drafts/` directories, `hive.gen.promote.promote()` moves only `status: approved` cards
 that pass validation.
 
 ```mermaid
@@ -164,7 +164,7 @@ Facets narrow retrieval without splitting the repository:
 
 Cards declare typed `links:` (each with `to`, `kind`, and optional `source` quote), legacy untyped
 `related:` IDs, or both. `kind` must come from the closed 7-value vocabulary in
-`hivegen/links.py`:
+`src/hive/gen/links.py`:
 
 | `kind` | Meaning |
 |---|---|
@@ -190,21 +190,21 @@ sources:
     ref: widget/doc/bench-guide@v1.2#t4.r9
 ```
 
-Run [`hivegen-citation-lint`](../reference/hive-gen.md#the-citation-lint) to verify every cited
+Run [`hive cards citation-lint`](../reference/hive-gen.md#the-citation-lint) to verify every cited
 record ID resolves and to flag when a newer record version changed the cited element.
 
 ## Card-size discipline and source fan-in cap
 
-Keep cards focused on one concept and well under `hive-serve`'s default `MAX_CHARS` (`40000`
+Keep cards focused on one concept and well under `hive serve`'s default `MAX_CHARS` (`40000`
 characters, roughly 40 KB for a resolved bundle). Oversized cards crowd out linked neighbours and
 corrections in `resolve`.
 
 Avoid stuffing too many source documents into one concept card:
 
-- **`hiveingest plan-splits`** enforces a default cap of **6** substantive source documents per
+- **`hive ingest plan-splits`** enforces a default cap of **6** substantive source documents per
   card (documents of at least 400 frontmatter-stripped body bytes) and proposes
   hub-and-child splits linked with `part_of`.
-- **`hivegen-citation-lint`** emits a non-fatal `WARNING` when any concept card cites more than
+- **`hive cards citation-lint`** emits a non-fatal `WARNING` when any concept card cites more than
   **8** substantive document records.
 
 ## External visual assets
@@ -217,6 +217,6 @@ on demand with `get_asset`.
 
 ## Root and product indexes
 
-`hivegen-index-generate` generates the root `index.md` and per-product `index.md`. The root
+`hive index generate` generates the root `index.md` and per-product `index.md`. The root
 `index.md` is the **only** file that carries `okf_version`; individual cards never carry a format
 version header.

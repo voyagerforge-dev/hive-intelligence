@@ -26,9 +26,11 @@ counter-example: nothing validates it because no command reads it for the raw tr
 the curation plan or the command argument. It is a corpus-profile lookup hint, read from the
 environment, so it must be **exported** to have any effect at all. See
 [docs/reference/configuration.md](docs/reference/configuration.md), section "Where the corpus is".
-`__file__` arithmetic is still right for a package's own files.
+`__file__` arithmetic is still right for a package's own files. The folder check, the shared folder
+names and bulk limits, path containment and the MCP helpers are in `hive.core`: use them, and never
+copy one into a job.
 
-The same rule covers `.env.example`: no absolute path under anyone's home directory. Those files
+The same rule covers `examples/*.env.example`: no absolute path under anyone's home directory. Those files
 are what a new operator copies, and a dead path there is invisible until it produces nothing.
 
 Before changing client handling, read [the serving trust boundary](docs/guides/serving-cards.md#identity-and-what-it-is-not)
@@ -37,58 +39,60 @@ caller-selected context into identity-bound authorization.
 
 ## Working on it
 
-Each package under `tooling/` is its own distribution with its own venv, `pyproject.toml` and tests,
-except `hive-reader`, a standalone container service that ships as a Docker image and not as a wheel
-(no `[project]` table; tests install `requirements-test.txt`, settings are in `hive_reader/settings.py`).
-Where a package has settings, its `config.py` is the authority for them and its `.env.example` is
-what an operator copies. `hive-dbparse`, `hive-apispec` and `hive-ingest` are the exceptions: no
-`config.py`, no `.env.example` - they are configured on the command line (`hive-ingest` also reads
-its Jev key from `HIVE_INGEST_TYPESAFE_API_KEY` only). Per package:
-`uv sync --extra dev && uv run pytest`. Tests are colocated in `tests/` beside the package.
+The engine is one distribution, `vf-hive`: code in `src/hive/`, tests in `tests/<job>/`, one
+`pyproject.toml` and one `uv.lock` at the root, and one command, `hive` (`src/hive/cli.py`). Run
+`uv sync --extra dev && uv run pytest` at the root. A heavy dependency goes in its job's extra, and
+only that job imports it, so a search server never installs the ingest parsers.
+
+Two projects stay apart. `tooling/hive-prep` is a workspace member with its own `pyproject.toml`
+(deprecated; its PDF library is AGPL). `tooling/hive-reader` is a container service that ships as a
+Docker image and not as a wheel (no `[project]` table; tests install `requirements-test.txt`,
+settings are in `hive_reader/settings.py`).
+
+Where a job has settings, its `config.py` is the authority and `examples/` holds what an operator
+copies. `hive dbparse`, `hive apispec` and `hive ingest` have neither: they are configured on the
+command line (`hive ingest` also reads its Jev key from `HIVE_INGEST_TYPESAFE_API_KEY` only).
 
 The optional semantic layer speaks one model-neutral System One judgment contract, shared by
-hive-gen, hive-serve and hive-ingest: `tooling/hive-gen/hivegen/systemone.py` (questions, `parse_response`,
+`hive.gen`, `hive.serve` and `hive.ingest`: `src/hive/gen/systemone.py` (questions, `parse_response`,
 `HttpSystemOne`, `model_has_calibration_posture`). `VALIDATED_MODEL_ID` (`jev-1.13.0`) is the only
 id with a built-in calibration posture; any other configured model id degrades to the labelled
 deterministic fallback / abstains until the operator declares it in `SYSTEMONE_CALIBRATED_MODELS`
 after calibrating the thresholds. The `SYSTEMONE_*` settings keep their documented `JEV_*`
-env names as pydantic `validation_alias`es (both packages), so an old `.env` still reads; the
-wire `ranking` label `"jev"` is also kept. See `docs/reference/configuration.md` and the
-semantic layer section of `docs/reference/hive-serve.md`. A read's relevance judgments go in one
-byte-bounded request, and `parse_response(raw, questions)` treats any answer set that is not
-exactly the questions asked as malformed - a test fake must answer every id it is given, or the
-read degrades. Claim no retrieval quality for any model without a `calibrated_gain` verdict from
-`python -m hiveserve.calibrate` ([the guide](docs/guides/calibrating-the-semantic-layer.md)).
+env names as pydantic `validation_alias`es, so an old `.env` still reads; the wire `ranking` label
+`"jev"` is also kept. See `docs/reference/configuration.md` and the semantic layer section of
+`docs/reference/hive-serve.md`. A read's relevance judgments go in one byte-bounded request, and
+`parse_response(raw, questions)` treats any answer set that is not exactly the questions asked as
+malformed - a test fake must answer every id it is given, or the read degrades. Claim no retrieval
+quality for any model without a `calibrated_gain` verdict from `python -m hive.serve.calibrate`
+([the guide](docs/guides/calibrating-the-semantic-layer.md)).
 
-CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy` and `pytest` for packages selected by
-`tools/ci_detect_services.py`: package-local `.py`, `tests/`, `pyproject.toml`, `Dockerfile`,
-`uv.lock` and `requirements-test.txt` changes select that package; CI-relevant inputs outside `tooling/` and the workflow itself
-select every package. Docs-only PRs still run the cheap `docs-check` job (`tools/check-docs.py`:
-links, version pins, released set, metadata, Mermaid structure); only `ci-ok` is required. It runs
-again on every push to `main`, where it never filters by changed paths - that run is what the
-README's CI badge reports, so it has to mean the whole engine is green. Type
-checking is opt-in per package (the workflow greps `pyproject.toml` for mypy) and all packages declare
-`[tool.mypy]`; a package added without it is skipped with a `::warning::`, not silently.
-Both linters are installed at the JOB level, not from any package's dev extras, so
-`uv sync --extra dev` does not give you either one - install them into the venv to check locally.
-CI pins `ruff>=0.16,<0.17` while the packages' dev extras say `ruff>=0.7`: the locally resolved ruff
-can disagree with CI in both directions, so check with the pinned range before claiming green.
-`mypy` is unpinned (`>=1.10`), so a new release lands on all packages at once.
+CI (`.github/workflows/ci.yml`) runs `ruff check .`, `mypy` and `pytest` for the projects selected
+by `tools/ci_detect_services.py`: `.`, `tooling/hive-prep` and `tooling/hive-reader`. Changes under
+`src/`, `tests/`, `scripts/`, `deploy/`, `examples/` or `oldnames/` select `.`; a root
+`pyproject.toml`, the workflow, or another CI-relevant input outside a project selects every
+project. Docs-only PRs still run the cheap `docs-check` job (`tools/check-docs.py`: links, version
+pins, released set, metadata, Mermaid structure); only `ci-ok` is required. It runs again on every
+push to `main`, where it never filters by changed paths - that run is what the README's CI badge
+reports, so it has to mean the whole engine is green. Type checking is opt-in per project (the
+workflow greps `pyproject.toml` for mypy) and all three declare `[tool.mypy]`; a project added
+without it is skipped with a `::warning::`, not silently. CI installs both linters at the job level:
+ruff pinned to `>=0.16,<0.17` while the `dev` extra floors at `>=0.7`, and `mypy` unpinned
+(`>=1.10`), which the `dev` extra does not have. Install the CI ranges before claiming green.
 
-CI runs `mypy` against the **package directory**, not the package root: `mypy hivegen`, never
-`mypy .`. Running it the second way reports errors in `tests/` and `scripts/` that CI never sees,
-so a local `mypy .` is not evidence of anything.
+CI runs `mypy` against the **source directory**, not the root: `mypy src`, never `mypy .`, which
+reports errors in `tests/` and `scripts/` that CI never sees.
 
-Every distribution is named `vf-hive-*` while the package it installs is `hive*`, so anything that
-reads its own installed metadata must be told the **distribution** name. `click.version_option()`
-looks it up under the *module*, and in an editable install nothing maps `hiveprep` back to
-`vf-hive-prep`, so `hiveprep --version` raised `RuntimeError: 'hiveprep' is not installed. Try
-passing 'package_name' instead.` Naming the distribution does not depend on that mapping at all.
-A `CliRunner` test exercises the same lookup; what it cannot vouch for is the installed console
-script, which is what ships, so test `--version` by running it.
+The distribution is `vf-hive` while the package it installs is `hive`, so anything that reads
+installed metadata must be told the **distribution** name. `click.version_option()` looks it up
+under the *module*, and in an editable install nothing maps `hiveprep` back to `vf-hive-prep`, so
+`hiveprep --version` raised `RuntimeError`. A `CliRunner` test exercises the same lookup; what it
+cannot vouch for is the installed console script, which is what ships, so test `--version` by
+running it.
 
-`hive-serve`'s ledger tests start a real Postgres container (docker or podman) and deliberately fail
-rather than skip when they cannot. `hiveserve serve` itself also refuses to start without
+The ledger tests start a real Postgres container (docker or podman) and deliberately fail rather
+than skip when they cannot; the app's backup drill also needs `pg_dump` and `pg_restore` 18 on
+`PATH`. `hive serve` itself also refuses to start without
 `LEDGER_DSN` on either transport, so any doc or script that runs it needs a database - unless it
 sets `TOOL_PROFILE=retrieval`, which registers no ledger tool and opens no ledger connection.
 
@@ -104,25 +108,23 @@ stripes every node in it on a dark page, so territories are drawn in the classic
 
 ## Releasing it
 
-The released distributions ship as **one engine at one version** - `hive-author` joined the set at 0.7.0,
-and is released because a deployment installs and runs it, not because anything imports it.
-`tools/released-packages.sh` is the ONE place that set is stated; everything on the release path
-derives it from there. `tools/set-release-version.sh` writes the version everywhere it is
-recorded - the released pyprojects, the pins of hive-serve and hive-ingest on `vf-hive-gen`,
-hive-ingest's pin on `vf-hive-apispec`, and every `uv.lock` under `tooling/`.
-`tools/build-release.sh` refuses a set that disagrees with
-itself, a lockfile still on the previous version, or a wheel whose own metadata is wrong, and
+A release is **one version** across `vf-hive`, `vf-hive-prep` and the projects under `oldnames/`.
+`oldnames/` holds the last releases of the distributions that `vf-hive` replaced: alias packages
+and old command names only, so never add code there. `tools/released-packages.sh` is the ONE place
+the released set and each folder are stated; everything on the release path derives from it.
+`tools/set-release-version.sh` writes the version to every released `pyproject.toml`, every
+`vf-hive...==` pin and the root `uv.lock`. `tools/build-release.sh` refuses a set that disagrees
+with itself, a lockfile still on the previous version, or a wheel whose own metadata is wrong, and
 `tools/verify-clean-install.sh` installs and runs the built artefacts in a container holding no
-credential of ours. Run all three before believing a release works; a build nobody installed
-elsewhere is the failure this path exists to end.
+credential of ours, including a `vf-hive[serve]` install that must hold no other job's parsers. Run
+all three before believing a release works; a build nobody installed elsewhere is the failure this
+path exists to end.
 
-**What ships is the package directory and nothing beside it.** Each wheel is built from
-`[tool.hatch.build.targets.wheel] packages = [...]`, so a file outside those directories reaches
-no consumer at any version. hive-gen's eight card wrappers were outside them until 0.7.0, which
-[docs/reference/hive-gen.md](docs/reference/hive-gen.md) records. Code a consumer is meant to RUN
-belongs in the package, exposed through `[project.scripts]`;
-`tooling/hive-gen/tests/test_console_scripts.py` is how to prove it, and why it asserts against a
-built wheel rather than the checkout.
+**What ships is the package directory and nothing beside it.** The `vf-hive` wheel is built from
+`packages = ["src/hive"]`, so a file outside `src/hive` reaches no consumer at any version. Code a
+consumer is meant to RUN belongs there, exposed as a `hive` subcommand;
+`tests/cli/test_wheel.py` is how to prove it, and why it asserts against a built wheel rather than
+the checkout.
 
 Adding a distribution to the released set takes **two** edits and the second is the one that
 matters: `tools/released-packages.sh` gets it built, installed and version-checked everywhere,

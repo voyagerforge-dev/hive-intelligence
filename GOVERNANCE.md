@@ -78,8 +78,8 @@ drops back to contributor rather than holding the role open.
 
 ## Scope
 
-This governance covers the **engine repository only**, and only its software: `tooling/`, the
-public documentation, the workflows and the release path. A corpus belongs to whoever curated
+This governance covers the **engine repository only**, and only its software: `src/`, `tooling/`,
+the public documentation, the workflows and the release path. A corpus belongs to whoever curated
 it and lives in its own repository with its own terms; nothing here governs it. See
 [docs/concepts/how-hive-works.md#product-and-deployment-boundary](docs/concepts/how-hive-works.md#product-and-deployment-boundary)
 for where the line is drawn and why.

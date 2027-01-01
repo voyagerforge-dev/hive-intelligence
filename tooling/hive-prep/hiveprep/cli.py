@@ -15,7 +15,7 @@ console = Console()
 
 DEPRECATION_NOTICE = (
     "hive-prep is deprecated and will be removed in a later release. "
-    "Use hive-ingest instead."
+    "Use hive ingest instead."
 )
 
 

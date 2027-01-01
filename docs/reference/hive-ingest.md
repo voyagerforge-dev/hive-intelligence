@@ -1,10 +1,10 @@
-# hive-ingest
+# hive ingest
 
-Local ingest CLI and stdio MCP server. Package `hiveingest`, distribution `vf-hive-ingest`. This
-reference also covers the two deterministic schema/API parsers:
-[`hive-apispec`](#api-specifications) and [`hive-dbparse`](#database-schemas).
+Local ingest CLI and stdio MCP server. Package `hive.ingest`, installed with
+`pip install "vf-hive[ingest]"`. This reference also covers the two deterministic schema/API
+parsers: [`hive apispec`](#api-specifications) and [`hive dbparse`](#database-schemas).
 
-Run `hiveingest <command> --help` for exhaustive flags. For the step-by-step workflow, see
+Run `hive ingest <command> --help` for exhaustive flags. For the step-by-step workflow, see
 [Building a corpus](../guides/building-a-corpus.md).
 
 ## Global CLI options
@@ -12,7 +12,7 @@ Run `hiveingest <command> --help` for exhaustive flags. For the step-by-step wor
 Pass global options before the subcommand:
 
 ```bash
-hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
+hive ingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
   [--docling-url URL] [--docling-api-key-file FILE] <subcommand> ...
 ```
 
@@ -67,13 +67,13 @@ hiveingest [--jobs-dir DIR] [--reader-url URL] [--reader-api-key-file FILE] \
 | `place <job> <elements...> --corpus DIR --scope S [--model ID] [--reference PATH]` | Place record elements onto candidate cards; tracks `unplaced_documents` so no document is skipped |
 | `changes <job> [--limit N]` | List placements waiting for a card target or proposed change |
 | `write <job> <file.json> [--verifier auto\|reader\|local-ml\|none]` | Submit proposed changes and deferred targets from a JSON list. Runs the same checks as `verify-cards` on proposed card text before committing; refuses the whole write (exit `1`, `blocked: true`) on a blocking `exact_id_missing` or blocking `nli_contradiction` and returns findings (warnings do not block) |
-| `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6] [--embedder auto\|reader\|local-ml\|tfidf]` | Plan hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes). `auto` tries `hive-reader` (`/v1/text/embed`), then optional `vf-hive-ingest[local-ml]` CPU ONNX (`BAAI/bge-small-en-v1.5`, only if its weights are already cached), then deterministic TF-IDF Ward. Writes nothing into the corpus and persists zero embeddings |
+| `plan-splits <corpus> [--scope S] [--job ID] [--card ID] [--max-docs 6] [--embedder auto\|reader\|local-ml\|tfidf]` | Plan hub-and-child (`part_of`) splits for concept cards above the source fan-in cap (default `6` substantive docs `>= 400` bytes). `auto` tries `hive-reader` (`/v1/text/embed`), then optional `vf-hive[local-ml]` CPU ONNX (`BAAI/bge-small-en-v1.5`, only if its weights are already cached), then deterministic TF-IDF Ward. Writes nothing into the corpus and persists zero embeddings |
 | `verify-cards <corpus> [--records DIR] [--card ID]... [--prefix PREFIX] [--verifier auto\|reader\|local-ml\|none] [--json]` | Verify concept and client cards against their cited raw source records (100% read-only, offline-safe). Runs the deterministic Exact-ID Existence Gate (blocks on missing concrete identifiers) and optional local NLI contradiction and dropped-caveat audits. Uses the global `--reader-url` / `--reader-api-key-file`. Exits `1` on a blocking finding or when it refuses to run, else `0` |
 | `build-links <corpus> [--apply]` | Propose (or apply with `--apply`) deterministic cross-tier typed `links:` across a corpus |
 
 ## Use it from an assistant
 
-Configure `hiveingest serve` (passing `--reader-url` if you run `hive-reader`) as a local stdio
+Configure `hive ingest serve` (passing `--reader-url` if you run `hive-reader`) as a local stdio
 MCP server. It exposes **20 tools** mirroring the CLI:
 
 | Group | MCP tools |
@@ -111,8 +111,8 @@ non-blocking warnings surface oversized dumps and near-duplicate tables in both 
 and the `coverage` job summary (CLI and MCP output, alongside `placements.unplaced_documents`):
 
 - **Bulk table flag (`counts.bulk`, `bulk_tables`):** When a table record has more than `10,000`
-  total rows (`BULK_TABLE_ROWS`, matching `hive-serve`'s summary-only cap
-  `MAX_INDEXED_TABLE_ROWS`), `record.yaml` marks `counts.bulk: true` (`false` at `10,000` rows or
+  total rows (`BULK_TABLE_ROWS`, the same constant as `hive serve`'s
+  summary-only cap), `record.yaml` marks `counts.bulk: true` (`false` at `10,000` rows or
   fewer). `bulk_tables` lists each flagged table's record id, `source_file`, `rows`, and `cells`.
 - **Near-duplicate flag (`duplicate_tables`):** Two table records, or two mapping records, in the
   same job are flagged as a pair when their sheet headers are equal, their total row counts differ by at most one row
@@ -165,8 +165,8 @@ conflicting fingerprints, and never reuses credential exclusions blindly.
 
 ### Optional local ML extra (`[local-ml]`)
 
-The base `vf-hive-ingest` install includes zero ML runtimes or model weights. Install
-`vf-hive-ingest[local-ml]` (`onnxruntime`, `tokenizers`, `huggingface-hub`, `numpy`) for CPU-only
+The `ingest` extra includes zero ML runtimes or model weights. Install
+`vf-hive[local-ml]` (`onnxruntime`, `tokenizers`, `huggingface-hub`, `numpy`) for CPU-only
 ONNX text embeddings (`BAAI/bge-small-en-v1.5`, MIT) and NLI verification
 (`MoritzLaurer/DeBERTa-v3-xsmall-mnli-fever-anli-ling-binary`, MIT, int8 ONNX), or point at
 `hive-reader` with `--reader-url`. Embeddings exist only in RAM during `plan-splits` and are
@@ -238,7 +238,7 @@ external LLMs:
   `unresolved_citation` warning.
 - **Optional NLI Audit (`--verifier auto|reader|local-ml|none`, default `auto`):**
   - `auto` uses `hive-reader` (`/v1/text/verify`) when `--reader-url` advertises `verify`, else
-    uses `vf-hive-ingest[local-ml]` only when its pinned ONNX weights are already cached locally
+    uses `vf-hive[local-ml]` only when its pinned ONNX weights are already cached locally
     (never downloading in `auto` mode), else falls back to `none`.
   - A 3-class backend (`hive-reader`) emits a blocking `nli_contradiction` on a pure record card
     when a claim's contradiction score is `>= 0.80` and its best entailment score is below `0.75`.
@@ -284,8 +284,8 @@ weights.
 
 ### The Jev key
 
-`hive-ingest` reads `HIVE_INGEST_TYPESAFE_API_KEY` from the environment and has no other source:
-it does not read `pass`, and it does **not** read `hive-serve`'s `TYPESAFE_API_KEY`. The operator's
+`hive ingest` reads `HIVE_INGEST_TYPESAFE_API_KEY` from the environment and has no other source:
+it does not read `pass`, and it does **not** read `hive serve`'s `TYPESAFE_API_KEY`. The operator's
 Hive key is sealed in SOPS, so run the command under `sops exec-env`, which sets the variable for
 that command only:
 
@@ -299,21 +299,21 @@ in memory only, is never printed or logged, and an error that echoes it is redac
 
 ## API specifications
 
-`hive-apispec` (`vf-hive-apispec`) deterministically converts
+`hive apispec` (in the base `vf-hive` install) deterministically converts
 OpenAPI 3, JSON Schema, XSD, WSDL, and Postman collections into `dbobject` records with zero model
-calls and no `config.py`. Run `hiveapispec <command> --help` for full details.
+calls and no `config.py`. Run `hive apispec <command> --help` for full details.
 
 ```bash
-hiveapispec build --src <specs-dir> --out <concepts>/<product> --product <product> \
+hive apispec build --src <specs-dir> --out <concepts>/<product> --product <product> \
   --id-prefix <product> [--plugin <rules.py>]
-hiveapispec check --src <specs-dir> --out <concepts>/<product> [--plugin <rules.py>]
+hive apispec check --src <specs-dir> --out <concepts>/<product> [--plugin <rules.py>]
 ```
 
 - **Layout:** `--out` is the parent of `db/`, and `--id-prefix` is its id below `concepts/`. Use
   `--out concepts/<product> --id-prefix <product>` so `find_db_objects` finds the manifest and
   `get_card` loads the ids. The default prefix `<product>/api` gives ids that resolve to no file.
-  `hiveapispec` replaces `db/` whole and refuses one it did not write, so use this layout for an
-  API-only product, not one that also holds `hivedbparse` output.
+  `hive apispec` replaces `db/` whole and refuses one it did not write, so use this layout for an
+  API-only product, not one that also holds `hive dbparse` output.
 - **Strict round-trip gate:** `build` and `check` verify every parsed operation, schema, and key
   round-trips cleanly; any unparsed item or residual key fails the run.
 - **Credential scrubbing:** Removes credentials from auth blocks/headers and masks secrets in text.
@@ -321,16 +321,16 @@ hiveapispec check --src <specs-dir> --out <concepts>/<product> [--plugin <rules.
 
 ## Database schemas
 
-`hive-dbparse` (`vf-hive-dbparse`) deterministically converts Oracle/DB2 DDL trees or MySQL
-`information_schema.COLUMNS` `.xlsx` workbooks into OKF `dbobject` cards plus a manifest, with
-zero model calls and no `config.py`. Run `hivedbparse --help` for full details.
+`hive dbparse` (`pip install "vf-hive[dbparse]"`) deterministically converts Oracle/DB2 DDL
+trees or MySQL `information_schema.COLUMNS` `.xlsx` workbooks into OKF `dbobject` cards plus a
+manifest, with zero model calls and no `config.py`. Run `hive dbparse --help` for full details.
 
 ```bash
 # Oracle / DB2 DDL tree
-hivedbparse --src <ddl-root> --out <concepts>/<product>/db --product <product> [--limit-modules N]
+hive dbparse --src <ddl-root> --out <concepts>/<product>/db --product <product> [--limit-modules N]
 
 # MySQL information_schema.COLUMNS workbook
-hivedbparse --info-schema <columns.xlsx> --out <concepts>/<product>/db \
+hive dbparse --info-schema <columns.xlsx> --out <concepts>/<product>/db \
   --product <product> [--snapshot LABEL]
 ```
 
@@ -339,5 +339,5 @@ hivedbparse --info-schema <columns.xlsx> --out <concepts>/<product>/db \
 - **System schema filtering:** `--info-schema` skips MySQL system schemas (`mysql`,
   `information_schema`, `performance_schema`, `sys`) automatically and stamps optional
   `--snapshot` labels.
-- **Placement:** Write output under `concepts/<product>/db/` so `hive-serve` indexes it in the
+- **Placement:** Write output under `concepts/<product>/db/` so `hive serve` indexes it in the
   on-demand `find_db_objects` tier rather than the concept browse list.

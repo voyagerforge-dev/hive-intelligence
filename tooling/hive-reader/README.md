@@ -1,12 +1,12 @@
 # hive-reader
 
 `hive-reader` is a self-hosted HTTP service that reads documents and pictures for
-[`hive-ingest`](../../docs/reference/hive-ingest.md) (`--reader-url`). It runs beside
+[`hive ingest`](../../docs/reference/hive-ingest.md) (`--reader-url`). It runs beside
 `docling-serve` and exposes one versioned API for document conversion, picture classification,
 layout detection, table extraction, and text-position reading.
 
 This service runs from its container image rather than as a PyPI package so heavy GPU libraries
-(PyTorch, Transformers, vLLM) stay out of `vf-hive-ingest` and `vf-hive-serve`.
+(PyTorch, Transformers, vLLM) stay out of `vf-hive`.
 
 | Part | Model | Pinned commit | Runs |
 |---|---|---|---|
@@ -118,11 +118,11 @@ You need Docker with the NVIDIA Container Toolkit on a Linux host with a CUDA GP
    docker compose up -d
    curl http://127.0.0.1:5002/capabilities
    ```
-5. Point `hive-ingest` at the service with `--reader-url http://127.0.0.1:5002`.
+5. Point `hive ingest` at the service with `--reader-url http://127.0.0.1:5002`.
 
 To require an API key, write the key to `./secrets/api-key` (readable by container UID 1001, for
 example mode `0444`), recreate the container with `docker compose up -d --force-recreate`, and
-pass `--reader-api-key-file` to `hive-ingest`.
+pass `--reader-api-key-file` to `hive ingest`.
 
 To update a model, update its commit hash in `hive_reader/models.py`, rebuild the image, and run
 `docker compose run --rm hive-reader fetch-models` before restarting.

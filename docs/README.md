@@ -20,31 +20,31 @@ than repeating them.
 1. [Getting started](guides/getting-started.md) - Try `TOOL_PROFILE=retrieval` without Docker,
    then add Postgres, connect MCP, and inspect a correction overlay.
 2. [Building a corpus](guides/building-a-corpus.md) - Run a Seed run and Grow runs with
-   `hive-ingest`, `hive-reader`, `plan-splits`, `hivegen-citation-lint`, schema/API parsers, and
+   `hive ingest`, `hive-reader`, `plan-splits`, `hive cards citation-lint`, schema/API parsers, and
    Hive App review.
-3. [Serving cards](guides/serving-cards.md) - Deploy `hive-serve` with `CONCEPTS_DIR`,
+3. [Serving cards](guides/serving-cards.md) - Deploy `hive serve` with `CONCEPTS_DIR`,
    `RECORDS_DIR`, `ASSETS_DIR`, client isolation, trust boundaries, and Prometheus alerts.
 4. [Evaluating a corpus](guides/evaluating-a-corpus.md) - Measure retrieval with single-turn
-   `run_eval` and multi-turn raw-source `hiveserve eval-deep`.
+   `run_eval` and multi-turn raw-source `hive eval-deep`.
 5. [Calibrating the semantic layer](guides/calibrating-the-semantic-layer.md) - Record and replay
-   judgments with `hiveserve.calibrate` before enabling a System One model.
+   judgments with `hive.serve.calibrate` before enabling a System One model.
 
 ### 3. Look up CLI, MCP, and configuration
 
-- [Configuration](reference/configuration.md) - Environment variables per active package and the
+- [Configuration](reference/configuration.md) - Environment variables for each job and the
   corpus-path rules.
-- [hive-ingest](reference/hive-ingest.md) - CLI subcommands, MCP tools, safety rules, escalation
-  ladder, plus `hive-apispec` and `hive-dbparse`.
+- [hive ingest](reference/hive-ingest.md) - CLI subcommands, MCP tools, safety rules, escalation
+  ladder, plus `hive apispec` and `hive dbparse`.
 - [hive-reader](../tooling/hive-reader/README.md) - Self-hosted GPU container for document and
   picture reading.
-- [hive-serve](reference/hive-serve.md) - REST routes, MCP tools, resolver rules, records, visual
+- [hive serve](reference/hive-serve.md) - REST routes, MCP tools, resolver rules, records, visual
   assets, search, and System One contract.
-- [hive-app](reference/hive-app.md) - Web UI, CLI commands, OAuth MCP connector, review workflow,
+- [hive app](reference/hive-app.md) - Web UI, CLI commands, OAuth MCP connector, review workflow,
   and encrypted backups.
-- [hive-gen](reference/hive-gen.md) - Active `hivegen-*` console scripts, card/link validation,
-  `exact_index`, and `hivegen-citation-lint`.
-- [Deprecated packages](deprecated.md) - Legacy notes and replacements for `hive-prep`,
-  `hive-author`, `hive-zendesk`, and deprecated `hive-gen` model stages.
+- [hive-gen](reference/hive-gen.md) - The `hive cards` and `hive index` commands, card and link
+  validation, and `exact_index`.
+- [Deprecated packages](deprecated.md) - The old `vf-hive-*` names, and replacements for
+  `hive-prep`, `hive-author`, `hive-zendesk`, and the deprecated `hive-gen` model stages.
 
 ### 4. Maintain and contribute
 
@@ -52,8 +52,8 @@ than repeating them.
   Trusted Publishing, and consumer pinning.
 - [Diagram style](reference/diagram-style.md) - Mermaid house style, width rules, and checker
   scripts.
-- [Skills](../skills/README.md) - Assistant procedures that sit on top of `hive-serve` and
-  `hive-app`.
+- [Skills](../skills/README.md) - Assistant procedures that sit on top of `hive serve` and
+  `hive app`.
 
 ## OKF and Hive
 

@@ -370,6 +370,14 @@ def test_version_pins_stale_pin_flagged(checker, tmp_path):
     assert any("0.6.0" in p and "pin" in p for p in problems)
 
 
+def test_version_pins_stale_pin_with_extras_flagged(checker, tmp_path):
+    """One distribution with extras is pinned as `vf-hive[...]==`, which must not slip past."""
+    _write(tmp_path, {"probe.md": 'pip install "vf-hive[serve,app]==0.6.0"\n'})
+    checker.SCANNED_MD = [tmp_path / "probe.md"]
+    problems = checker.check_version_pins([], "0.7.0")
+    assert any("0.6.0" in p and "pin" in p for p in problems)
+
+
 def test_version_pins_historical_prose_ok(checker, tmp_path):
     """Historical prose mentioning a past version is not an install pin."""
     _write(tmp_path, {"probe.md": "At 0.6.0 this package had another name.\n"})
@@ -378,80 +386,85 @@ def test_version_pins_historical_prose_ok(checker, tmp_path):
 
 
 # --- Released set -----------------------------------------------------------
+# The intent of each: the release is one distribution `vf-hive` beside `vf-hive-prep`, plus the
+# last release of each old name under `oldnames/`, and the docs and issue forms say so.
+
+RELEASED = ["hive", "hive-prep", "hive-serve"]
 
 
-def test_released_set_readme_missing_install_flagged(checker, tmp_path):
-    """A released package that the README package table stops advertising is caught."""
-    packages = ["hive-author", "hive-gen", "hive-prep"]
-    forms = "vf-hive-author\nvf-hive-gen\nvf-hive-prep\n"
-    _write(
-        tmp_path,
-        {
-            "README.md": "pip install vf-hive-gen\npip install vf-hive-prep\n",
-            ".github/ISSUE_TEMPLATE/bug_report.yml": forms,
-            ".github/ISSUE_TEMPLATE/feature_request.yml": forms,
-            "tooling/hive-author/pyproject.toml": _pyproject("vf-hive-author"),
-            "tooling/hive-gen/pyproject.toml": _pyproject("vf-hive-gen"),
-            "tooling/hive-prep/pyproject.toml": _pyproject("vf-hive-prep"),
-        },
-    )
-    problems = checker.check_released_set(packages, "0.7.0")
-    assert any("pip install vf-hive-author" in p for p in problems)
+def _forms(*dists: str) -> dict[str, str]:
+    options = "".join(f"        - {dist}\n" for dist in dists)
+    return {
+        ".github/ISSUE_TEMPLATE/bug_report.yml": options,
+        ".github/ISSUE_TEMPLATE/feature_request.yml": options,
+    }
+
+
+def _tree(**changes: str) -> dict[str, str]:
+    """A release tree of RELEASED that the check passes, with `changes` by short name."""
+    files = {
+        "README.md": 'pip install "vf-hive[serve]"\npip install vf-hive-prep\n',
+        "docs/deprecated.md": "| `vf-hive-serve` | `vf-hive[serve]` |\n",
+        "pyproject.toml": _pyproject("vf-hive"),
+        "tooling/hive-prep/pyproject.toml": _pyproject("vf-hive-prep"),
+        "oldnames/hive-serve/pyproject.toml": _pyproject("vf-hive-serve"),
+        **_forms("vf-hive", "vf-hive-prep"),
+    }
+    names = {"readme": "README.md", "deprecated": "docs/deprecated.md"}
+    files.update({names[key]: text for key, text in changes.items()})
+    return files
 
 
 def test_released_set_complete_is_clean(checker, tmp_path):
-    packages = ["hive-gen", "hive-prep"]
-    forms = "vf-hive-gen\nvf-hive-prep\n"
-    _write(
-        tmp_path,
-        {
-            "README.md": "pip install vf-hive-gen\npip install vf-hive-prep\n",
-            ".github/ISSUE_TEMPLATE/bug_report.yml": forms,
-            ".github/ISSUE_TEMPLATE/feature_request.yml": forms,
-            "tooling/hive-gen/pyproject.toml": _pyproject("vf-hive-gen"),
-            "tooling/hive-prep/pyproject.toml": _pyproject("vf-hive-prep"),
-        },
-    )
-    assert checker.check_released_set(packages, "0.7.0") == []
+    _write(tmp_path, _tree())
+    assert checker.check_released_set(RELEASED, "0.7.0") == []
+
+
+def test_released_set_readme_must_advertise_the_engine_by_its_whole_name(checker, tmp_path):
+    """`pip install vf-hive-prep` is not advertising `vf-hive`."""
+    _write(tmp_path, _tree(readme="pip install vf-hive-prep\n"))
+    problems = checker.check_released_set(RELEASED, "0.7.0")
+    assert problems == ["README does not advertise `pip install vf-hive`"]
+
+
+def test_released_set_issue_form_must_offer_the_engine_by_its_whole_name(checker, tmp_path):
+    _write(tmp_path, {**_tree(), **_forms("vf-hive-prep")})
+    problems = checker.check_released_set(RELEASED, "0.7.0")
+    assert "bug_report.yml distribution dropdown is missing vf-hive" in problems
+    assert "feature_request.yml distribution dropdown is missing vf-hive" in problems
+
+
+def test_released_set_old_name_must_be_on_the_deprecated_page(checker, tmp_path):
+    _write(tmp_path, _tree(deprecated="# Deprecated packages\n"))
+    problems = checker.check_released_set(RELEASED, "0.7.0")
+    assert problems == ["docs/deprecated.md does not name the old distribution vf-hive-serve"]
+
+
+def test_released_set_flags_an_old_name_left_out_of_the_release(checker, tmp_path):
+    """A folder under oldnames/ that no release publishes would strand the people on that name."""
+    _write(tmp_path, {**_tree(), "oldnames/hive-app/pyproject.toml": _pyproject("vf-hive-app")})
+    problems = checker.check_released_set(RELEASED, "0.7.0")
+    assert any("the release set does not" in p and "hive-app" in p for p in problems)
 
 
 def test_released_set_allows_documented_standalone_container_service(checker, tmp_path):
-    packages = ["hive-gen", "hive-prep"]
-    forms = "vf-hive-gen\nvf-hive-prep\n"
-    _write(
-        tmp_path,
-        {
-            "README.md": (
-                "pip install vf-hive-gen\npip install vf-hive-prep\n"
-                "tooling/hive-reader\n"
-            ),
-            ".github/ISSUE_TEMPLATE/bug_report.yml": forms,
-            ".github/ISSUE_TEMPLATE/feature_request.yml": forms,
-            "tooling/hive-gen/pyproject.toml": _pyproject("vf-hive-gen"),
-            "tooling/hive-prep/pyproject.toml": _pyproject("vf-hive-prep"),
-            "tooling/hive-reader/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
-            "tooling/hive-reader/Dockerfile": "FROM scratch\n",
-        },
-    )
-    assert checker.check_released_set(packages, "0.7.0") == []
+    _write(tmp_path, {
+        **_tree(readme='pip install "vf-hive[serve]"\npip install vf-hive-prep\n'
+                       "tooling/hive-reader\n"),
+        "tooling/hive-reader/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
+        "tooling/hive-reader/Dockerfile": "FROM scratch\n",
+    })
+    assert checker.check_released_set(RELEASED, "0.7.0") == []
 
 
 def test_released_set_flags_standalone_service_missing_from_readme(checker, tmp_path):
-    packages = ["hive-gen"]
-    forms = "vf-hive-gen\n"
-    _write(
-        tmp_path,
-        {
-            "README.md": "pip install vf-hive-gen\n",
-            ".github/ISSUE_TEMPLATE/bug_report.yml": forms,
-            ".github/ISSUE_TEMPLATE/feature_request.yml": forms,
-            "tooling/hive-gen/pyproject.toml": _pyproject("vf-hive-gen"),
-            "tooling/hive-reader/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
-            "tooling/hive-reader/Dockerfile": "FROM scratch\n",
-        },
-    )
-    problems = checker.check_released_set(packages, "0.7.0")
-    assert any("tooling/hive-reader" in p for p in problems)
+    _write(tmp_path, {
+        **_tree(),
+        "tooling/hive-reader/pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
+        "tooling/hive-reader/Dockerfile": "FROM scratch\n",
+    })
+    problems = checker.check_released_set(RELEASED, "0.7.0")
+    assert problems == ["README does not list standalone service `tooling/hive-reader`"]
 
 
 # --- Package metadata -------------------------------------------------------
@@ -473,6 +486,12 @@ def test_package_metadata_complete_is_clean(checker, tmp_path):
         {"tooling/hive-prep/pyproject.toml": _pyproject("vf-hive-prep")},
     )
     assert checker.check_package_metadata(["hive-prep"]) == []
+
+
+def test_package_metadata_reads_the_engine_at_the_root(checker, tmp_path):
+    _write(tmp_path, {"pyproject.toml": _pyproject("vf-hive", license_files=False)})
+    problems = checker.check_package_metadata(["hive"])
+    assert any("license-files" in p for p in problems)
 
 
 # --- Env examples -----------------------------------------------------------
@@ -503,6 +522,19 @@ def test_env_examples_dotenv_is_clean(checker, tmp_path):
     assert checker.check_env_examples() == []
 
 
+def test_env_examples_under_examples_are_checked(checker, tmp_path):
+    """The env examples an operator copies live in examples/."""
+    _write(
+        tmp_path,
+        {
+            "corpus-profile.example.yaml": "profile: fixture\n",
+            "examples/serve.env.example": "CONCEPTS_DIR=/home/alice/corpus/concepts\n",
+        },
+    )
+    problems = checker.check_env_examples()
+    assert any("absolute path under a home directory" in p for p in problems)
+
+
 # --- Package README link scanning -------------------------------------------
 
 
@@ -514,6 +546,14 @@ def test_links_package_readme_broken_relative_flagged(checker, tmp_path):
     checker.SCANNED_MD = []
     problems = checker.check_links()
     assert any("tooling/hive-reader/README.md:1: broken link" in p for p in problems)
+
+
+def test_links_old_name_readme_broken_relative_flagged(checker, tmp_path):
+    """The README of a last release is what someone on the old name reads."""
+    _write(tmp_path, {"oldnames/hive-serve/README.md": "See [move](../../docs/missing.md).\n"})
+    checker.SCANNED_MD = []
+    problems = checker.check_links()
+    assert any("oldnames/hive-serve/README.md:1: broken link" in p for p in problems)
 
 
 def test_links_package_readme_broken_self_blob_and_anchor_flagged(checker, tmp_path):

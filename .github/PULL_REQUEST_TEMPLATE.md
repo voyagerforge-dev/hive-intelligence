@@ -10,8 +10,8 @@ Delete anything that does not apply rather than leaving it unticked and unexplai
 ## How it was verified
 
 <!--
-Which package, and what you ran. `cd tooling/<package> && uv sync --extra dev && uv run pytest -q`
-is the usual answer. For a documentation change, say that you ran the commands you wrote down.
+What you ran. `uv sync --extra dev && uv run pytest -q` at the repository root is the usual
+answer, or the same under `tooling/hive-prep`. For a documentation change, say that you ran the commands you wrote down.
 -->
 
 ## Checklist
@@ -19,13 +19,13 @@ is the usual answer. For a documentation change, say that you ran the commands y
 - [ ] **One concern.** A fix and a refactor in one branch is two reviews wearing a trenchcoat.
 - [ ] **A test that fails without this change**, for a bug fix. That test is the evidence the real
       cause was found rather than a plausible one.
-- [ ] `ruff check .` passes from the package directory, with ruff from the range CI pins
-      (`ruff>=0.16,<0.17`), not the much lower floor in the package's dev extra.
+- [ ] `ruff check .` passes from the repository root, with ruff from the range CI pins
+      (`ruff>=0.16,<0.17`), not the much lower floor in the dev extra.
 - [ ] **No version bump.** The released distributions ship as one engine at one version, and
       `tools/set-release-version.sh` writes it everywhere. Changing a version by hand
-      desynchronises the lockfiles and the build refuses it.
-- [ ] **No corpus path, host, address or client name** is introduced anywhere, including in a
-      `.env.example` or a test fixture.
+      desynchronises the lockfile and the build refuses it.
+- [ ] **No corpus path, host, address or client name** is introduced anywhere, including in an
+      env example or a test fixture.
 - [ ] **Documentation updated in this pull request** if behaviour or a setting changed.
       [docs/reference/configuration.md](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/reference/configuration.md) is where
       settings are described.

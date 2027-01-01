@@ -1,9 +1,9 @@
 # Serving cards
 
-`hive-serve` serves one corpus through two doors: REST and MCP. By default it makes zero model
+`hive serve` serves one corpus through two doors: REST and MCP. By default it makes zero model
 calls, holds no Git write credential, and does not authenticate callers itself.
 
-## Running `hive-serve`
+## Running `hive serve`
 
 ```bash
 CONCEPTS_DIR=/path/to/corpus/concepts \
@@ -11,7 +11,7 @@ CLIENTS_DIR=/path/to/corpus/clients \
 RECORDS_DIR=/path/to/corpus/records \
 ASSETS_DIR=/path/to/external-assets \
 LEDGER_DSN=postgresql://user:password@host:5432/hive_ledger \
-uv run hiveserve serve --http     # or --stdio for direct MCP clients
+uv run --extra serve hive serve --http     # or --stdio for direct MCP clients
 ```
 
 - `CONCEPTS_DIR` is **required** and has no default; startup fails if it is empty or missing.
@@ -27,9 +27,9 @@ See [Configuration](../reference/configuration.md#hive-serve) for all settings.
 
 ## Deployment topology
 
-A deployment lives in your own repository beside your corpus. Copy `tooling/hive-serve/deploy/compose.example.yml` and
-`tooling/hive-serve/.env.example` into it, mount your corpus read-only, and build from source or
-pin `vf-hive-serve==0.12.0` from PyPI. See [Configuration](../reference/configuration.md#hive-serve)
+A deployment lives in your own repository beside your corpus. Copy `deploy/serve/compose.example.yml` and
+`examples/serve.env.example` into it, mount your corpus read-only, and build from source or pin
+`vf-hive[serve]` from PyPI at a release after 0.12.0. See [Configuration](../reference/configuration.md#hive-serve)
 for each setting.
 
 ```mermaid
@@ -54,10 +54,10 @@ config:
     width: 120
 ---
 flowchart TB
-    accTitle: What a hive-serve deployment runs
-    accDescr: Agent clients reach hive-serve through an authenticating proxy that strips and sets IDENTITY_HEADER. hive-serve reads the mounted corpus, records, and external assets, and stores ledger state in Postgres.
+    accTitle: What a hive serve deployment runs
+    accDescr: Agent clients reach hive serve through an authenticating proxy that strips and sets IDENTITY_HEADER. hive serve reads the mounted corpus, records, and external assets, and stores ledger state in Postgres.
     agents(["Agent clients<br/>MCP or REST"]) --> proxy["Authenticating proxy<br/>terminates TLS · sets IDENTITY_HEADER"]
-    proxy --> svc["hive-serve :8000<br/>loopback · no LLM default"]
+    proxy --> svc["hive serve :8000<br/>loopback · no LLM default"]
     corpus[("Git corpus mount · read-only<br/>concepts/ · clients/ · records/")] --> svc
     assets[("External assets mount · read-only<br/>ASSETS_DIR")] --> svc
     svc <-->|"objectives · memory"| db[("Postgres<br/>LEDGER_DSN")]
@@ -77,7 +77,7 @@ container keeps the old inode and serves stale content until restarted.
 
 ## Identity, and what it is not
 
-`hive-serve` trusts `IDENTITY_HEADER` (default `x-forwarded-email`); it does **not** verify
+`hive serve` trusts `IDENTITY_HEADER` (default `x-forwarded-email`); it does **not** verify
 signatures, tokens, or sessions.
 
 - **Ledger ownership only:** `IDENTITY_HEADER` sets the owner for Postgres work-ledger and
@@ -86,7 +86,7 @@ signatures, tokens, or sessions.
   There is no per-client authorization or multi-tenant isolation inside one corpus. Keep
   confidential client material out of shared `concepts/`. If clients need cryptographic or access
   separation, run separate corpora with separate access controls.
-- **Authenticating proxy required:** Anything that reaches `hive-serve`'s port can spoof
+- **Authenticating proxy required:** Anything that reaches `hive serve`'s port can spoof
   `IDENTITY_HEADER`. Keep `HOST=127.0.0.1` unless an authenticating proxy terminates TLS, strips
   any inbound `IDENTITY_HEADER`, and sets the verified value itself.
 
@@ -145,10 +145,10 @@ flowchart LR
 
 ## A remote connector
 
-When exposing `hiveserve serve --http` at `/mcp` for a cloud assistant connector, enforce three
+When exposing `hive serve --http` at `/mcp` for a cloud assistant connector, enforce three
 controls:
 
-1. **Terminate TLS in front** (`hive-serve` speaks plain HTTP).
+1. **Terminate TLS in front** (`hive serve` speaks plain HTTP).
 2. **Authenticate callers at the proxy**, stripping inbound copies of `IDENTITY_HEADER`.
 3. **Choose `TOOL_PROFILE` deliberately:** Set `TOOL_PROFILE=retrieval` for read-only connectors.
    It registers only the 8 retrieval tools, opens no Postgres connection, and requires no
@@ -164,7 +164,7 @@ objectives and personal memories vanish without database backups. Schedule autom
 
 ## Metrics and alerts
 
-`hive-serve` exposes Prometheus metrics at `GET /metrics` with no authentication; keep it internal
+`hive serve` exposes Prometheus metrics at `GET /metrics` with no authentication; keep it internal
 to your monitoring network. Metrics deliberately carry **no `client` label** and record no
 per-card or per-user access counts.
 

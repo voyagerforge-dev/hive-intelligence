@@ -1,8 +1,8 @@
-# hive-app
+# hive app
 
 Web UI and OAuth MCP connector for filing drafts and corrections, running multi-level human review,
 sending daily reviewer digests, taking encrypted database backups, and publishing approved cards
-to Git. Package `hiveapp`, distribution `vf-hive-app`.
+to Git. Package `hive.app`, installed with `pip install "vf-hive[app]"`.
 
 Hive App is the **only supported write and review route** for a Hive corpus. It stores drafts and
 approvals in Postgres and does not mount a corpus or call an LLM. For configuration variables, see
@@ -12,11 +12,11 @@ approvals in Postgres and does not mount a corpus or call an LLM. For configurat
 
 | Command | Purpose |
 |---|---|
-| `hiveapp init-db --runtime-role <role>` | Initialize or migrate the `hive_app` Postgres schema using the schema-owner DSN; re-run before upgrading |
-| `hiveapp serve [--host 127.0.0.1] [--port 8000]` | Run the web app and `/mcp` connector behind a TLS reverse proxy using the unprivileged runtime DSN |
-| `hiveapp send-digests` | Send eligible weekday email digests once; schedule every 15 minutes (`*/15 * * * *`) when SMTP is configured |
-| `hiveapp backup` | Write a Fernet-encrypted `pg_dump` snapshot (`hive-app-*.dump.fernet`) into `HIVE_APP_BACKUP_DIR` |
-| `hiveapp restore <snapshot-file>` | Validate and restore an encrypted snapshot into an empty database in one transaction |
+| `hive app init-db --runtime-role <role>` | Initialize or migrate the `hive_app` Postgres schema using the schema-owner DSN; re-run before upgrading |
+| `hive app serve [--host 127.0.0.1] [--port 8000]` | Run the web app and `/mcp` connector behind a TLS reverse proxy using the unprivileged runtime DSN |
+| `hive app send-digests` | Send eligible weekday email digests once; schedule every 15 minutes (`*/15 * * * *`) when SMTP is configured |
+| `hive app backup` | Write a Fernet-encrypted `pg_dump` snapshot (`hive-app-*.dump.fernet`) into `HIVE_APP_BACKUP_DIR` |
+| `hive app restore <snapshot-file>` | Validate and restore an encrypted snapshot into an empty database in one transaction |
 
 `GET /healthz` returns `200` when the `hive_app` schema is reachable under the runtime role, or
 `503` otherwise. It does not call the OIDC provider.
@@ -43,11 +43,11 @@ Connect assistants to the Streamable HTTP MCP endpoint at `/mcp`. The connector 
 [review skill](../../skills/review/SKILL.md) over MCP as `skill://contribute/SKILL.md` and
 `skill://review/SKILL.md`, with the Skills extension (`io.modelcontextprotocol/skills`). An
 assistant that supports it, such as Claude, loads a skill only when a person drafts or reviews.
-The wheel carries its own copies in `hiveapp/assistant_skills/`, and a test keeps them byte-identical
+The wheel carries its own copies in `hive/app/assistant_skills/`, and a test keeps them byte-identical
 to `skills/`.
 
 Every session also receives short MCP `instructions`
-([`connector-instructions.md`](../../tooling/hive-app/hiveapp/connector-instructions.md)). They name
+([`connector-instructions.md`](../../src/hive/app/connector-instructions.md)). They name
 both skills, give the card's types and front matter, and keep the filing and review rules, so an
 assistant without Skills support still files only after a yes and decides only on the reviewer's word.
 
@@ -145,7 +145,7 @@ Paste this prompt into a scheduled conversation. The run should list your work, 
 
 ### Daily email digest fallback
 
-When SMTP is configured (`HIVE_APP_SMTP_*` and `HIVE_APP_DIGEST_TIMEZONE`), `hiveapp send-digests`
+When SMTP is configured (`HIVE_APP_SMTP_*` and `HIVE_APP_DIGEST_TIMEZONE`), `hive app send-digests`
 sends weekday summaries (counts and project names only, never card text, with one-click
 `List-Unsubscribe`) when tasks wait and the reviewer's assistant has not polled recently. Overview
 alarms if `send-digests` has not run for 24 hours.
@@ -171,9 +171,9 @@ Published paths follow card type:
 
 ## Backup and restore
 
-Schedule `hiveapp backup` nightly (for example `0 2 * * *` UTC) using a dedicated database role
+Schedule `hive app backup` nightly (for example `0 2 * * *` UTC) using a dedicated database role
 with schema usage, table/sequence reads, and `BYPASSRLS` (never give this role or
-`HIVE_APP_BACKUP_KEY` to `hiveapp serve`).
+`HIVE_APP_BACKUP_KEY` to `hive app serve`).
 
 1. Ensure `pg_dump` and `pg_restore` (matching your Postgres major version) are on `PATH`.
 2. Generate a dedicated Fernet key for `HIVE_APP_BACKUP_KEY` and store it in your secret manager
@@ -182,6 +182,6 @@ with schema usage, table/sequence reads, and `BYPASSRLS` (never give this role o
    only). Overview raises an alarm when no completed copy is newer than 26 hours.
 4. To restore, create an **empty** database and recreate the runtime role (do **not** run
    `init-db` first), set `HIVE_APP_DATABASE_DSN` to the target owner, supply the matching
-   `HIVE_APP_BACKUP_KEY`, and run `hiveapp restore /path/to/hive-app-*.dump.fernet`.
+   `HIVE_APP_BACKUP_KEY`, and run `hive app restore /path/to/hive-app-*.dump.fernet`.
 
 Verify `/healthz` and reconcile pending email/publication jobs before reopening traffic.

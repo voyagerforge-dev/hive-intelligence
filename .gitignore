@@ -3,11 +3,18 @@ __pycache__/
 .venv/
 .pytest_cache/
 
-# Per-package licence copies. The sources of truth are ./LICENSE and ./NOTICE at the root;
+# A `hive` command run from the repository root reads .env there and writes beside it.
+.env
+.data/
+.eval/
+
+# Per-distribution licence copies. The sources of truth are ./LICENSE and ./NOTICE at the root;
 # these are copied in by tools/sync-licence.sh because build backends cannot follow symlinks
 # out of the package directory and packaging must not silently drop the licence.
 tooling/*/LICENSE
 tooling/*/NOTICE
+oldnames/*/LICENSE
+oldnames/*/NOTICE
 
 # Release artefacts. `uv build` self-ignores its out-dir, but the rule belongs here too.
 /dist/

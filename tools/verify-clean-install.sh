@@ -14,7 +14,7 @@
 #     rather than take it on trust
 #   - read-only mounts and nothing else: the artefacts, the proof scripts, and an OKF card
 #     corpus, which is data a consumer supplies
-#   - a real Postgres container for the ledger, because hive-serve has no file fallback
+#   - a real Postgres container for the ledger, because `hive serve` has no file fallback
 #
 # Third-party dependencies come from public PyPI, which needs no credential. Where the
 # vf-* distributions themselves came from is not taken on trust: pip's own `--report` records
@@ -29,9 +29,9 @@
 #
 # The second only works after a version has published the WHOLE current set, and it is the claim
 # that actually matters to a consumer: nothing local, nothing mounted, just
-# `pip install vf-hive-serve==X`. A version cut before a distribution joined the set does not
-# satisfy it - `vf-hive-author` was added for 0.7.0, so 0.6.0 and earlier cannot be checked this
-# way. Either way the run reads pip's own install report and prints the URL each distribution
+# `pip install "vf-hive[serve]==X"`. A version cut before a distribution joined the set does not
+# satisfy it - `vf-hive` is first published after 0.12.0, so 0.12.0 and earlier cannot be checked this way.
+# Either way the run reads pip's own install report and prints the URL each distribution
 # came from, so the proof does not rest on what the script meant to do.
 set -euo pipefail
 
@@ -44,7 +44,7 @@ case "${1:-}" in
   "") ;;
   *) echo "usage: $0 [--from-pypi]" >&2; exit 2 ;;
 esac
-corpus="${CORPUS:-$root/tooling/hive-serve/tests/fixtures/corpus}"
+corpus="${CORPUS:-$root/tests/serve/fixtures/corpus}"
 net=hive-clean-proof
 db=hive-clean-proof-db
 
@@ -53,7 +53,7 @@ for c in podman docker; do command -v "$c" >/dev/null && { runtime="$c"; break; 
 [ -n "$runtime" ] || { echo "error: podman or docker is required" >&2; exit 1; }
 [ -d "$corpus/concepts" ] || { echo "error: no OKF corpus at $corpus (set CORPUS=)" >&2; exit 1; }
 
-version="$(grep -m1 '^version = "' "$root/tooling/hive-gen/pyproject.toml" | sed -E 's|^version = "(.*)"$|\1|')"
+version="$(grep -m1 '^version = "' "$root/pyproject.toml" | sed -E 's|^version = "(.*)"$|\1|')"
 if [ "$source_mode" = pypi ]; then
   echo "==> installing $version from PyPI; nothing local is built or mounted"
 else
@@ -69,7 +69,7 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-echo "==> a real Postgres for the ledger (hive-serve has no file fallback, on purpose)"
+echo "==> a real Postgres for the ledger (hive serve has no file fallback, on purpose)"
 $runtime network create "$net" >/dev/null
 $runtime run -d --rm --name "$db" --network "$net" \
   -e POSTGRES_PASSWORD=proof -e POSTGRES_USER=hive -e POSTGRES_DB=hive_ledger \

@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Path-to-package classifier for the CI package matrix.
 
-Single authority for which ``tooling/`` packages the CI matrix runs.
+Single authority for which packages the CI matrix runs: the engine, named ``.`` because its
+``pyproject.toml`` is at the repository root, and each package under ``tooling/``.
 ``.github/workflows/ci.yml`` invokes this script; tests import the same
 functions. Do not restate the path rules in the workflow YAML.
 
 PR mode (changed paths on stdin or as args):
+  - any file of the engine's folders selects the engine: a page template, a data file or an
+    example env file that a test reads can break it as source can
   - package-local CI-relevant paths (source, tests, pyproject, Dockerfile, uv.lock)
     select exactly that package directory
-  - the workflow file, or other CI-relevant paths outside any package root, select
-    every discovered package (shared CI / build inputs)
+  - the workflow file, or other CI-relevant paths outside these, select every discovered
+    package (shared CI / build inputs)
   - unrelated paths select nothing (empty matrix; ci-ok still reports)
 
 Push-to-main mode (``--all``): every discovered package, no path filter.
@@ -23,12 +26,15 @@ import sys
 from pathlib import Path
 
 # Relative package dir as used for matrix.svc / working-directory.
-_PACKAGE_DIR_RE = re.compile(r"^[a-z][a-z0-9/-]{1,127}$")
+_PACKAGE_DIR_RE = re.compile(r"^(?:\.|[a-z][a-z0-9/-]{1,127})$")
+
+ENGINE = "."
+_ENGINE_FOLDERS = ("src/", "tests/", "scripts/", "deploy/", "examples/", "oldnames/")
 
 # CI-relevant under a package root (and, outside one, as shared full-matrix inputs).
 # uv.lock is intentional: dependabot / lock-only dependency PRs must select the package.
 _RELEVANT_RE = re.compile(
-    r"(?:\.py$|/tests/|/pyproject\.toml$|(?:^|/)Dockerfile$|(?:^|/)uv\.lock$|(?:^|/)requirements-test\.txt$)"
+    r"(?:\.py$|/tests/|(?:^|/)pyproject\.toml$|(?:^|/)Dockerfile$|(?:^|/)uv\.lock$|(?:^|/)requirements-test\.txt$)"
 )
 
 _FULL_MATRIX_PATHS = frozenset(
@@ -47,12 +53,9 @@ def normalize_path(path: str) -> str:
 
 
 def discover_packages(repo_root: Path) -> list[str]:
-    """Sorted relative dirs under ``tooling/`` that hold a ``pyproject.toml``."""
-    tooling = repo_root / "tooling"
-    if not tooling.is_dir():
-        return []
-    found: list[str] = []
-    for pyproject in sorted(tooling.glob("*/pyproject.toml")):
+    """The engine, then the sorted dirs under ``tooling/`` that hold a ``pyproject.toml``."""
+    found = [ENGINE] if (repo_root / "pyproject.toml").is_file() else []
+    for pyproject in sorted((repo_root / "tooling").glob("*/pyproject.toml")):
         rel = pyproject.parent.relative_to(repo_root).as_posix()
         if _PACKAGE_DIR_RE.match(rel):
             found.append(rel)
@@ -95,6 +98,10 @@ def classify_changed_paths(
         if path in _FULL_MATRIX_PATHS:
             full = True
             break
+
+        if path.startswith(_ENGINE_FOLDERS) and ENGINE in packages:
+            selected.add(ENGINE)
+            continue
 
         pkg = package_for_path(path, packages)
         if pkg is not None:

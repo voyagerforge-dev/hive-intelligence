@@ -11,10 +11,7 @@ import sys
 
 from hiveprep.cli import cli
 
-EXPECTED_WARNING = (
-    "hive-prep is deprecated and will be removed in a later release. "
-    "Use hive-ingest instead."
-)
+from .test_deprecation import EXPECTED_WARNING
 
 PLAN = """\
 scope: demo

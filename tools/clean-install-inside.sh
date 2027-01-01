@@ -47,14 +47,19 @@ python /proof/index_probe.py
   exit 1; }
 read -ra released <<<"$RELEASED_PACKAGES"
 
+extras='serve,app,ingest,dbparse,r2'
 if [ "${INSTALL_SOURCE:-artefacts}" = "pypi" ]; then
-  PKGS=""
-  for pkg in "${released[@]}"; do PKGS="${PKGS:+$PKGS }vf-$pkg==${ENGINE_VERSION}"; done
+  # The old names alone would bring most extras with them; naming them keeps this install whole
+  # after the old names are no longer released.
+  pkgs=("vf-hive[$extras]==${ENGINE_VERSION}")
+  for pkg in "${released[@]}"; do
+    [ "$pkg" = hive ] || pkgs+=("vf-$pkg==${ENGINE_VERSION}")
+  done
+  light="vf-hive[serve]==${ENGINE_VERSION}"
   say "3. install them FROM PYPI, the way a consumer would"
   echo "  nothing is mounted at /artefacts: this container holds no local copy of them"
-  echo "\$ pip install $PKGS"
-  # shellcheck disable=SC2086
-  pip install --quiet --report /tmp/report.json $PKGS
+  echo "\$ pip install ${pkgs[*]}"
+  pip install --quiet --report /tmp/report.json "${pkgs[@]}"
   expect_scheme="https"
 else
   # The mounted wheel FILES, not `vf-name==version` requirements: a name and a version are
@@ -63,17 +68,19 @@ else
   # than the built one. A file path has one candidate. The filenames are the ones
   # tools/build-release.sh verifies it wrote, so a mount holding some other version fails
   # here rather than being installed. Third-party dependencies still come from PyPI.
-  PKGS=""
+  pkgs=()
   for pkg in "${released[@]}"; do
-    PKGS="${PKGS:+$PKGS }/artefacts/vf_${pkg//-/_}-${ENGINE_VERSION}-py3-none-any.whl"
+    wheel="/artefacts/vf_${pkg//-/_}-${ENGINE_VERSION}-py3-none-any.whl"
+    [ "$pkg" != hive ] || wheel="${wheel}[$extras]"
+    pkgs+=("$wheel")
   done
+  light="/artefacts/vf_hive-${ENGINE_VERSION}-py3-none-any.whl[serve]"
   say "3. install them, from the mounted artefacts"
   echo "\$ ls /artefacts"
   ls /artefacts
   echo
-  echo "\$ pip install $PKGS"
-  # shellcheck disable=SC2086
-  pip install --quiet --report /tmp/report.json $PKGS
+  echo "\$ pip install ${pkgs[*]}"
+  pip install --quiet --report /tmp/report.json "${pkgs[@]}"
   expect_scheme="file"
 fi
 pip list 2>/dev/null | grep -E '^vf-hive'
@@ -89,10 +96,29 @@ say "4. run them"
 cd /tmp && python /proof/smoke-installed.py --expect-version "${ENGINE_VERSION}" \
   --corpus /corpus --verdict-out /tmp/verdict.txt
 
-say "5. hive-serve over HTTP, against the real Postgres ledger"
+say "5. a search server: the serve extra alone, in its own environment"
+python -m venv /tmp/light
+echo "\$ /tmp/light/bin/pip install $light"
+/tmp/light/bin/pip install --quiet "$light"
+installed="$(/tmp/light/bin/pip list --format=freeze 2>/dev/null)"
+printf '%s\n' "$installed" | sed 's/^/  /'
+# The parsers of the ingest, database and card jobs, and hive-prep's AGPL PDF library.
+unwanted="$(printf '%s\n' "$installed" | grep -iE \
+  '^(boto3|docling|lxml|msoffcrypto-tool|olefile|openpyxl|pillow|pymupdf|pypdf|sqlglot)==' || true)"
+[ -z "$unwanted" ] || {
+  echo "error: a search server install brought packages that only another job needs:" >&2
+  printf '%s\n' "$unwanted" | sed 's/^/  /' >&2
+  exit 1; }
+cryptography="$(printf '%s\n' "$installed" | sed -nE 's/^cryptography==//p')"
+[ -n "$cryptography" ] && [ "${cryptography%%.*}" -ge 50 ] || {
+  echo "error: cryptography '$cryptography' is missing or older than 50.0.0 (GHSA-g6cj-pr64-35w5)" >&2
+  exit 1; }
+echo "  no parser of another job, and cryptography $cryptography"
+
+say "6. that search server over HTTP, against the real Postgres ledger"
 export CONCEPTS_DIR=/corpus/concepts CLIENTS_DIR=/corpus/clients HOST=127.0.0.1 PORT=8000
-echo "\$ CONCEPTS_DIR=$CONCEPTS_DIR LEDGER_DSN=postgresql://hive:***@${LEDGER_DSN#*@} hiveserve serve --http &"
-hiveserve serve --http >/tmp/serve.log 2>&1 &
+echo "\$ CONCEPTS_DIR=$CONCEPTS_DIR LEDGER_DSN=postgresql://hive:***@${LEDGER_DSN#*@} /tmp/light/bin/hive serve --http &"
+/tmp/light/bin/hive serve --http >/tmp/serve.log 2>&1 &
 serve_pid=$!
 ready=""
 for _ in $(seq 1 60); do
@@ -111,7 +137,7 @@ PY
 done
 if [ -z "$ready" ]; then
   kill "$serve_pid" 2>/dev/null || true
-  echo "error: hive-serve never answered /healthz. Its own output is the only thing that says" >&2
+  echo "error: hive serve never answered /healthz. Its own output is the only thing that says" >&2
   echo "       why - an unreachable ledger, a rejected LEDGER_DSN, a settings refusal:" >&2
   sed 's/^/  /' /tmp/serve.log >&2
   exit 1
@@ -155,12 +181,12 @@ print(f"  POST /resolve -> {status}, bundle of {len(body['card_ids'])}: {body['c
 assert status == 200 and len(body["card_ids"]) > 1, "cross-link traversal returned nothing"
 
 # The ledger, which NOTHING above this line touches: /healthz, /concepts, /find_concepts,
-# /card and /resolve all read the corpus off disk, and hiveserve's connection factory is
+# /card and /resolve all read the corpus off disk, and the server's connection factory is
 # lazy, so every assertion so far holds just as well with no Postgres started at all. The
 # heading of this step and the line below it would then be claiming a database the run never
 # reached - the same "it looks finished" failure the rest of this proof is built to refuse.
 # hive_ledger_rows is sampled by a real `SELECT COUNT(*)` per table against the schema
-# hive-serve creates on connect, and ContentCollector SWALLOWS a failing sample and serves
+# the server creates on connect, and ContentCollector SWALLOWS a failing sample and serves
 # empty gauges rather than a 500, so the tables being named in the scrape is the evidence
 # that the connection and the queries actually happened.
 with urllib.request.urlopen("http://127.0.0.1:8000/metrics", timeout=10) as r:
@@ -174,7 +200,7 @@ assert {'hive_ledger_rows{table="memory"}', 'hive_ledger_rows{table="objective"}
 }, "no hive_ledger_rows in the scrape: the ledger was never queried, so nothing here is " \
    "evidence of a Postgres behind this server"
 
-print("\n  hive-serve answered from the corpus, over HTTP, with a Postgres ledger behind it.")
+print("\n  hive serve answered from the corpus, over HTTP, with a Postgres ledger behind it.")
 PY
 kill "$serve_pid" 2>/dev/null || true
 
