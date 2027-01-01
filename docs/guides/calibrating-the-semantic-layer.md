@@ -5,7 +5,7 @@ stays off unless `TYPESAFE_API_KEY` is set. When enabled, it asks a System One m
 shareable candidate card and reorders the deterministic candidate union by those scores using
 `SYSTEMONE_RELEVANCE_FLOOR`. That floor ships as a conservative placeholder (`0.5`).
 
-**Claim no retrieval quality for any model until `python -m hiveserve.calibrate` returns
+**Claim no retrieval quality for any model until `python -m hive.serve.calibrate` returns
 `calibrated_gain` on your own held-out questions.**
 
 ## How the relevance floor works
@@ -38,7 +38,7 @@ This harness calibrates `SYSTEMONE_RELEVANCE_FLOOR` only (with facet routing as 
 ## 1. Record judgments once
 
 ```bash
-python -m hiveserve.calibrate <qa-set> --records .data/calibration/records.jsonl
+python -m hive.serve.calibrate <qa-set> --records .data/calibration/records.jsonl
 ```
 
 `<qa-set>` is a set name under `EVAL_DIR` or a path to a `.jsonl` file. For each question, the
@@ -54,7 +54,7 @@ request (or as few as needed for wide unions).
 ## 2. Replay as often as needed (free and offline)
 
 ```bash
-python -m hiveserve.calibrate --replay .data/calibration/records.jsonl
+python -m hive.serve.calibrate --replay .data/calibration/records.jsonl
 ```
 
 Replay requires no key, no corpus, and no network calls. It reproduces the exact report and seeded
@@ -88,5 +88,5 @@ Re-calibrate whenever your corpus, model version, `SYSTEMONE_KEYWORD_LIMIT`,
   local cross-encoder stand-in), confirming one batched request per read and demonstrating that
   the `0.5` placeholder floor can leave gains unused when a model's score distribution sits lower.
 - **Jev retrieval quality:** Not calibrated in this repository. `jev-1.13.0` carries the engine's
-  built-in compatibility posture only, not a retrieval-quality guarantee. Run `hiveserve.calibrate`
+  built-in compatibility posture only, not a retrieval-quality guarantee. Run `hive.serve.calibrate`
   on your own corpus and check for `calibrated_gain` before relying on it in production.

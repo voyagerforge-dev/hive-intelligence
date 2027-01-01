@@ -37,7 +37,7 @@ Hive treats knowledge curation as version-controlled engineering work and keeps 
 
 ## Why zero serving LLM matters
 
-By default, `hive-serve` makes no model calls and holds no API key. Your assistant already has a
+By default, `hive serve` makes no model calls and holds no API key. Your assistant already has a
 reasoning model through your existing AI subscription or local setup. Hive's job is to deliver the
 exact cards, approved corrections, database schemas, and verbatim source rows that the assistant
 needs.
@@ -90,7 +90,7 @@ config:
 ---
 flowchart TB
     accTitle: Hive replaces ingestion, not retrieval
-    accDescr: Before, raw documents go through a chunker and embedder into a vector index. After, hive-ingest and human review turn documents into Git cards that feed both the existing embedder and hive-serve.
+    accDescr: Before, raw documents go through a chunker and embedder into a vector index. After, hive ingest and human review turn documents into Git cards that feed both the existing embedder and hive serve.
     subgraph before["Before · existing RAG ingestion"]
         direction TB
         b_docs(["Raw documents"]) --> chunker["Chunker"] --> b_embed["Embedder"]
@@ -98,9 +98,9 @@ flowchart TB
     end
     subgraph after["After · Hive replaces ingestion"]
         direction TB
-        a_docs(["Raw documents"]) --> ingest["hive-ingest"] --> review{{"Draft and<br/>human review"}} --> cards[("Git cards")]
+        a_docs(["Raw documents"]) --> ingest["hive ingest"] --> review{{"Draft and<br/>human review"}} --> cards[("Git cards")]
         cards --> a_embed["Embedder"] --> a_idx[("Vector index")] --> a_app(["Your app"])
-        cards --> serve["hive-serve"] --> agent(["Agent · by ID"])
+        cards --> serve["hive serve"] --> agent(["Agent · by ID"])
     end
     b_app ~~~ a_docs
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
@@ -117,7 +117,7 @@ flowchart TB
 Cards are plain Markdown files with YAML frontmatter. Each card holds one reviewed concept, so one
 file equals one clean chunk with no arbitrary token splitting. Frontmatter facets (`product`,
 `platform`, `version`) become hard metadata filters in your vector store, and you can run
-`hive-serve` beside your vector index for exact ID resolution, source records, and approved
+`hive serve` beside your vector index for exact ID resolution, source records, and approved
 correction overlays.
 
 ### Diagnose recall before buying a reranker

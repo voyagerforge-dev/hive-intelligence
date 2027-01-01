@@ -1,11 +1,11 @@
 # Evaluating a corpus
 
-`hive-serve` ships two offline evaluation harnesses. Neither runs on the live serving path.
+`hive serve` ships two offline evaluation harnesses. Neither runs on the live serving path.
 
 | Harness | Command | What it measures |
 |---|---|---|
-| Single-turn eval | `python -m hiveserve.run_eval <mode> <qa-set>` | Card recall (`progressive` vs `ceiling`), and `correct` and `grounded` verdicts against the judge's reference (see [section 1](#1-single-turn-evaluation-run_eval)) |
-| Deep multi-turn eval | `hiveserve eval-deep <scenarios.jsonl>` | Multi-turn assistant conversations over live retrieval tools graded against verbatim raw sources |
+| Single-turn eval | `python -m hive.serve.run_eval <mode> <qa-set>` | Card recall (`progressive` vs `ceiling`), and `correct` and `grounded` verdicts against the judge's reference (see [section 1](#1-single-turn-evaluation-run_eval)) |
+| Deep multi-turn eval | `hive eval-deep <scenarios.jsonl>` | Multi-turn assistant conversations over live retrieval tools graded against verbatim raw sources |
 
 Keep evaluation question sets inside your corpus repository, not in this engine repository.
 
@@ -20,7 +20,7 @@ CLIENTS_DIR=/path/to/corpus/clients \
 EVAL_DIR=/path/to/corpus/eval \
 BIFROST_BASE=https://your-gateway/v1 \
 BIFROST_API_KEY=... \
-uv run python -m hiveserve.run_eval progressive my_qa_set
+uv run --extra serve python -m hive.serve.run_eval progressive my_qa_set
 ```
 
 - **Modes:** `progressive` asks `SELECT_MODEL` to pick cards from the index before resolving;
@@ -42,10 +42,10 @@ uv run python -m hiveserve.run_eval progressive my_qa_set
   `<OKF_DATA_DIR>/eval/report-<mode>-<set>.json`, names the failing role, and exits `1`. Silent
   empty responses never count as zero scores.
 
-## 2. Multi-turn raw-source evaluation (`hiveserve eval-deep`)
+## 2. Multi-turn raw-source evaluation (`hive eval-deep`)
 
-Use `hiveserve eval-deep` (or `python -m hiveserve.deep_eval`) to run realistic multi-turn tool
-conversations over live in-process `hive-serve` retrieval tools and grade answers directly against
+Use `hive eval-deep` (or `python -m hive.serve.deep_eval`) to run realistic multi-turn tool
+conversations over live in-process `hive serve` retrieval tools and grade answers directly against
 verbatim raw source records. It detects hallucinations and surfaces `card_vs_raw_source_gaps`
 where concept cards omit important source detail.
 
@@ -66,7 +66,7 @@ export CONCEPTS_DIR=/path/to/corpus/concepts
 export RECORDS_DIR=/path/to/corpus/records
 export ANTHROPIC_API_KEY=...
 
-hiveserve eval-deep /path/to/corpus/eval/widget_deep.jsonl \
+hive eval-deep /path/to/corpus/eval/widget_deep.jsonl \
   --out ./eval-out/widget-core \
   --corpus-root /path/to/corpus \
   --max-spend 5.00 \

@@ -1,8 +1,9 @@
 # Configuration
 
-Packages with settings read them from the environment or a local `.env` file and ship a matching
-`.env.example`. Each package's `config.py` (or `hive_reader/settings.py`) is authoritative.
-`hive-dbparse` and `hive-apispec` take CLI flags only; `hive-ingest` reads only its Jev key,
+Jobs with settings read them from the environment or a local `.env` file. The commented examples
+are `examples/serve.env.example`, `examples/app.env.example` and `examples/gen.env.example`. Each
+job's `config.py` (or `hive_reader/settings.py`) is authoritative.
+`hive dbparse` and `hive apispec` take CLI flags only; `hive ingest` reads only its Jev key,
 `XDG_STATE_HOME`, and `SSL_CERT_FILE`.
 
 For deprecated package settings (`hive-prep`, `hive-author`, `hive-zendesk`, and deprecated
@@ -14,10 +15,10 @@ Several env vars keep historical names so upgrades do not silently start with de
 
 - `BIFROST_BASE` / `BIFROST_API_KEY`: any OpenAI-compatible model gateway (eval / conflict judge).
 - `OKF_DATA_DIR` / `OKF_DEFAULT_OWNER`: Hive scratch dir and default ledger owner (not OKF format).
-- `SYSTEMONE_*` settings in `hive-serve` and `hive-gen` accept legacy `JEV_*` aliases (except
+- `SYSTEMONE_*` settings in `hive serve` and `hive-gen` accept legacy `JEV_*` aliases (except
   `SYSTEMONE_CALIBRATED_MODELS` and `SYSTEMONE_BATCH_MAX_BYTES`); `SYSTEMONE_*` wins if both are set.
 
-## hive-serve
+## hive serve
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -26,11 +27,11 @@ Several env vars keep historical names so upgrades do not silently start with de
 | `RECORDS_DIR` | empty | Optional shared records (`<product>/` folders); invalid or empty tree refuses at startup |
 | `ASSETS_DIR` | empty | Optional external image dir; must be disjoint from corpus/records dirs |
 | `SKILLS_DIR` | empty | Optional corpus skills served over MCP ([Skills](hive-serve.md#skills)); empty is off, a missing dir or a skill that fails a check refuses at startup |
-| `EVAL_DIR` | empty | Labelled eval sets for `run_eval`, `eval-deep`, and `hiveserve.calibrate` |
+| `EVAL_DIR` | empty | Labelled eval sets for `run_eval`, `eval-deep`, and `hive.serve.calibrate` |
 | `LEDGER_DSN` | empty | **Required** under `TOOL_PROFILE=full`; ignored under `TOOL_PROFILE=retrieval` |
 | `OKF_DATA_DIR` | `./.data` | Scratch output for `run_eval` and `eval-deep` reports |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Loopback default; keep behind an authenticating TLS proxy |
-| `TRANSPORT` | `stdio` | `stdio` or HTTP via `hiveserve serve --http` |
+| `TRANSPORT` | `stdio` | `stdio` or HTTP via `hive serve --http` |
 | `TOOL_PROFILE` | `full` | `full` (18 tools + Postgres) or `retrieval` (8 read-only tools, no DB); invalid refuses |
 | `IDENTITY_HEADER` | `x-forwarded-email` | Trusted (not verified) header setting ledger `owner` |
 | `OKF_DEFAULT_OWNER` | `local-operator` | Ledger owner when no identity header is present |
@@ -50,7 +51,7 @@ Several env vars keep historical names so upgrades do not silently start with de
 | `SYSTEMONE_BREAKER_THRESHOLD` / `SYSTEMONE_BREAKER_COOLDOWN_S` | `5` / `30` | Circuit breaker consecutive failure cap and cool-down |
 | `SYSTEMONE_CALIBRATED_MODELS` | empty | Comma-separated model IDs declared calibrated on held-out data |
 
-`hiveserve eval-deep` additionally reads `ANTHROPIC_API_KEY` and optional `ANTHROPIC_BASE_URL`
+`hive eval-deep` additionally reads `ANTHROPIC_API_KEY` and optional `ANTHROPIC_BASE_URL`
 (default `https://api.anthropic.com`).
 
 ### `CONCEPTS_DIR` has no default
@@ -60,14 +61,14 @@ Since `0.7.0`, neither `CONCEPTS_DIR` nor `CLIENTS_DIR` defaults to a relative p
 Markdown files. `CONCEPTS_DIR` now refuses at startup when unset or not a directory, while empty
 `CLIENTS_DIR` explicitly means client memory and client records are off.
 
-## hive-ingest
+## hive ingest
 
-No `config.py` or `.env.example`. Pass paths and reader URLs as CLI flags (`--jobs-dir`,
+No `config.py` or env example. Pass paths and reader URLs as CLI flags (`--jobs-dir`,
 `--reader-url`, `--reader-api-key-file`); only these environment variables are read:
 
 | Variable | Default | Notes |
 |---|---|---|
-| `HIVE_INGEST_TYPESAFE_API_KEY` | unset | Jev key for `hive-ingest`, the only source of it (does **not** read `TYPESAFE_API_KEY`); see [The Jev key](hive-ingest.md#the-jev-key) |
+| `HIVE_INGEST_TYPESAFE_API_KEY` | unset | Jev key for `hive ingest`, the only source of it (does **not** read `TYPESAFE_API_KEY`); see [The Jev key](hive-ingest.md#the-jev-key) |
 | `XDG_STATE_HOME` | unset | Sets default `--jobs-dir` to `$XDG_STATE_HOME/hive-ingest/jobs` when absolute |
 | `SSL_CERT_FILE` | unset | Optional private CA bundle for `--reader-url` or `--docling-url` |
 
@@ -91,9 +92,9 @@ Standalone GPU container (`tooling/hive-reader/hive_reader/settings.py` and `.en
 | `HIVE_READER_VLM_GPU_MEMORY_UTILIZATION` | `0.35` | vLLM GPU memory fraction |
 | `HIVE_READER_VLM_START_TIMEOUT_SECONDS` | `300` | Startup timeout for vLLM child process |
 
-## hive-app
+## hive app
 
-All variables use the `HIVE_APP_` prefix (`tooling/hive-app/hiveapp/config.py`):
+All variables use the `HIVE_APP_` prefix (`src/hive/app/config.py`):
 
 | Variable | Default | Notes |
 |---|---|---|
@@ -118,16 +119,16 @@ for legacy distillation variables):
 
 | Variable | Default | Notes |
 |---|---|---|
-| `CARD_BASE_URL` | `/card` | Base path written to `resource` by `hivegen-conformance-pass` and `hivegen-memory-from-issue` (keep relative so cards stay domain-portable) |
-| `ISSUE_AUTHOR` | empty | Populates `submitted_by` in `hivegen-memory-from-issue` |
+| `CARD_BASE_URL` | `/card` | Base path written to `resource` by `hive cards conformance-pass` and `hive cards memory-from-issue` (keep relative so cards stay domain-portable) |
+| `ISSUE_AUTHOR` | empty | Populates `submitted_by` in `hive cards memory-from-issue` |
 | `CORPUS_PROFILE` | empty | Path to `corpus-profile.yaml` (domain vocabulary shipped with corpus) |
-| `TYPESAFE_API_KEY` / `FACET_TAXONOMY_PATH` | empty | Both required to enable `hivegen-facet-pass` |
-| `SYSTEMONE_MODEL` / `SYSTEMONE_TIMEOUT_S` / `SYSTEMONE_CONFIDENCE_FLOOR` / `SYSTEMONE_CALIBRATED_MODELS` | `jev-1.13.0` / `30` / `0.6` / empty | `hivegen-facet-pass` System One controls |
-| `BIFROST_BASE` / `BIFROST_API_KEY` / `BIFROST_TEMPERATURE` / `CONFLICT_MODEL` | empty / `minimax/minimax-m3` | Read from environment by `hivegen-memory-conflict-score` and `hivegen-pr-conflict-gate` (fail-safe on error) |
+| `TYPESAFE_API_KEY` / `FACET_TAXONOMY_PATH` | empty | Both required to enable `hive cards facet-pass` |
+| `SYSTEMONE_MODEL` / `SYSTEMONE_TIMEOUT_S` / `SYSTEMONE_CONFIDENCE_FLOOR` / `SYSTEMONE_CALIBRATED_MODELS` | `jev-1.13.0` / `30` / `0.6` / empty | `hive cards facet-pass` System One controls |
+| `BIFROST_BASE` / `BIFROST_API_KEY` / `BIFROST_TEMPERATURE` / `CONFLICT_MODEL` | empty / `minimax/minimax-m3` | Read from environment by `hive cards memory-conflict-score` and `hive cards pr-conflict-gate` (fail-safe on error) |
 
-## hive-apispec and hive-dbparse
+## hive apispec and hive dbparse
 
-Neither package has `config.py`, `.env.example`, or environment settings. Pass all inputs on the
+Neither job has `config.py`, an env example, or environment settings. Pass all inputs on the
 command line; see [API specifications](hive-ingest.md#api-specifications) and
 [Database schemas](hive-ingest.md#database-schemas).
 
@@ -135,7 +136,7 @@ command line; see [API specifications](hive-ingest.md#api-specifications) and
 
 The corpus (`CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `ASSETS_DIR`, `SKILLS_DIR`, `EVAL_DIR`,
 `CARD_CORPUS_ROOT`) lives in a separate repository from this engine. Nothing derives a corpus path
-by walking up from `__file__`, and no `.env.example` may hold a personal home-directory path.
+by walking up from `__file__`, and no env example may hold a personal home-directory path.
 
 The deprecated `hive-prep` has one exception: its `CORPUS_ROOT` is a corpus-profile lookup hint that
 nothing validates, and it must be exported to have any effect. It is not `CARD_CORPUS_ROOT`. See

@@ -16,21 +16,17 @@ rather than keeping a copy, so this script refuses instead of checking a set of 
 
 `--corpus` is a directory holding `concepts/` and optionally `clients/` - an OKF card
 corpus, which a consumer supplies and this repository does not contain. The synthetic
-fixture corpus under tooling/hive-serve/tests/fixtures/corpus stands in for one.
+fixture corpus under tests/serve/fixtures/corpus stands in for one.
 
 Every step is a real operation with a real result: DDL parsed into cards, atomic markdown
-validated, a card bundle resolved across cross-links, journal entries linked, a submission
-written by the write door and read back by the parsers that receive it. A step the
-supplied corpus cannot exercise is skipped by name, and the verdict printed at the end is
+validated, a card bundle resolved across cross-links, a folder of files entered in a ledger,
+and the old names reached through their last releases. A step the supplied corpus cannot
+exercise is skipped by name, and the verdict printed at the end is
 derived from the steps that ran rather than written in advance, so it cannot claim more than
 the run did. A released distribution that no step exercised makes that verdict INCOMPLETE and
 the exit code non-zero, so the gate above this one cannot pass on it either.
 
-Nothing calls a model or a network service. The single stand-in is step 6's reranker, which
-answers in the model's own JSON shape from the candidates the installed package shortlisted:
-the lexical shortlist and the rewrite it drives are the real ones, so the links that step
-asserts were derived here and not inherited from the fixture. Step 7 reaches no forge either:
-it builds submissions and starts the server, and files nothing.
+Nothing calls a model or a network service.
 """
 from __future__ import annotations
 
@@ -161,8 +157,8 @@ def step0_provenance(expect_version: str) -> None:
 
 
 def step1_dbparse(work: Path) -> None:
-    step("1. hive-dbparse: Oracle + DB2 DDL -> OKF dbobject cards (deterministic, no model)",
-         "vf-hive-dbparse")
+    step("1. hive dbparse: Oracle + DB2 DDL -> OKF dbobject cards (deterministic, no model)",
+         "vf-hive")
     src = work / "ddl"
     (src / "Oracle/DBScripts/Product").mkdir(parents=True)
     (src / "DB2/DBScripts/Product").mkdir(parents=True)
@@ -175,8 +171,8 @@ def step1_dbparse(work: Path) -> None:
         'CREATE TABLE "SHIPMENT" ("ID" BIGINT, "STATUS" CHAR(1));\n'
     )
     out = work / "dbcards"
-    p = run_cli(["hivedbparse", "--src", str(src), "--out", str(out)])
-    check(p.returncode == 0, f"hivedbparse exited {p.returncode}")
+    p = run_cli(["hive", "dbparse", "--src", str(src), "--out", str(out)])
+    check(p.returncode == 0, f"hive dbparse exited {p.returncode}")
     card = out / "tables/SHIPMENT.md"
     check(card.is_file(), f"emitted {card.name}")
     if card.is_file():
@@ -221,7 +217,7 @@ def step2_prep(work: Path) -> None:
     check("0 errors" in p.stdout, "the corpus validated with no errors")
     check((work / "relations.yaml").is_file(), "derived relations.yaml")
 
-    # Stamp requires an explicit --atomic destination: inheriting hive-gen's ATOMIC_DIR
+    # Stamp requires an explicit --atomic destination: inheriting the card tools' ATOMIC_DIR
     # could modify a whole corpus instead of the work output intended for this plan.
     plan = work / "plan.yaml"
     plan.write_text("corpus_root: .\nmodules: []\n")
@@ -231,10 +227,21 @@ def step2_prep(work: Path) -> None:
     check("--atomic" in (p.stdout + p.stderr), "the refusal names the required scope option")
 
 
-def step3_gen(work: Path) -> None:
-    step("3. hive-gen: the OKF card model, and the corpus-root refusal",
-         "vf-hive-gen", "vf-hive-serve")
-    from hivegen.card import build_okf_card
+def step3_cards(work: Path, expect_version: str) -> None:
+    step("3. hive: the one command, the OKF card model and the corpus-root refusal", "vf-hive")
+    p = run_cli(["hive", "--version"], cwd=str(work), timeout=30)
+    check(p.returncode == 0 and p.stdout.strip() == f"hive {expect_version}",
+          "hive reports the engine version")
+    from hive.cli import GROUPS, JOBS
+    commands = [[name] for name in JOBS] + [[group, name] for group, (_, names) in GROUPS.items()
+                                            for name in names]
+    for command in commands:
+        p = subprocess.run([str(Path(sys.executable).parent / "hive"), *command, "--help"],
+                           capture_output=True, text=True, check=False, cwd=str(work))
+        check(p.returncode == 0, f"hive {' '.join(command)} --help exits 0 "
+              f"({p.returncode}) {p.stderr[-300:]}")
+
+    from hive.gen.card import build_okf_card
     meta = {"okf_version": "0.1", "id": "widget/calibration-routine",
             "title": "Calibration routine", "type": "concept",
             "description": "How a widget is calibrated."}
@@ -243,11 +250,10 @@ def step3_gen(work: Path) -> None:
     print("    --- card ---", flush=True)
     for line in card.splitlines()[:10]:
         print("    | " + line, flush=True)
-    # The cross-package contract, checked across two separately built distributions:
-    # what hive-gen writes is what hive-serve reads back.
-    from hiveserve.resolver import parse_frontmatter
+    # What the card tools write is what the server reads back.
+    from hive.serve.resolver import parse_frontmatter
     check(parse_frontmatter(card) == meta,
-          "hive-serve parses hive-gen's card back to the same frontmatter")
+          "the server parses the card back to the same frontmatter")
 
     # CARD_CORPUS_ROOT unset must refuse and name the setting. This was `parents[3]`
     # arithmetic until 2026-08-29, which pointed at the engine checkout after the corpus
@@ -257,36 +263,25 @@ def step3_gen(work: Path) -> None:
     # one, not a settings-validation error that would pass this check for the wrong reason.
     env.update(CARD_CORPUS_ROOT="", BIFROST_BASE="http://unused.invalid/v1",
                BIFROST_API_KEY="unused")
-    p = run_cli([sys.executable, "-m", "hivegen.run"], env=env, cwd=str(work))
-    check(p.returncode != 0, f"hivegen refused an unset CARD_CORPUS_ROOT (exit {p.returncode})")
+    p = run_cli([sys.executable, "-m", "hive.gen.run"], env=env, cwd=str(work))
+    check(p.returncode != 0, f"the pipeline refused an unset CARD_CORPUS_ROOT (exit {p.returncode})")
     check("CARD_CORPUS_ROOT" in (p.stdout + p.stderr), "the refusal names the setting")
 
-    # The card wrappers, as COMMANDS. Everything above this proves the library; until 0.7.0
-    # that was all the wheel carried, so a consumer who pinned the distribution still read
-    # the command line off a tree somebody had seeded on a host by hand. The names come from
-    # the installed metadata rather than a list written here, so a console script added to
-    # pyproject.toml and never installed fails this rather than going unnoticed.
-    commands = sorted(ep.name for ep in md.distribution("vf-hive-gen").entry_points
-                      if ep.group == "console_scripts")
-    check(len(commands) >= 8, f"vf-hive-gen installed {len(commands)} console script(s)")
-    for name in commands:
-        check((Path(sys.executable).parent / name).is_file(), f"{name} is on the path")
-
-    # And one of them doing real work, because "the command exists" is a weaker claim than
-    # the corpus workflows need from it.
+    # One card tool doing real work: "the command exists" is a weaker claim than the corpus
+    # workflows need from it.
     concepts = work / "concepts" / "widget"
     concepts.mkdir(parents=True)
     (concepts / "calibration-routine.md").write_text(card)
-    p = run_cli(["hivegen-index-generate", str(work / "concepts")])
-    check(p.returncode == 0, f"hivegen-index-generate exited {p.returncode}")
+    p = run_cli(["hive", "index", "generate", str(work / "concepts")])
+    check(p.returncode == 0, f"hive index generate exited {p.returncode}")
     check((work / "concepts" / "index.md").is_file(), "it wrote the root index.md")
 
 
 def step4_serve(corpus: Path) -> None:
-    step("4. hive-serve: no-RAG retrieval over a real corpus (index, then cross-link traversal)",
-         "vf-hive-serve")
-    from hiveserve.resolver import load_index, resolve
-    from hiveserve.tools import find_concepts
+    step("4. hive serve: no-RAG retrieval over a real corpus (index, then cross-link traversal)",
+         "vf-hive")
+    from hive.serve.resolver import load_index, resolve
+    from hive.serve.tools import find_concepts
     concepts, clients = corpus / "concepts", corpus / "clients"
     index = load_index(concepts, clients if clients.is_dir() else None)
     check(len(index) > 0, f"loaded {len(index)} cards from {concepts}")
@@ -305,182 +300,16 @@ def step4_serve(corpus: Path) -> None:
         print(f"    | bundle: {json.dumps(bundle, default=str)[:200]}...", flush=True)
 
 
-class StubReranker:
-    """The rerank model's place in the linking pass, without a model.
-
-    `relink` shortlists candidates lexically and asks a model which of them genuinely
-    explain the incident. This replies with the first candidate it was offered, in the
-    model's own JSON shape, so what surrounds it - the lexical shortlist and the rewrite -
-    is the installed package doing its real work. A stand-in is what makes the step assert
-    an outcome at all: with no model reachable the CLI retries a dead endpoint, links
-    nothing, and still exits 0.
-    """
-
-    model = "smoke-stub-reranker"
-
-    def complete(self, system: str, prompt: str) -> str:
-        _, _, offered = prompt.partition("CANDIDATES:\n")
-        ids = [line[2:].split(" :: ", 1)[0]
-               for line in offered.splitlines() if line.startswith("- ")]
-        return json.dumps({"picks": ids[:1]})
-
-
-def step5_zendesk_refusal(work: Path, corpus: Path) -> None:
-    step("5. hive-zendesk: the documented R2_BUCKET refusal, from the installed console script",
-         "vf-hive-zendesk")
-    # Separate from the linking step below, and deliberately: this needs no client data, so
-    # it holds for every corpus, and hive-zendesk is exercised even by one that carries no
-    # journal at all. `rebuild` refuses before it reads anything, because a bucket that is
-    # not yours lists nothing and reads exactly like one with nothing staged in it.
-    env = {**os.environ, "R2_BUCKET": "", "BIFROST_BASE": "http://unused.invalid/v1",
-           "BIFROST_API_KEY": "unused"}
-    p = run_cli(["hivezendesk", "rebuild", "--client", "any-client",
-                 "--clients-dir", str(work / "clients"),
-                 "--concepts-dir", str(corpus / "concepts")],
-                env=env, cwd=str(work))
-    check(p.returncode != 0, f"hivezendesk refused an unset R2_BUCKET (exit {p.returncode})")
-    check("R2_BUCKET" in (p.stdout + p.stderr), "the refusal names the setting")
-
-
-def step6_zendesk_relink(work: Path, corpus: Path) -> None:
-    step("6. hive-zendesk: link client journal entries to concept cards (no model, no network)",
-         "vf-hive-zendesk")
-    clients = corpus / "clients"
-    if not clients.is_dir():
-        skip(f"{corpus} has no clients/, which a corpus supplies or does not")
-        return
-    import shutil
-
-    from hivezendesk.fm import parse_frontmatter
-    from hivezendesk.relink import clear_links, load_card_ids, relink_cards
-
-    # relink rewrites the entries it links, so work on a copy rather than the input corpus.
-    scratch = work / "journal"
-    shutil.copytree(clients, scratch)
-    names = sorted(q.name for q in scratch.iterdir() if q.is_dir())
-    # Whichever client has a journal, not whichever sorts first: a corpus may carry a client
-    # that has only memory/, and that is not a fault in the release being proved.
-    journals = {name: sorted((scratch / name / "issues").glob("*.md")) for name in names}
-    client = next((name for name in names if journals[name]), None)
-    if client is None:
-        skip(f"no client under {clients} carries journal entries (clients: {names})")
-        return
-    entries = journals[client]
-    print(f"    | linking {client}: {len(entries)} journal entry file(s)", flush=True)
-
-    # Retract the fixture's own links first, so a link found afterwards was derived by this
-    # run rather than survived by it.
-    for entry in entries:
-        entry.write_text(clear_links(entry.read_text()))
-    before = sum(len(parse_frontmatter(e.read_text()).get("related") or []) for e in entries)
-    check(before == 0, f"{len(entries)} entr(y/ies) start with no links at all")
-
-    report = relink_cards([client], scratch, corpus / "concepts", StubReranker())
-    check(report.scanned == len(entries), f"relink scanned {report.scanned} of {len(entries)}")
-    check(report.linked > 0,
-          f"relink linked {report.linked} (declined {report.declined}, "
-          f"no shortlist {report.no_shortlist})")
-
-    card_ids = load_card_ids(corpus / "concepts")
-    written = {e.name: parse_frontmatter(e.read_text()).get("related") or [] for e in entries}
-    linked = {name: ids for name, ids in written.items() if ids}
-    check(bool(linked), "at least one entry carries a related: link on disk afterwards")
-    unknown = sorted({cid for ids in linked.values() for cid in ids} - card_ids)
-    check(not unknown, f"every written link resolves to a card in the corpus (unknown: {unknown})")
-    for name, ids in sorted(linked.items()):
-        print(f"    | {name} -> {ids}", flush=True)
-
-
-def step7_author(work: Path) -> None:
-    step("7. hive-author: the write door - issue bodies hive-gen reads back, and the service",
-         "vf-hive-author", "vf-hive-gen")
-    from hiveauthor.submissions import (
-        build_correction_submission,
-        build_memory_submission,
-    )
-
-    # The cross-package contract, checked across two separately built distributions, the same
-    # way step 3 checks hive-gen against hive-serve. hive-author writes `### <label>` sections
-    # that mirror the corpus repository's Issue Forms, and hive-gen's parsers are what read
-    # them - whether the issue came from this service or from a person filling in the form. A
-    # drift between the two is silent: the issue files, the workflow parses it into a card with
-    # empty fields, and nobody sees the gap until the card is reviewed.
-    from hivegen.scripts.correction_from_issue import parse_issue as parse_correction
-    from hivegen.scripts.memory_from_issue import parse_issue as parse_memory
-
-    memory = build_memory_submission(
-        owner="operator@example.invalid", client="alpha", product="widget",
-        title="Second scan", lesson="Alpha scans a second time before despatch.",
-        context="Alpha only.", related=["widget/calibration-routine"],
-        citations=["alpha-runbook.md"])
-    check(memory["labels"] == ["hive-memory"], f"memory submission labelled {memory['labels']}")
-    rec = parse_memory(memory["body"])
-    check(rec["client"] == "alpha" and rec["product"] == "widget",
-          f"hive-gen parsed it back as client={rec['client']!r} product={rec['product']!r}")
-    check(rec["memory"] == "Alpha scans a second time before despatch.", "the lesson survived")
-    check(rec["related"] == ["widget/calibration-routine"], f"related: {rec['related']}")
-    check(rec["citations"] == ["alpha-runbook.md"], f"citations: {rec['citations']}")
-
-    correction = build_correction_submission(
-        owner="operator@example.invalid", target_concept_id="widget/calibration-routine",
-        corrected_fact="Calibration is per shift, not per pick.",
-        rationale="The bench guide says so.", citations=["bench-guide.md"])
-    check(correction["labels"] == ["hive-correction"],
-          f"correction submission labelled {correction['labels']}")
-    rec = parse_correction(correction["body"])
-    check(rec["corrects"] == "widget/calibration-routine", f"corrects: {rec['corrects']!r}")
-    check(rec["correction"] == "Calibration is per shift, not per pick.", "the fact survived")
-
-    # A memory promotion with no client is refused, not guessed at: a memory card with no
-    # client is either a concept card or a mistake, and both deserve a rejection.
-    try:
-        build_memory_submission(owner="operator@example.invalid", client="", product="widget",
-                                title="t", lesson="l")
-        check(False, "a client-less memory promotion was accepted")
-    except ValueError as e:
-        check(True, f"a client-less memory promotion is refused ({e})")
-
-    # The service, as a deployment runs it: the installed console script, and the ASGI app it
-    # serves. `hiveauthor` unconfigured must refuse at startup rather than serve a client that
-    # builds `/repos//issues` and 404s every submission while reporting success.
-    env = {**os.environ, "FORGE_API": "", "FORGE_REPO": "", "FORGE_KIND": "",
-           "FORGE_TOKEN": "", "FORGE_TOKEN_FILE": ""}
-    p = run_cli(["hiveauthor"], env=env, cwd=str(work), timeout=120)
-    check(p.returncode != 0, f"hiveauthor refused an unconfigured forge (exit {p.returncode})")
-    check("forge_repo" in (p.stdout + p.stderr), "the refusal names the settings")
-
-    # And configured, it answers. The forge is never reached: nothing below files an issue,
-    # and the host does not resolve, so this is the server starting and serving, not a write.
+def step5_app(work: Path, expect_version: str) -> None:
+    step("5. hive app: installed command, sign-in page and readiness refusal", "vf-hive")
     from fastapi.testclient import TestClient
-    from hiveauthor.config import Settings
-    from hiveauthor.server import build_http_app
-    app = build_http_app(Settings(forge_api="http://forge.invalid/api/v1",
-                                  forge_repo="example/corpus", forge_token="unused",
-                                  forge_kind="forgejo"))
-    with TestClient(app) as client:
-        health = client.get("/healthz")
-        check(health.status_code == 200 and health.json() == {"ok": True},
-              f"GET /healthz -> {health.status_code} {health.text.strip()}")
-        # Declared before the catch-all MCP mount at "/", or the mount shadows it and this
-        # 404s while the deployment looks correctly configured.
-        scrape = client.get("/metrics")
-        check(scrape.status_code == 200 and "hive_author_submissions_total" in scrape.text,
-              f"GET /metrics -> {scrape.status_code}, the write-door counters are exported")
-        # A POST, not a GET: under mcp 2.x a GET opens the server-sent stream and never returns.
-        mounted = client.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
-                              json={"jsonrpc": "2.0", "id": 1, "method": "ping"})
-        check(mounted.status_code != 404, "the MCP door is mounted at /mcp")
 
+    from hive.app.config import Settings
+    from hive.app.web import build_http_app
 
-def step8_app(work: Path, expect_version: str) -> None:
-    step("8. hive-app: installed command, sign-in page and readiness refusal", "vf-hive-app")
-    from fastapi.testclient import TestClient
-    from hiveapp.config import Settings
-    from hiveapp.web import build_http_app
-
-    p = run_cli(["hiveapp", "--version"], cwd=str(work), timeout=15)
+    p = run_cli(["hive", "app", "--version"], cwd=str(work), timeout=15)
     check(p.returncode == 0 and p.stdout.strip() == expect_version,
-          "hiveapp reports the engine version")
+          "hive app reports the engine version")
     settings = Settings(_env_file=None, database_dsn=f"host={work / 'no-db'} dbname=fixture",
                         public_origin="https://hive.example.invalid",
                         oidc_issuer="https://identity.example.invalid", oidc_client_id="fixture",
@@ -498,12 +327,12 @@ def step8_app(work: Path, expect_version: str) -> None:
               "readiness refuses a missing database without reaching any network service")
 
 
-def step9_ingest(work: Path, expect_version: str) -> None:
-    step("9. hive-ingest: every file lands in the ledger, and the ladder runs without Jev",
-         "vf-hive-ingest")
-    p = run_cli(["hiveingest", "--version"], cwd=str(work), timeout=30)
-    check(p.returncode == 0 and p.stdout.strip() == f"hiveingest {expect_version}",
-          "hiveingest reports the engine version")
+def step6_ingest(work: Path, expect_version: str) -> None:
+    step("6. hive ingest: every file lands in the ledger, and the ladder runs without Jev",
+         "vf-hive")
+    p = run_cli(["hive", "ingest", "--version"], cwd=str(work), timeout=30)
+    check(p.returncode == 0 and p.stdout.strip() == f"hive ingest {expect_version}",
+          "hive ingest reports the engine version")
     folder = work / "ingest"
     (folder / ".hidden").mkdir(parents=True)
     (folder / "notes.md").write_text("# Calibration\n")
@@ -512,34 +341,34 @@ def step9_ingest(work: Path, expect_version: str) -> None:
     (folder / "api.json").write_text(json.dumps(
         {"openapi": "3.0.3", "paths": {"/widgets": {"get": {"responses": {}}}}}))
     jobs = str(work / "ingest-jobs")
-    p = run_cli(["hiveingest", "--jobs-dir", jobs, "scan", str(folder)], cwd=str(work))
-    check(p.returncode == 0, f"hiveingest scan exited {p.returncode}")
+    p = run_cli(["hive", "ingest", "--jobs-dir", jobs, "scan", str(folder)], cwd=str(work))
+    check(p.returncode == 0, f"hive ingest scan exited {p.returncode}")
     if p.returncode != 0:
         return
     summary = json.loads(p.stdout)
     check(summary["states"] == {"claimed": 3, "ambiguous": 0, "unhandled": 1, "excluded": 0},
           f"4 of 4 files accounted for: {summary['states']}")
-    p = run_cli(["hiveingest", "--jobs-dir", jobs, "coverage", summary["job"]], cwd=str(work))
+    p = run_cli(["hive", "ingest", "--jobs-dir", jobs, "coverage", summary["job"]], cwd=str(work))
     check(p.returncode == 0 and json.loads(p.stdout) == summary,
           "coverage reads the same job back")
-    # The base wheel brings no Docling, so with no server it must say what to give it.
-    p = run_cli(["hiveingest", "--jobs-dir", jobs, "extract", summary["job"]], cwd=str(work))
+    # The ingest extra brings no Docling, so with no server it must say what to give it.
+    p = run_cli(["hive", "ingest", "--jobs-dir", jobs, "extract", summary["job"]], cwd=str(work))
     check(p.returncode == 1 and "--docling-url" in p.stderr
-          and "vf-hive-ingest[local-docling]" in p.stderr,
+          and "vf-hive[local-docling]" in p.stderr,
           "extraction with no Docling is refused by name")
-    p = run_cli(["hiveingest", "--jobs-dir", jobs, "apispec", summary["job"], "--out",
+    p = run_cli(["hive", "ingest", "--jobs-dir", jobs, "apispec", summary["job"], "--out",
                  str(work / "ingest-api"), "--product", "widgets"], cwd=str(work))
     check(p.returncode == 0 and json.loads(p.stdout)["operations"] == 1,
-          f"hiveingest hands the claimed API file to hiveapispec (exit {p.returncode})")
+          f"hive ingest hands the claimed API file to hive apispec (exit {p.returncode})")
     # A header row that code reads, and an unhandled file for the person: neither needs Jev.
     (folder / "fields.csv").write_text("Source Field,Target Field\nwidget,Widget\n")
-    p = run_cli(["hiveingest", "--jobs-dir", jobs, "scan", str(folder)], cwd=str(work))
+    p = run_cli(["hive", "ingest", "--jobs-dir", jobs, "scan", str(folder)], cwd=str(work))
     if p.returncode != 0:
-        check(False, f"hiveingest scan exited {p.returncode}")
+        check(False, f"hive ingest scan exited {p.returncode}")
         return
     job = json.loads(p.stdout)["job"]
-    p = run_cli(["hiveingest", "--jobs-dir", jobs, "decide", job], cwd=str(work))
-    check(p.returncode == 0, f"hiveingest decide exited {p.returncode}")
+    p = run_cli(["hive", "ingest", "--jobs-dir", jobs, "decide", job], cwd=str(work))
+    check(p.returncode == 0, f"hive ingest decide exited {p.returncode}")
     if p.returncode != 0:
         return
     decided = json.loads(p.stdout)
@@ -548,8 +377,8 @@ def step9_ingest(work: Path, expect_version: str) -> None:
     check(decided["ladder"]["person_queue"]["kinds"]["unhandled-file"] == 1,
           "the unknown file waits for a person as a draft note")
     # Spreadsheets are read natively, so this needs no Docling.
-    p = run_cli(["hiveingest", "--jobs-dir", jobs, "extract-sheets", job], cwd=str(work))
-    check(p.returncode == 0, f"hiveingest extract-sheets exited {p.returncode}: {p.stderr[-400:]}")
+    p = run_cli(["hive", "ingest", "--jobs-dir", jobs, "extract-sheets", job], cwd=str(work))
+    check(p.returncode == 0, f"hive ingest extract-sheets exited {p.returncode}: {p.stderr[-400:]}")
     if p.returncode != 0:
         return
     sheets = json.loads(p.stdout)
@@ -558,12 +387,12 @@ def step9_ingest(work: Path, expect_version: str) -> None:
           f"the mapping file becomes a record with its pair in one row: {sheets['checked']}")
 
 
-def step10_apispec(work: Path, expect_version: str) -> None:
-    step("10. hive-apispec: specifications become records that pass the round-trip check",
-         "vf-hive-apispec")
-    p = run_cli(["hiveapispec", "--version"], cwd=str(work), timeout=30)
-    check(p.returncode == 0 and p.stdout.strip() == f"hiveapispec {expect_version}",
-          "hiveapispec reports the engine version")
+def step7_apispec(work: Path, expect_version: str) -> None:
+    step("7. hive apispec: specifications become records that pass the round-trip check",
+         "vf-hive")
+    p = run_cli(["hive", "apispec", "--version"], cwd=str(work), timeout=30)
+    check(p.returncode == 0 and p.stdout.strip() == f"hive apispec {expect_version}",
+          "hive apispec reports the engine version")
     source = work / "specs"
     source.mkdir()
     (source / "widgets.yaml").write_text(
@@ -576,16 +405,51 @@ def step10_apispec(work: Path, expect_version: str) -> None:
         '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">'
         '<xs:element name="Order" type="xs:string"/></xs:schema>')
     out = str(work / "api")
-    p = run_cli(["hiveapispec", "build", "--src", str(source), "--out", out,
+    p = run_cli(["hive", "apispec", "build", "--src", str(source), "--out", out,
                  "--product", "widgets"], cwd=str(work))
-    check(p.returncode == 0, f"hiveapispec build exited {p.returncode}: {p.stderr[-400:]}")
+    check(p.returncode == 0, f"hive apispec build exited {p.returncode}: {p.stderr[-400:]}")
     if p.returncode != 0:
         return
     built = json.loads(p.stdout)
     check((built["operations"], built["schemas"], built["round_trip"]) == (1, 2, "passed"),
           f"1 operation and 2 schemas, checked: {built}")
-    p = run_cli(["hiveapispec", "check", "--src", str(source), "--out", out], cwd=str(work))
-    check(p.returncode == 0, f"hiveapispec check reads the records back (exit {p.returncode})")
+    p = run_cli(["hive", "apispec", "check", "--src", str(source), "--out", out], cwd=str(work))
+    check(p.returncode == 0, f"hive apispec check reads the records back (exit {p.returncode})")
+
+
+# A module of each old import name, and the one it must now be.
+OLD_MODULES = {
+    "hivegen": ("card", "hive.gen.card"),
+    "hiveserve": ("resolver", "hive.serve.resolver"),
+    "hiveapp": ("web", "hive.app.web"),
+    "hiveingest": ("cli", "hive.ingest.cli"),
+    "hivedbparse": ("run", "hive.dbparse.run"),
+    "hiveapispec": ("cli", "hive.apispec.cli"),
+}
+RETIRED = ("hiveauthor", "hivezendesk")
+
+
+def step8_old_names(work: Path) -> None:
+    old = {dist: module for dist, module in distributions().items()
+           if module in OLD_MODULES or module in RETIRED}
+    step("8. the last releases of the old names: their imports and commands", *old)
+    for dist, module in old.items():
+        scripts = sorted(ep.name for ep in md.distribution(dist).entry_points
+                         if ep.group == "console_scripts")
+        check(bool(scripts), f"{dist} installed {len(scripts)} command(s)")
+        if module in OLD_MODULES:
+            name, now = OLD_MODULES[module]
+            check(importlib.import_module(f"{module}.{name}") is importlib.import_module(now),
+                  f"{module}.{name} is {now}")
+        for script in scripts:
+            p = subprocess.run([str(Path(sys.executable).parent / script), "--help"],
+                               capture_output=True, text=True, check=False, cwd=str(work))
+            if module in RETIRED:
+                check(p.returncode != 0 and "is retired" in p.stderr,
+                      f"{script} says it is retired: {p.stderr.strip()[:200]}")
+            else:
+                check(p.returncode == 0,
+                      f"{script} --help exits 0 ({p.returncode}) {p.stderr[-300:]}")
 
 
 def main() -> int:
@@ -610,14 +474,12 @@ def main() -> int:
         work = Path(tmp)
         step1_dbparse(work)
         step2_prep(work)
-        step3_gen(work)
+        step3_cards(work, args.expect_version)
         step4_serve(corpus)
-        step5_zendesk_refusal(work, corpus)
-        step6_zendesk_relink(work, corpus)
-        step7_author(work)
-        step8_app(work, args.expect_version)
-        step9_ingest(work, args.expect_version)
-        step10_apispec(work, args.expect_version)
+        step5_app(work, args.expect_version)
+        step6_ingest(work, args.expect_version)
+        step7_apispec(work, args.expect_version)
+        step8_old_names(work)
 
     print()
     for s in steps:

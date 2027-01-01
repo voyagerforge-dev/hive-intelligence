@@ -45,7 +45,7 @@ card model or the test fixtures requires these nouns. Generalising the skills up
 is unnecessary is still open work. See
 [known limitations](../docs/concepts/how-hive-works.md#known-limitations).
 
-A deployment fork inherits this directory the same way it inherits `tooling/` and `docs/`:
+A deployment fork inherits this directory the same way it inherits `src/` and `docs/`:
 by merging `upstream`. That is the whole point of putting them here. A skill fixed once is
 fixed for every deployment on the next merge, instead of being fixed in one plugin
 repository and quietly rotting in the others.

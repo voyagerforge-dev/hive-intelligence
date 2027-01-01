@@ -1,0 +1,124 @@
+[project]
+name = "vf-hive"
+version = "0.12.0"
+description = "Hive Intelligence: ingest, review and serve a corpus of reviewed knowledge cards, without RAG"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+readme = "docs/pypi.md"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Framework :: FastAPI",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Software Development :: Documentation",
+    "Topic :: Text Processing :: Markup",
+]
+# The base runs the card tools, the index, API specifications and everything shared. Each job that
+# needs more has its own extra, so that a search server installs no ingest parser.
+dependencies = ["httpx>=0.28", "pydantic>=2.9", "pydantic-settings>=2.5", "PyYAML>=6.0.2"]
+
+[project.optional-dependencies]
+serve = [
+    "mcp[skills]==2.4.0",
+    "fastapi>=0.135",
+    "uvicorn>=0.30",
+    "prometheus_client>=0.20",
+    "psycopg[binary]>=3.2",
+    # Reached only through mcp, and floored here so that no install keeps an affected release.
+    "cryptography>=50.0.0",
+]
+app = [
+    "anyio>=4,<5",
+    "Authlib>=1.10,<2",
+    "cryptography>=50.0.0",
+    "joserfc>=1.6,<2",
+    "fastapi>=0.135",
+    "httpx>=0.27",
+    "httpx2>=2.18.1",
+    "itsdangerous>=2.2",
+    "jinja2>=3.1.6",
+    "mcp[skills]>=2.4.0,<2.5",
+    "psycopg[binary]>=3.2",
+    "python-multipart>=0.0.22",
+    "uvicorn>=0.30",
+]
+ingest = [
+    "cryptography>=50.0.0",
+    "lxml>=5",
+    "markdown-it-py>=3",
+    "mcp>=2.3.0,<3",
+    "msoffcrypto-tool>=6",
+    "olefile>=0.47",
+    "openpyxl>=3.1",
+    "pillow>=11",
+    "pypdf>=6",
+]
+dbparse = ["sqlglot>=25"]
+# Only for reading a source tree held in R2, which the deprecated model stages do.
+r2 = ["boto3>=1.35"]
+# Docling on this machine, for when no docling-serve answers. This is the release the document
+# records were measured with.
+local-docling = ["vf-hive[ingest]", "docling==2.156.0"]
+# Optional CPU-only ONNX text embedder (bge-small-en-v1.5) and NLI verifier (DeBERTa-v3-xsmall
+# int8). Keeps the ingest install free of ML runtimes and weights.
+local-ml = [
+    "vf-hive[ingest]",
+    "onnxruntime>=1.18",
+    "tokenizers>=0.19",
+    "huggingface-hub>=0.25",
+    "numpy>=1.26",
+]
+# Everything the test suite needs. The test suite builds the real wheel with hatchling's PEP 517
+# hook, so hatchling is a test dependency as well as the build backend.
+dev = [
+    "vf-hive[serve,app,ingest,dbparse,r2]",
+    "pytest>=8.3",
+    "respx>=0.21",
+    "ruff>=0.7",
+    "hatchling>=1.25",
+]
+
+[project.urls]
+Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"
+Documentation = "https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/README.md"
+Source = "https://github.com/voyagerforge-dev/hive-intelligence"
+Issues = "https://github.com/voyagerforge-dev/hive-intelligence/issues"
+"Release notes" = "https://github.com/voyagerforge-dev/hive-intelligence/releases"
+
+[project.scripts]
+hive = "hive.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hive"]
+
+[tool.uv.workspace]
+members = ["tooling/hive-prep"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+ignore = ["E702"]  # deliberate compact statement style (a; b on one line)
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["E402"]  # tests import modules after fixture/setup blocks
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+python_version = "3.12"
+ignore_missing_imports = true

@@ -6,23 +6,23 @@ source-access credentials from deployment builds.
 
 ## What is released
 
-Nine Python distributions ship together from `tooling/` as **one engine at one version**.
-`tools/released-packages.sh` is the single authoritative list:
+Hive is **one distribution, `vf-hive`, at one version**, with one `uv.lock` and one `hive` command.
+Extras keep the dependencies of one job out of the installs of the others.
+`tools/released-packages.sh` is the single authoritative list of what a release publishes:
 
-| Package | Distribution | Status |
+| Distribution | Source | Status |
 |---|---|---|
-| `hive-gen` | `vf-hive-gen` | Active (core shared library and console scripts) |
-| `hive-serve` | `vf-hive-serve` | Active (pins `vf-hive-gen` at same version) |
-| `hive-app` | `vf-hive-app` | Active (web UI and OAuth MCP connector) |
-| `hive-dbparse` | `vf-hive-dbparse` | Active (deterministic DDL / MySQL schema parser) |
-| `hive-apispec` | `vf-hive-apispec` | Active (deterministic API spec parser; joined at 0.10.0) |
-| `hive-ingest` | `vf-hive-ingest` | Active (local ingest CLI and MCP server; pins `vf-hive-gen` and `vf-hive-apispec`; joined at 0.10.0) |
-| `hive-prep` | `vf-hive-prep` | [Deprecated](../deprecated.md#hive-prep) |
-| `hive-author` | `vf-hive-author` | [Deprecated](../deprecated.md#hive-author) |
-| `hive-zendesk` | `vf-hive-zendesk` | [Deprecated](../deprecated.md#hive-zendesk) |
+| `vf-hive` | `src/hive/`, root `pyproject.toml` | Active: every job, with extras `serve`, `app`, `ingest`, `dbparse`, `r2`, `local-docling` and `local-ml` |
+| `vf-hive-prep` | `tooling/hive-prep/` | [Deprecated](../deprecated.md#hive-prep). Stays apart until its legacy Office formats have a replacement, because its PDF library is AGPL |
+| `vf-hive-gen`, `vf-hive-serve`, `vf-hive-app`, `vf-hive-ingest`, `vf-hive-dbparse`, `vf-hive-apispec` | `oldnames/` | One last release each. No job code: they depend on `vf-hive` and keep the [old imports and commands](../deprecated.md#old-distribution-names) |
+| `vf-hive-author`, `vf-hive-zendesk` | `oldnames/` | One last release each, which only says the job is retired |
+
+After the release that carries them, the `oldnames/` folders, their names in
+`tools/released-packages.sh` and their release jobs are removed.
 
 [`tooling/hive-reader/`](../../tooling/hive-reader/README.md) is a standalone self-hosted GPU
 container service built from its `Dockerfile`, intentionally outside the PyPI release set.
+`deploy/serve/Dockerfile` builds a search server image from a checkout, with only the `serve` extra.
 
 ```mermaid
 ---
@@ -46,19 +46,19 @@ config:
     width: 120
 ---
 flowchart TB
-    accTitle: One version, nine wheels
-    accDescr: The nine packages under tooling are stamped locally with one version, built and smoke-tested from the installed wheels in CI, published as wheels to PyPI via Trusted Publishing on a pushed v tag, and pinned by consumers.
-    tooling[("tooling/ · nine distributions")] --> stamp["Stamp one version<br/>tools/set-release-version.sh (local)"]
+    accTitle: One version from one tag
+    accDescr: The root package, hive-prep and the old names are stamped locally with one version, built and smoke-tested from the installed wheels in CI, published as wheels to PyPI via Trusted Publishing on a pushed v tag, and pinned by consumers.
+    source[("src/hive · hive-prep<br/>old names")] --> stamp["Stamp one version<br/>tools/set-release-version.sh (local)"]
     stamp --> tag["Pushed v* tag"]
     tag --> build["CI builds and installs<br/>tools/build-release.sh + smoke-installed.py"]
     build --> pypi[("PyPI · wheels only<br/>Trusted Publishing · no token")]
-    pypi --> pin(["Consumer pins vf-hive-*==X.Y.Z"])
+    pypi --> pin(["Consumer pins<br/>vf-hive==X.Y.Z"])
     classDef gate fill:#fbeecf,stroke:#b7791f,color:#1f2a1f
     classDef model fill:#ece6f8,stroke:#6b4fbb,stroke-dasharray:6 4,color:#1f2a1f
     classDef store fill:#e3ebf3,stroke:#3b5b7e,color:#1f2a1f
     classDef boundary fill:#f7e1dc,stroke:#a63d2f,stroke-width:3px,color:#1f2a1f
     classDef actor fill:#eeeeee,stroke:#6b7280,color:#1f2a1f
-    class tooling,pypi store
+    class source,pypi store
     class pin actor
 ```
 
@@ -72,13 +72,13 @@ by a `push` event on a `refs/tags/v*` tag in `.github/workflows/release.yml`.
   that allows cloning the source, and no download-only permission exists. The option moves the
   credential and does not remove it. For pure Python, the wheel is the source.
 - **Minimal artefacts:** Each wheel ships only `[tool.hatch.build.targets.wheel] packages` plus
-  `LICENSE` and `NOTICE`. Tests, `.env.example`, and deployment files stay out of wheels (no sdists).
+  `LICENSE` and `NOTICE`. Tests, `examples/`, and deployment files stay out of wheels (no sdists).
 - **One GitHub environment per distribution:** PyPI binds a Trusted Publisher to the 4-tuple
   `(owner, repository, workflow, environment)` (`voyagerforge-dev`, `hive-intelligence`,
-  `release.yml`, `pypi-vf-hive-<pkg>`). Each distribution has its own environment and independent
+  `release.yml`, and the distribution's own environment, such as `pypi-vf-hive`). Each distribution has its own environment and independent
   publish job (`fail-fast: false`).
 - **Pending publisher setup:** Before tagging the first release of any new distribution, the
-  owner must create its `pypi-vf-hive-*` GitHub environment and register its pending Trusted
+  owner must create its GitHub environment and register its pending Trusted
   Publisher on PyPI (PyPI allows at most 3 pending publishers at once, and pending publishers do
   not reserve names).
 - **Irreversible uploads and `report`:** PyPI refuses re-uploads of an existing version. The final
@@ -104,7 +104,7 @@ HTTP `200` without building or uploading anything.
 2. Stamp, build, and clean-install test locally:
 
 ```bash
-tools/set-release-version.sh <X.Y.Z>    # updates pyprojects, internal pins, and all uv.lock files
+tools/set-release-version.sh <X.Y.Z>    # updates pyprojects, internal pins, and the root uv.lock
 tools/build-release.sh                  # syncs licences, validates pins/metadata, builds wheels
 tools/verify-clean-install.sh           # installs wheels in a credential-free container and runs smoke tests
 ```
@@ -122,17 +122,14 @@ adding its publish job and `trusted-publisher-check` entry in `.github/workflows
 
 ## What a consumer pins
 
-Pin every engine distribution you use to the same green release version in `pyproject.toml`:
+Pin one distribution, with the extras for the jobs you run:
 
 ```toml
 dependencies = [
-  "vf-hive-serve==0.12.0",
-  "vf-hive-app==0.12.0",
-  "vf-hive-gen==0.12.0",
-  "vf-hive-dbparse==0.12.0",
+  "vf-hive[serve,app]==X.Y.Z",
 ]
 ```
 
-Pinning `vf-hive-serve` pins the matching `vf-hive-gen` automatically; pinning `vf-hive-ingest`
-pins both `vf-hive-gen` and `vf-hive-apispec`. Check the installed version at runtime with
-`pip show vf-hive-serve`.
+`vf-hive` starts at the first release after 0.12.0. Check the installed version at runtime with
+`hive --version`. Releases up to 0.12.0 shipped as separate `vf-hive-*` distributions;
+[Deprecated packages](../deprecated.md#old-distribution-names) says how to move from them.

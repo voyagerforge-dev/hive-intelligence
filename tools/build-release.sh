@@ -14,9 +14,8 @@
 #   - an output directory you named that already holds something (see above: yours is not
 #     ours to empty, and a mistyped path is not recoverable)
 #   - the released packages disagreeing on the version (they did: 0.1.0 vs shipped tag v0.4.0)
-#   - a uv.lock still recording the previous version   (the bump stopped at pyproject.toml)
-#   - an engine dependency not pinned exactly          (hive-serve's was not: a mixed engine,
-#     one number; tools/released-packages.sh names the pins)
+#   - uv.lock still recording the previous version     (the bump stopped at pyproject.toml)
+#   - one released distribution not pinning another exactly  (a mixed engine, one number)
 #   - HEAD sitting on a tag that contradicts the built version
 #   - a built artefact whose recorded metadata is not the version we asked for
 #   - anything in the output directory that is not one of those wheels: this directory is
@@ -33,14 +32,14 @@ outdir_is_named="${1:+named}"
 command -v uv >/dev/null || { echo "error: uv is not installed (https://docs.astral.sh/uv/)" >&2; exit 1; }
 
 echo "==> licences"
-# Each pyproject declares license-files = ["LICENSE", "NOTICE"] and the per-package copies are
+# Each pyproject declares license-files = ["LICENSE", "NOTICE"] and the per-folder copies are
 # gitignored, so the build FAILS without this rather than shipping an unlicensed wheel.
 "$root/tools/sync-licence.sh" | sed 's/^/  /'
 
 echo "==> version"
 version=""
 for pkg in "${RELEASED_PACKAGES[@]}"; do
-  f="$root/tooling/$pkg/pyproject.toml"
+  f="$root/$(package_dir "$pkg")/pyproject.toml"
   v="$(grep -m1 '^version = "' "$f" | sed -E 's|^version = "(.*)"$|\1|' || true)"
   [ -n "$v" ] || { echo "error: no version in $f" >&2; exit 1; }
   if [ -z "$version" ]; then version="$v"
@@ -52,15 +51,34 @@ for pkg in "${RELEASED_PACKAGES[@]}"; do
   echo "  $pkg $v"
 done
 
-for edge in "${ENGINE_PINS[@]}"; do
-  pkg="${edge%%:*}"; dependency="vf-${edge#*:}"
-  pin="$(grep -oE "\"$dependency==[^\"]*\"" "$root/tooling/$pkg/pyproject.toml" | tr -d '"' || true)"
-  [ "$pin" = "$dependency==$version" ] || {
-    echo "error: $pkg requires '$pin', expected '$dependency==$version'." >&2
-    echo "       An unpinned engine dependency resolves any version behind one version number." >&2
-    exit 1; }
-  echo "  $pkg requires $pin"
-done
+pyprojects=()
+for pkg in "${RELEASED_PACKAGES[@]}"; do pyprojects+=("$root/$(package_dir "$pkg")/pyproject.toml"); done
+python3 - "$version" "${pyprojects[@]}" <<'PINS'
+import re, sys, tomllib
+
+version, paths = sys.argv[1], sys.argv[2:]
+projects = [tomllib.loads(open(p, encoding="utf-8").read())["project"] for p in paths]
+released = {p["name"] for p in projects}
+failures = []
+for project in projects:
+    wanted = [*project.get("dependencies", []),
+              *(d for extra in project.get("optional-dependencies", {}).values() for d in extra)]
+    for requirement in wanted:
+        name = re.match(r"[A-Za-z0-9._-]+", requirement).group()
+        # A distribution's extras may name itself, with no version.
+        if name not in released or name == project["name"]:
+            continue
+        if not requirement.endswith(f"=={version}"):
+            failures.append(f"{project['name']} requires {requirement!r}, expected =={version}")
+        else:
+            print(f"  {project['name']} requires {requirement}")
+if failures:
+    print("error: a released distribution is not pinned to the engine version, so it would "
+          "resolve any version behind one version number:", file=sys.stderr)
+    for failure in failures:
+        print("  -", failure, file=sys.stderr)
+    raise SystemExit(1)
+PINS
 
 echo "==> lockfiles"
 # No wheel reads uv.lock, so a stale one breaks nothing a consumer sees - which is exactly how
@@ -71,19 +89,17 @@ import pathlib, sys, tomllib
 
 root, version, packages = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
 released = {"vf-" + p for p in packages}
-locks = sorted(root.glob("tooling/*/uv.lock"))
-stale = [f"{lock.relative_to(root)} records {entry['name']} {entry.get('version')}"
-         for lock in locks
-         for entry in tomllib.loads(lock.read_text()).get("package", [])
+stale = [f"uv.lock records {entry['name']} {entry.get('version')}"
+         for entry in tomllib.loads((root / "uv.lock").read_text()).get("package", [])
          if entry.get("name") in released and entry.get("version") != version]
 if stale:
-    print(f"error: a lockfile disagrees with the packages, which say {version}:", file=sys.stderr)
+    print(f"error: the lockfile disagrees with the packages, which say {version}:", file=sys.stderr)
     for s in stale:
         print("  -", s, file=sys.stderr)
-    print("       tools/set-release-version.sh writes the lockfiles as well as the",
+    print("       tools/set-release-version.sh writes the lockfile as well as the",
           "pyprojects; run it rather than editing a version by hand.", file=sys.stderr)
     raise SystemExit(1)
-print(f"  {len(locks)} lockfiles agree on {version}")
+print(f"  uv.lock agrees on {version}")
 LOCKS
 
 # A release build is a clean tree sitting exactly on a tag; then the tag is the release marker
@@ -103,8 +119,7 @@ fi
 
 echo "==> build -> $outdir"
 # WHEELS ONLY. A wheel carries the package directory and the licence and nothing else; the
-# sdist additionally carries tests, `.env.example`, `uv.lock` and (for hive-serve) the deploy
-# example. None of that is any use to a consumer installing a pure-Python tool, and every file
+# sdist additionally carries tests, examples, `uv.lock` and the deploy example. None of that is any use to a consumer installing a pure-Python tool, and every file
 # in a published artefact is a file someone has to have audited. Not building the sdist at all
 # beats building one and remembering not to upload it.
 if [ -z "$outdir_is_named" ]; then
@@ -125,17 +140,16 @@ else
   fi
 fi
 for pkg in "${RELEASED_PACKAGES[@]}"; do
-  uv build --wheel --project "$root/tooling/$pkg" --out-dir "$outdir" >/dev/null
+  uv build --wheel "$root/$(package_dir "$pkg")" --out-dir "$outdir" >/dev/null
   echo "  built $pkg"
 done
 
 echo "==> verify artefacts"
-python3 - "$outdir" "$version" "${ENGINE_PINS[*]}" "${RELEASED_PACKAGES[@]}" <<'PY'
+python3 - "$outdir" "$version" "${RELEASED_PACKAGES[@]}" <<'PY'
 import pathlib, sys, zipfile, email
 
-outdir, version, packages = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[4:]
-pins = [edge.split(":") for edge in sys.argv[3].split()]
-# tooling dir name -> distribution name by convention: hive-gen ships as vf-hive-gen. The
+outdir, version, packages = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+# released name -> distribution name by convention: hive-gen ships as vf-hive-gen. The
 # metadata check below is what holds that convention true; tools/released.py derives the
 # same mapping for the proof scripts.
 dist_of = {p: "vf-" + p for p in packages}
@@ -158,10 +172,6 @@ for pkg in packages:
     for lic in ("LICENSE", "NOTICE"):
         if f"{stem}-{version}.dist-info/licenses/{lic}" not in names:
             failures.append(f"{wheel.name}: no {lic}")
-    for needed in [f"vf-{d}" for p, d in pins if p == pkg]:
-        reqs = meta.get_all("Requires-Dist") or []
-        if f"{needed}=={version}" not in reqs:
-            failures.append(f"{wheel.name}: Requires-Dist lacks {needed}=={version}: {reqs}")
     print(f"  {wheel.name}  {wheel.stat().st_size // 1024} KB")
 
 # Exactly the released set, and nothing beside it. Each publish job stages its own wheel out of

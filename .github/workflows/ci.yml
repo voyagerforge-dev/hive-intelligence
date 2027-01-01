@@ -45,9 +45,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
         run: |
           # Path → package matrix is owned by tools/ci_detect_services.py (single classifier).
-          # Package-local CI-relevant paths (*.py, tests/, pyproject.toml, Dockerfile, uv.lock)
-          # select exactly that tooling package; this workflow file and other CI-relevant paths
-          # outside a package root select the full matrix; docs/card-only PRs emit [] - which
+          # Any file of the engine's folders selects the engine ("."); package-local CI-relevant
+          # paths under tooling/ select exactly that package; this workflow file and other
+          # CI-relevant paths outside those select the full matrix; docs/card-only PRs emit [] - which
           # ci-ok treats as success - while the workflow still RAN so required ci-ok always
           # reports (no wedge on .md-only PRs).
           #
@@ -96,21 +96,6 @@ jobs:
       # change that comes with fixing whatever it newly finds.
       - name: Install lint/type tooling
         run: pip install "ruff>=0.16,<0.17" "mypy>=1.10"
-      # hive-serve/hive-author depend on the in-repo `hivegen` via [tool.uv.sources]. Plain pip
-      # does not read that table and would otherwise pull a SAME-NAMED package from PyPI
-      # (which exists and is not ours), so install any local path source first (editable) to
-      # pin the in-repo package before the service resolves its dependencies.
-      - name: Install local path dependencies (tool.uv.sources)
-        working-directory: ${{ matrix.svc }}
-        run: |
-          python - <<'PY'
-          import subprocess, sys, tomllib
-          data = tomllib.load(open("pyproject.toml", "rb"))
-          for name, spec in data.get("tool", {}).get("uv", {}).get("sources", {}).items():
-              if isinstance(spec, dict) and spec.get("path"):
-                  print(f"installing in-repo source {name} from {spec['path']}")
-                  subprocess.check_call([sys.executable, "-m", "pip", "install", "-e", spec["path"]])
-          PY
       - name: Install service + dev deps
         working-directory: ${{ matrix.svc }}
         run: |
@@ -119,19 +104,19 @@ jobs:
           else
             pip install -e ".[dev]"
           fi
-      # `ruff check .` is layout-agnostic - services use either src/ or a named package
-      # dir (hivegen/, hiveserve/, …). Ruff reads the nearest pyproject for config/excludes.
+      # `ruff check .` is layout-agnostic - the engine uses src/ and the others a named package
+      # dir. Ruff reads the nearest pyproject for config/excludes, so the engine's run from the
+      # root lints the rest of the tree under each folder's own config.
       - name: Lint (ruff)
         working-directory: ${{ matrix.svc }}
         run: ruff check .
       # Type-checking is OPT-IN: this runs for a service that mentions mypy in its own
       # pyproject.toml (a [tool.mypy] section and/or a mypy dev dep) and is skipped for one
       # that does not, so a service added tomorrow is not failed on config it never wrote.
-      # All services under tooling/ declare `[tool.mypy]`, so this step type-checks
-      # every one of them; `grep -qi mypy` below stays the authority on who opts in.
-      # The skip is a `::warning::`, not a bare `echo`: hive-zendesk and hive-dbparse
-      # declared no mypy and went unchecked precisely because a skip line buried in a
-      # green step's log reads like nothing happened.
+      # Every package declares `[tool.mypy]`, so this step type-checks every one of them;
+      # `grep -qi mypy` below stays the authority on who opts in. The skip is a `::warning::`,
+      # not a bare `echo`: packages once declared no mypy and went unchecked precisely because
+      # a skip line buried in a green step's log reads like nothing happened.
       - name: Type check (mypy - opt-in)
         working-directory: ${{ matrix.svc }}
         env:
@@ -147,7 +132,7 @@ jobs:
             echo "::warning::$SVC declares no mypy config - NOT type-checked."
           fi
       - name: Install PostgreSQL client tools for the Hive app restore drill
-        if: matrix.svc == 'tooling/hive-app'
+        if: matrix.svc == '.'
         run: |
           sudo apt-get update
           sudo apt-get install -y postgresql-client-18
@@ -158,7 +143,11 @@ jobs:
           BEARER_TOKEN: "test-token-padded-to-thirty-two-chars"
         run: |
           if [ -d tests ]; then pytest -v; else echo "no tests/ - skipping."; fi
-      # Not every service ships a container (most Hive tooling packages are libraries).
+      # The engine's one image is the search server's, built from the repository root.
+      - name: Verify the search server image builds
+        if: matrix.svc == '.'
+        run: docker build -f deploy/serve/Dockerfile -t hive-serve:ci .
+      # Not every tooling package ships a container.
       # tooling/hive-reader builds on the multi-gigabyte CUDA vllm/vllm-openai base image,
       # which requires a GPU runtime and exceeds hosted runner disk budgets, so CI verifies
       # its API, parser, and GPU-arbiter unit tests without building that image.

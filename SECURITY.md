@@ -16,7 +16,7 @@ GitHub's own: the **Security** tab, then **Report a vulnerability**. It opens a 
 visible only to you and the maintainers, and it keeps the discussion attached to the code. If that
 tab offers you no such button, the feature is not on yet - use the email address above.
 
-A report is most useful when it says which package it concerns (a `vf-hive-*` name from
+A report is most useful when it says which package or job it concerns (a name from
 [what is released](docs/architecture/engine-distribution.md#what-is-released)), which version, what
 an attacker can do with it, and the shortest sequence of steps that shows it. A proof of concept
 is welcome; a working exploit is not required.

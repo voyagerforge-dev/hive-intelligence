@@ -23,78 +23,79 @@ issue is still accepted - but they ask for the things that otherwise cost a roun
 
 **Never open a public issue for a security problem**; [SECURITY.md](SECURITY.md) has the private
 route. And please do not attach a corpus, customer data or a credential to any issue: describe the
-shape instead, and the synthetic fixtures under `tooling/hive-serve/tests/fixtures/corpus/` are
+shape instead, and the synthetic fixtures under `tests/serve/fixtures/corpus/` are
 usually enough to reproduce against.
 
 ## Getting set up
 
-You need **Python 3.12 or newer**, [**uv**](https://docs.astral.sh/uv/), and - only for
-`hive-serve`'s ledger tests - **docker or podman**.
+You need **Python 3.12 or newer**, [**uv**](https://docs.astral.sh/uv/), and - only for the
+ledger and app tests - **docker or podman**.
 
-Each package under `tooling/` is a separate distribution with its own venv and dependencies. There
-is no root-level install. Work in the package you are changing:
+Hive is one package, `src/hive/`, with one `pyproject.toml` and one `uv.lock` at the repository
+root. Its tests are under `tests/`, one folder for each job:
 
 ```
-cd tooling/hive-serve        # or any other package directory under tooling/
 uv sync --extra dev
-uv run pytest -q
+uv run pytest -q             # or uv run pytest -q tests/serve
 ```
 
-Tests are colocated in `tests/` beside the package. For how settings are laid out per package, and
-the rules a `.env.example` has to keep, see [AGENTS.md](AGENTS.md).
+`tooling/hive-prep/` is a member of the same workspace and has its own tests:
+`uv run --package vf-hive-prep --extra dev pytest -q tooling/hive-prep`. `tooling/hive-reader/` is
+a container service with its own requirements. For how settings are laid out, and the rules an env
+example has to keep, see [AGENTS.md](AGENTS.md).
 
 Some assertions depend on a live corpus, on its evaluation datasets, or on the GitHub
 card-submission surface. Those skip with a stated reason when their subject is absent, and in this
-repository they are expected to skip. `hive-serve`'s ledger tests are the exception: they start a
+repository they are expected to skip. The ledger tests are the exception: they start a
 real Postgres container and **fail rather than skip** when they cannot, because a skipped ledger
 test reports green. Point `HIVE_LEDGER_TEST_DSN` at an existing database if you would rather not
-run a container. The `hive-app` suite also needs `pg_dump` and `pg_restore` on `PATH` for its
+run a container. The app tests also need `pg_dump` and `pg_restore` on `PATH` for its
 backup and restore drill. Use PostgreSQL 18 client tools for its default test container.
 
 ## Lint and types
 
 ```
 pip install "ruff>=0.16,<0.17"   # the range CI uses
-ruff check .                     # from the package directory
+ruff check .                     # from the repository root
 ```
 
-Install ruff from that range rather than from the package's `dev` extra, which floors much lower.
+Install ruff from that range rather than from the `dev` extra, which floors much lower.
 A newer minor of ruff turns on new default rules, so a version outside the pinned range can
 disagree with CI in either direction and you will not find out until the pull request is open.
 
 ```
 pip install "mypy>=1.10"         # the floor CI uses; it is not pinned
-mypy hivegen                     # the PACKAGE directory, not `.`
+mypy src                         # the source directory, not `.`
 ```
 
-Type checking is opt-in per package: CI runs `mypy` for a package that mentions it in its own
-`pyproject.toml`, and warns loudly for one that does not. Every package under `tooling/` declares
-`[tool.mypy]` today, so your change is type-checked whichever package it lands in. Point mypy at
-the package directory (`mypy hivegen`), the way CI does: `mypy .` additionally reports errors in
-`tests/` and `scripts/` that CI never sees. Each package supplies its own ruff and mypy
-configuration in its `pyproject.toml`.
+Type checking is opt-in per project: CI runs `mypy` for a project whose `pyproject.toml` mentions
+it, and warns loudly for one that does not. Point mypy at the source directory (`mypy src`),
+the way CI does: `mypy .` additionally reports errors in `tests/` and `scripts/` that CI never
+sees.
 
 ## What CI does to your pull request
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on **every** pull
 request and reports a single aggregate check, `ci-ok`.
-[`tools/ci_detect_services.py`](tools/ci_detect_services.py) selects the package matrix:
+[`tools/ci_detect_services.py`](tools/ci_detect_services.py) selects the project matrix. The
+projects are `.` (the `vf-hive` package), `tooling/hive-prep` and `tooling/hive-reader`:
 
-- A package-local `.py` file, `tests/` path, `pyproject.toml`, `Dockerfile` or `uv.lock` selects
-  that package for lint, type checking and tests. Changes in several packages select their union.
-- The CI workflow itself, or a CI-relevant input outside `tooling/`, selects **every** package.
-- Docs-only changes select no packages. The workflow still runs and reports `ci-ok`.
+- A change in `src/`, `tests/`, `scripts/`, `deploy/`, `examples/` or `oldnames/` selects `.`. A
+  code, test or build file inside a `tooling/` project selects that project.
+- The CI workflow itself, a `pyproject.toml` at the root, or another CI-relevant input outside a
+  project selects **every** project.
+- Docs-only changes select no projects. The workflow still runs and reports `ci-ok`.
 
 You can inspect the selection locally without starting any jobs, from the repository root:
 
 ```sh
-python3 tools/ci_detect_services.py tooling/hive-gen/uv.lock
+python3 tools/ci_detect_services.py src/hive/cli.py
 python3 tools/ci_detect_services.py tools/check-docs.py
 python3 tools/ci_detect_services.py CONTRIBUTING.md
 python3 tools/ci_detect_services.py --all
 ```
 
-The first command selects only `tooling/hive-gen`; the second and fourth select every package;
+The first command selects only `.`; the second and fourth select every project;
 the third returns `[]`. The classifier also accepts changed paths on standard input.
 
 The repository-surface checks run on every pull request
@@ -109,7 +110,8 @@ green on its pull request can still redden `main` - if that happens, it is a fix
 request, not a re-run.
 
 [`release.yml`](.github/workflows/release.yml) also runs on pull requests that touch packaging
-(`tooling/*/pyproject.toml`, `tools/**`, `LICENSE`, `NOTICE`), where it builds the wheels and
+(the release `pyproject.toml` files, `oldnames/**`, `tools/**`, `LICENSE`, `NOTICE`), where it
+builds the wheels and
 installs them somewhere clean. It never publishes anything from a pull request.
 
 Please get CI green before asking for a look.
@@ -177,10 +179,10 @@ flowchart TB
     start(["You have a change"]) --> security{"Is it a security issue?"}
     security -->|yes| sec["admin@voyagerforge.dev<br/>never a public issue, never a PR<br/>see SECURITY.md"]
     security -->|no| scope{"What does it touch?"}
-    scope -->|an engine package| pkg["tooling/hive-*<br/>one venv, one distribution"]
+    scope -->|engine code| pkg["src/hive · tests<br/>one package, vf-hive"]
     scope -->|product documentation| docs["docs/"]
     scope -->|policies · templates · workflows| meta["Root files · .github/ · tools/"]
-    pkg --> test["uv sync --extra dev && uv run pytest -q<br/>ruff check . · mypy the package"]
+    pkg --> test["uv sync --extra dev && uv run pytest -q<br/>ruff check . · mypy src"]
     docs --> doccheck["python3 tools/check-docs.py<br/>python3 tools/render-diagrams.py"]
     meta --> metaok["actionlint · tools/check-docs.py"]
     test & doccheck & metaok --> pr["Open a pull request against main<br/>ci-ok must be green"]

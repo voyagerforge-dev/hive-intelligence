@@ -19,12 +19,12 @@ of repository history while remaining inspectable through `get_asset`.
 
 ## Seed run vs Grow run
 
-`hive-ingest` runs locally beside your source folder and supports two operating modes:
+`hive ingest` runs locally beside your source folder and supports two operating modes:
 
 - **Seed run (first corpus build):** You scan a new source folder, extract records, run `decide`
   on the escalation ladder (code -> optional calibrated Jev -> assistant -> person queue), and
   draft initial cards through Hive App. After review, publish `decisions.jsonl` into the corpus
-  and compile a compact reference index with `hiveingest build-reference`.
+  and compile a compact reference index with `hive ingest build-reference`.
 - **Grow run (subsequent batches):** Pass `--reference` (pointing to your compiled reference index
   or corpus `ingest-runs/`) and `--reader-url` (pointing to `hive-reader`). Code reuses published
   decisions by content fingerprint, routes documents and pictures through `hive-reader`, and
@@ -53,10 +53,10 @@ config:
 ---
 flowchart TB
     accTitle: No-LLM boundary before card writing on grow runs
-    accDescr: Source files pass through deterministic hive-ingest scan, secret masking, hive-reader extraction, and reference reuse with zero LLM calls before card writing. Only after extraction and placement does an assistant draft cards for human review in Hive App.
+    accDescr: Source files pass through deterministic hive ingest scan, secret masking, hive-reader extraction, and reference reuse with zero LLM calls before card writing. Only after extraction and placement does an assistant draft cards for human review in Hive App.
     subgraph det["Deterministic and local GPU · no LLM before card writing"]
         direction TB
-        scan["hiveingest scan<br/>file ledger · secret masking"] --> extract["extract · extract-sheets · diagrams<br/>hive-reader · hive-apispec · hive-dbparse"]
+        scan["hive ingest scan<br/>file ledger · secret masking"] --> extract["extract · extract-sheets · diagrams<br/>hive-reader · hive apispec · hive dbparse"]
         extract --> decide["decide · gaps · place · plan-splits<br/>reference reuse · --no-prewriting-llm"]
     end
     decide -->|"unsettled items"| person{{"Person queue<br/>settle and restore"}}
@@ -75,7 +75,7 @@ flowchart TB
 
 ### The no-LLM-before-card-writing boundary
 
-When `--reader-url` is configured, `hiveingest decide` defaults to `--no-prewriting-llm`. Unsure
+When `--reader-url` is configured, `hive ingest decide` defaults to `--no-prewriting-llm`. Unsure
 handler classifications and spreadsheet header questions route to the person queue, and unsure
 geometric diagram edges are marked `unverified` instead of calling an LLM. Boilerplate detection
 is keep-only: uncertain passages stay in the record rather than risking silent deletion. Only card
@@ -87,13 +87,13 @@ Hive separates durable knowledge from ephemeral work state, and exposes two dist
 
 - **Store 1 - Git corpus (knowledge):** Cards, records, and taxonomies live in Git. Review is a
   pull request or Hive App approval. History is `git log`, and rollback is `git revert`.
-- **Store 2 - Postgres ledger (work state):** `hive-serve` keeps objectives, entries, and personal
+- **Store 2 - Postgres ledger (work state):** `hive serve` keeps objectives, entries, and personal
   memories in Postgres (`LEDGER_DSN`), keyed by caller owner. Personal notes never enter shared
   knowledge without explicit promotion and human review.
-- **Door 1 - Read door (`hive-serve`):** Serves REST (shared cards only) and MCP (8 read-only
+- **Door 1 - Read door (`hive serve`):** Serves REST (shared cards only) and MCP (8 read-only
   retrieval tools under `TOOL_PROFILE=retrieval`, or all 18 tools under `TOOL_PROFILE=full`). It
   holds no Git write credential.
-- **Door 2 - Write and review door (`hive-app`):** The only supported write route. Assistants file
+- **Door 2 - Write and review door (`hive app`):** The only supported write route. Assistants file
   drafts and corrections through `/mcp`, reviewers approve or decline them, and Hive App publishes
   approved cards to an outbox folder or a GitHub pull request.
 
@@ -120,9 +120,9 @@ config:
 ---
 flowchart TB
     accTitle: Two stores and two doors in Hive
-    accDescr: hive-serve reads the Git corpus and writes only the Postgres work ledger. Hive App takes assistant drafts and reviewer decisions and publishes approved cards back to the Git corpus.
-    agent(["Assistant or operator"]) --> serve["hive-serve<br/>REST and MCP · reads corpus only"]
-    agent --> app["hive-app<br/>Web UI and OAuth MCP"]
+    accDescr: hive serve reads the Git corpus and writes only the Postgres work ledger. Hive App takes assistant drafts and reviewer decisions and publishes approved cards back to the Git corpus.
+    agent(["Assistant or operator"]) --> serve["hive serve<br/>REST and MCP · reads corpus only"]
+    agent --> app["hive app<br/>Web UI and OAuth MCP"]
     serve --> corpus[("Git corpus<br/>cards · records")]
     serve <--> ledger[("Postgres work ledger<br/>objectives · personal memory")]
     app --> appdb[("Postgres app DB<br/>drafts · approvals")]
@@ -141,7 +141,7 @@ flowchart TB
 
 ## Optional semantic layer
 
-By default, `hive-serve` runs without a model (`TYPESAFE_API_KEY` empty). When an operator sets
+By default, `hive serve` runs without a model (`TYPESAFE_API_KEY` empty). When an operator sets
 `TYPESAFE_API_KEY`, the optional System One layer reorders the deterministic candidate union on
 reads. It never invents cards, never receives client-scoped card text, redacts denylisted query
 names, and degrades to the deterministic order on errors or uncalibrated models. See
@@ -154,8 +154,8 @@ credentials, or deployment schedules.
 
 | In this repository (product) | In your own repositories (deployment) |
 |---|---|
-| Python packages under `tooling/` and `hive-reader` | Real corpus (`concepts/`, `clients/`, `records/`) |
-| `Dockerfile`, `compose.example.yml`, `.env.example` | Live `compose.yml`, proxy config, and `.env` secrets |
+| The `vf-hive` package, `hive-prep` and `hive-reader` | Real corpus (`concepts/`, `clients/`, `records/`) |
+| `deploy/serve/` and `examples/*.env.example` | Live `compose.yml`, proxy config, and `.env` secrets |
 | Configuration schema and strict startup checks | Live URLs, API keys, and mount paths |
 | Synthetic fixture corpus and evaluation harnesses | Real evaluation question sets and reports |
 
@@ -180,7 +180,7 @@ carry no default and refuse to start when unset or invalid. `LEDGER_DSN` also ha
 - **Legacy vendor-named env vars:** `BIFROST_*`, `DOCLING_*`, and `QWEN_*` name original tools but
   accept any compatible endpoint. Renaming them is deferred to a major version.
 - **Domain vocabulary in sample skills and regime scripts:** Four skills under `skills/` and the
-  optional `hivegen.classify_regime` helper still carry domain-specific vocabulary; generalising
+  optional `hive.gen.classify_regime` helper still carry domain-specific vocabulary; generalising
   them is tracked in [ROADMAP.md](../../ROADMAP.md).
-- **Legacy Office formats:** `hive-ingest` does not yet extract legacy `.doc`, `.xls`, and `.ppt`
+- **Legacy Office formats:** `hive ingest` does not yet extract legacy `.doc`, `.xls`, and `.ppt`
   files directly; convert them to modern Office formats first.

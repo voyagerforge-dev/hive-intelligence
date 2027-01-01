@@ -8,17 +8,13 @@ body:
         Describe the problem before the solution. The most useful requests here are the ones
         that name something that went wrong, or something that cannot be done at all.
 
-        Two things are out of scope by design, and a request for either will be closed with
+        Some things are out of scope by design, and a request for either will be closed with
         a pointer rather than acted on:
 
         - **A corpus, or anything that assumes one lives at a particular path.** The corpus is
           a separate repository; see
           [the boundary](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/docs/concepts/how-hive-works.md#product-and-deployment-boundary).
         - **A deployment**: hosts, addresses, mount paths, schedulers.
-        - **New features for `vf-hive-zendesk`**: see the
-          [support policy](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/SUPPORT.md#what-is-not-supported-from-this-repository).
-        - **New features for `vf-hive-author`**: see the
-          [support policy](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/SUPPORT.md#what-is-not-supported-from-this-repository).
         - **New features for `vf-hive-prep`**: see the
           [support policy](https://github.com/voyagerforge-dev/hive-intelligence/blob/main/SUPPORT.md#what-is-not-supported-from-this-repository).
 
@@ -27,15 +23,8 @@ body:
     attributes:
       label: Which distribution
       options:
+        - vf-hive
         - vf-hive-prep (deprecated)
-        - vf-hive-gen
-        - vf-hive-serve
-        - vf-hive-dbparse
-        - vf-hive-zendesk (deprecated)
-        - vf-hive-author (deprecated)
-        - vf-hive-app
-        - vf-hive-apispec
-        - vf-hive-ingest
         - hive-reader (self-hosted service)
         - the documentation
         - across several

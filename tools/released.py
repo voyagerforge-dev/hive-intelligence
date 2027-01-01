@@ -23,7 +23,7 @@ REFUSAL = (
 
 
 def released_packages() -> list[str]:
-    """The tooling directory names, in the order they are released."""
+    """The released names, in the order they are built."""
     names = os.environ.get("RELEASED_PACKAGES", "").split()
     if not names:
         raise SystemExit(REFUSAL)
@@ -33,7 +33,7 @@ def released_packages() -> list[str]:
 def distributions() -> dict[str, str]:
     """Distribution name -> the module it installs, for every released package.
 
-    Both follow from the directory name by convention: `hive-gen` ships as `vf-hive-gen` and
+    Both follow from the released name by convention: `hive-gen` ships as `vf-hive-gen` and
     imports as `hivegen`. tools/build-release.sh derives the distribution name the same way
     and checks it against each wheel's recorded metadata Name, which is what keeps the
     convention true rather than merely assumed.

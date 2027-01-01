@@ -16,5 +16,5 @@ repository, and carries its own terms. Nothing in this repository grants any rig
 corpus, and no corpus is distributed here.
 
 The only cards present are the synthetic fixtures under
-tooling/hive-serve/tests/fixtures/corpus/, which describe no real product or organisation
+tests/serve/fixtures/corpus/, which describe no real product or organisation
 and are covered by this licence like any other file.

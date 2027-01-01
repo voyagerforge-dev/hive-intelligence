@@ -14,7 +14,7 @@ import pytest
 
 EXPECTED_WARNING = (
     "hive-prep is deprecated and will be removed in a later release. "
-    "Use hive-ingest instead."
+    "Use hive ingest instead."
 )
 
 

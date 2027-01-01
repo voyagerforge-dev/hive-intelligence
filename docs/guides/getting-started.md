@@ -1,6 +1,6 @@
 # Getting started
 
-Try `hive-serve` against the bundled synthetic fixture corpus in 60 seconds with zero containers,
+Try `hive serve` against the bundled synthetic fixture corpus in 60 seconds with zero containers,
 then add Postgres for the work ledger and connect an MCP client. No API keys or model calls are
 needed.
 
@@ -10,12 +10,12 @@ needed.
 - **Full profile (work ledger + personal memory):** Docker or Podman for a throwaway Postgres
   instance.
 
-## 1. Install `hive-serve`
+## 1. Install `hive serve`
 
 ```bash
 git clone https://github.com/voyagerforge-dev/hive-intelligence.git
-cd hive-intelligence/tooling/hive-serve
-uv sync --extra dev
+cd hive-intelligence
+uv sync --extra serve
 ```
 
 ## 2. Start in read-only retrieval mode (no Docker)
@@ -25,11 +25,11 @@ connection. The bundled fixture corpus holds eight synthetic cards across two pr
 `gadget`) and two clients (`alpha`, `beta`).
 
 ```bash
-CONCEPTS_DIR=tests/fixtures/corpus/concepts \
-CLIENTS_DIR=tests/fixtures/corpus/clients \
+CONCEPTS_DIR=tests/serve/fixtures/corpus/concepts \
+CLIENTS_DIR=tests/serve/fixtures/corpus/clients \
 TOOL_PROFILE=retrieval \
 HOST=127.0.0.1 PORT=8099 \
-uv run hiveserve serve --http
+uv run hive serve --http
 ```
 
 ## 3. Query REST and watch a correction overlay attach
@@ -63,7 +63,7 @@ One requested ID returns four cards:
 
 The fixture correction updates the calibration tolerance from `0.5` to `0.25` units without
 editing the original card. If you temporarily change `status: approved` to `status: draft` in
-`tests/fixtures/corpus/concepts/widget/corrections/calibration-tolerance-restated.md` and repeat the
+`tests/serve/fixtures/corpus/concepts/widget/corrections/calibration-tolerance-restated.md` and repeat the
 call, the correction disappears from `corrections`. Change it back when done.
 
 ### Verify REST refuses client scoping
@@ -79,7 +79,7 @@ curl -s -X POST http://127.0.0.1:8099/resolve \
 
 ## 4. Add Postgres for the `full` profile
 
-Stop the retrieval-only server. Under the default `TOOL_PROFILE=full`, `hiveserve serve` refuses
+Stop the retrieval-only server. Under the default `TOOL_PROFILE=full`, `hive serve` refuses
 to start without `LEDGER_DSN` so an empty local file never masquerades as a real ledger.
 
 Start a throwaway Postgres container (`docker` and `podman` use the same flags):
@@ -93,11 +93,11 @@ podman run -d --rm --name hive-demo-pg \
 Start the server in `full` profile over HTTP (which mounts MCP at `/mcp` beside REST):
 
 ```bash
-CONCEPTS_DIR=tests/fixtures/corpus/concepts \
-CLIENTS_DIR=tests/fixtures/corpus/clients \
+CONCEPTS_DIR=tests/serve/fixtures/corpus/concepts \
+CLIENTS_DIR=tests/serve/fixtures/corpus/clients \
 LEDGER_DSN=postgresql://hive:hive@127.0.0.1:5433/hive \
 HOST=127.0.0.1 PORT=8099 \
-uv run hiveserve serve --http
+uv run hive serve --http
 ```
 
 ## 5. Connect an MCP client
@@ -105,10 +105,10 @@ uv run hiveserve serve --http
 For desktop and editor assistants that speak MCP over stdio, run `--stdio` instead of `--http`:
 
 ```bash
-CONCEPTS_DIR=tests/fixtures/corpus/concepts \
-CLIENTS_DIR=tests/fixtures/corpus/clients \
+CONCEPTS_DIR=tests/serve/fixtures/corpus/concepts \
+CLIENTS_DIR=tests/serve/fixtures/corpus/clients \
 LEDGER_DSN=postgresql://hive:hive@127.0.0.1:5433/hive \
-uv run hiveserve serve --stdio
+uv run hive serve --stdio
 ```
 
 If you only want the eight read-only retrieval tools over stdio without Postgres, drop
@@ -143,6 +143,6 @@ podman rm -f hive-demo-pg
 ## Next steps
 
 - [Building a corpus](building-a-corpus.md) - Ingest your own documents, schemas, and API specs.
-- [Serving cards](serving-cards.md) - Deploy `hive-serve` behind an authenticating proxy with
+- [Serving cards](serving-cards.md) - Deploy `hive serve` behind an authenticating proxy with
   `RECORDS_DIR`, `ASSETS_DIR`, and Prometheus alerts.
 - [Cards](../concepts/cards.md) - Learn the OKF card format, typed links, and visual assets.

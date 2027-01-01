@@ -9,23 +9,24 @@ The engine ships at version `0.12.0`, including local ingest, API specification 
 local ML splitting, `verify-cards` card-vs-source auditing, record serving, visual assets,
 multi-turn deep evaluation, and Skills over MCP:
 
-- **One engine, one version:** Nine PyPI packages ship together from a pushed `v*` tag
-  ([What is released](docs/architecture/engine-distribution.md#what-is-released)), including
-  `vf-hive-ingest` and `vf-hive-apispec` from `0.10.0`.
+- **One package, one version:** Releases after `0.12.0` ship one PyPI package, `vf-hive`, with one
+  `hive` command, from a pushed `v*` tag
+  ([What is released](docs/architecture/engine-distribution.md#what-is-released)). Extras keep the
+  parsers of one job out of the installs of the others.
   [`hive-reader`](tooling/hive-reader/README.md) ships as a self-hosted GPU container beside
   `docling-serve` so GPU libraries stay out of the Python wheels.
-- **Local assistant ingest and exact records:** [`hive-ingest`](docs/reference/hive-ingest.md)
+- **Local assistant ingest and exact records:** [`hive ingest`](docs/reference/hive-ingest.md)
   inventories every file in a ledger, excludes credential files, masks secrets, builds exact
   document, spreadsheet, diagram, and API records, maps gaps, proposes placements, plans
   hub-and-child card splits with optional local ML embeddings, and audits cards against cited
   source records with `verify-cards`.
-- **Deterministic serving:** [`hive-serve`](docs/reference/hive-serve.md) serves cards, records,
+- **Deterministic serving:** [`hive serve`](docs/reference/hive-serve.md) serves cards, records,
   database objects, visual assets, and the work ledger over REST and MCP with BM25F plus exact-ID
   search and zero LLM calls by default. `TOOL_PROFILE=retrieval` runs read-only without Postgres.
 - **One write and review route:** The
   [Hive App connector](docs/reference/hive-app.md#file-notes-through-an-assistant) handles drafts,
-  review, email digests, encrypted backups, and Git publication. `hive-prep`, `hive-author`,
-  `hive-zendesk`, and `hive-gen`'s model stages are [deprecated](docs/deprecated.md).
+  review, email digests, encrypted backups, and Git publication. `hive-prep` and `hive-gen`'s model
+  stages are [deprecated](docs/deprecated.md); `hive-author` and `hive-zendesk` are retired.
 - **Optional semantic layer:** An off-by-default System One layer reorders deterministic read
   candidates behind a calibration gate ([Calibrating the semantic layer](docs/guides/calibrating-the-semantic-layer.md)).
 - **Separate corpus repository:** This repository holds the engine only.
@@ -43,8 +44,8 @@ Making the vocabulary configurable so new deployments do not fork `skills/` is o
 ### Calibrate the semantic layer thresholds
 
 `SYSTEMONE_RELEVANCE_FLOOR`, `SYSTEMONE_SUFFICIENCY_FLOOR`, and `SYSTEMONE_CONFIDENCE_FLOOR` ship
-as conservative placeholders. `python -m hiveserve.calibrate` measures the relevance floor, and
-`hiveingest replay-calibrate` measures ingest decision floors. Measuring held-out in-domain floors
+as conservative placeholders. `python -m hive.serve.calibrate` measures the relevance floor, and
+`hive ingest replay-calibrate` measures ingest decision floors. Measuring held-out in-domain floors
 for Jev remains open work.
 
 ### Wire the consequential semantic seams
@@ -54,11 +55,11 @@ are not wired into serving tools. Wiring them waits for calibrated thresholds.
 
 ### Remove deprecated packages in a later release
 
-`hive-prep`, `hive-author`, `hive-zendesk`, and `hive-gen`'s deprecated model stages stay in the
-release set for existing consumers ([Deprecated packages](docs/deprecated.md)). `hive-prep`
-removal waits until `hive-ingest` both extracts legacy `.doc`, `.xls`, and `.ppt` files and
-replaces `hive-prep` in a scripted run without an assistant session. Removal is complete when
-each package and its release entries are deleted in a future release.
+`hive-prep` and `hive-gen`'s deprecated model stages stay for existing consumers
+([Deprecated packages](docs/deprecated.md)). `hive-prep` removal waits until `hive ingest` both
+extracts legacy `.doc`, `.xls`, and `.ppt` files and replaces `hive-prep` in a scripted run without
+an assistant session. The old `vf-hive-*` names get one last release, and then leave the release
+set. Removal is complete when each package and its release entries are deleted in a future release.
 
 ## Watched, not planned
 
@@ -72,8 +73,8 @@ The [Tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview)
 (`io.modelcontextprotocol/tasks`) lets a tool call return at once and finish later, while the
 client polls for the result. No release of the official Python SDK, `mcp`, which Hive's MCP server
 packages use, implements it ([python-sdk#2806](https://github.com/modelcontextprotocol/python-sdk/issues/2806)).
-Hive does not need it yet. `hive-serve` and the Hive App connector answer within one request. The
-slow `hive-ingest` tools run locally, and its document and spreadsheet extraction tools skip files
+Hive does not need it yet. `hive serve` and the Hive App connector answer within one request. The
+slow `hive ingest` tools run locally, and its document and spreadsheet extraction tools skip files
 that already have a record, so repeating an interrupted call continues the job.
 
 Revisit when both hold:

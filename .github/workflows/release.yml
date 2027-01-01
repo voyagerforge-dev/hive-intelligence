@@ -41,7 +41,9 @@ on:
   # changed no packaging.
   pull_request:
     paths:
-      - 'tooling/*/pyproject.toml'
+      - 'pyproject.toml'
+      - 'tooling/hive-prep/pyproject.toml'
+      - 'oldnames/**'
       - 'tools/**'
       - '.github/workflows/release.yml'
       - 'LICENSE'
@@ -88,7 +90,7 @@ jobs:
       - id: build
         run: |
           tools/build-release.sh
-          version=$(grep -m1 '^version = "' tooling/hive-gen/pyproject.toml \
+          version=$(grep -m1 '^version = "' pyproject.toml \
                     | sed -E 's|^version = "(.*)"$|\1|')
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -130,7 +132,10 @@ jobs:
           echo "RELEASED_PACKAGES=${RELEASED_PACKAGES[*]}" >> "$GITHUB_ENV"
           wheels=()
           for pkg in "${RELEASED_PACKAGES[@]}"; do
-            wheels+=("dist/vf_${pkg//-/_}-$VERSION-py3-none-any.whl")
+            wheel="dist/vf_${pkg//-/_}-$VERSION-py3-none-any.whl"
+            # Every job of the engine is run below, so every extra of it is installed.
+            [ "$pkg" != hive ] || wheel="$wheel[serve,app,ingest,dbparse,r2]"
+            wheels+=("$wheel")
           done
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet --report "$RUNNER_TEMP/report.json" \
@@ -152,7 +157,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/venv/bin/python" "$GITHUB_WORKSPACE/tools/smoke-installed.py" \
             --expect-version "$VERSION" \
-            --corpus "$GITHUB_WORKSPACE/tooling/hive-serve/tests/fixtures/corpus"
+            --corpus "$GITHUB_WORKSPACE/tests/serve/fixtures/corpus"
 
   # Only from a PUSHED tag: the event is half the guard, because a manual dispatch can be run
   # against a tag and would otherwise satisfy a ref-only test. `needs` makes this unreachable
@@ -178,7 +183,9 @@ jobs:
   # its publisher must be registered and its `pypi-vf-hive-author` environment created BEFORE
   # the first tag that carries it, or the job earns a 403 and a GitHub environment that
   # misrepresents itself as configured. 0.5.0 stays a three-of-five release forever: a gap
-  # can only be closed by a new version, never by re-running that tag.
+  # can only be closed by a new version, never by re-running that tag. `vf-hive` needs the same
+  # before the first tag that carries it. Every name but `vf-hive` and `vf-hive-prep` is the last
+  # release of an old distribution: those jobs go once that release is out.
   #
   # `fail-fast: false` is load-bearing twice over. One distribution's upload failing must not
   # cancel another's mid-flight - a cancelled upload is the single thing this workflow must
@@ -193,6 +200,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - package: vf-hive
+            environment: pypi-vf-hive
           - package: vf-hive-gen
             environment: pypi-vf-hive-gen
           - package: vf-hive-prep
@@ -369,6 +378,8 @@ jobs:
       # further distribution is added to both or neither.
       matrix:
         include:
+          - package: vf-hive
+            environment: pypi-vf-hive
           - package: vf-hive-gen
             environment: pypi-vf-hive-gen
           - package: vf-hive-prep
