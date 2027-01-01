@@ -295,6 +295,53 @@ def test_a_changed_folder_is_searched_itself_until_the_next_build(
     assert _call(indexed, tool, **arguments) == expected
 
 
+def test_a_version_that_the_build_did_not_index_is_searched_in_the_folders(
+        corpus, tmp_path, caplog):
+    """A second shared folder holds an older version. The build does not index it, and it is the
+    newest once the first folder is gone."""
+    older = corpus["records"] / "gadget" / "documents" / "handbook" / "v0"
+    shutil.copytree(corpus["records"] / "widget" / "documents" / "handbook" / "v1", older)
+    for path in older.iterdir():
+        path.write_text(path.read_text().replace("@v1", "@v0")
+                        .replace("version: v1", "version: v0"))
+    indexed = build_mcp(_settings(corpus, _build(corpus, tmp_path / "corpus.sqlite")), None)
+    shutil.rmtree(corpus["records"] / "widget")
+    expected = _call(build_mcp(_settings(corpus), None), "find_records", query="calibrate")
+    assert _ids(expected) == ["widget/doc/handbook@v0#calibration"]
+
+    with caplog.at_level(logging.WARNING, logger=search_index.logger.name):
+        assert _call(indexed, "find_records", query="calibrate") == expected
+    assert "Searching the folders" in caplog.text
+
+
+def test_a_deleted_index_is_replaced_by_the_next_build(corpus, tmp_path, monkeypatch, caplog):
+    index = _build(corpus, tmp_path / "corpus.sqlite")
+    indexed = build_mcp(_settings(corpus, index), None)
+    expected = _call(indexed, "find_db_objects", query="alloc")
+
+    with caplog.at_level(logging.INFO, logger=search_index.logger.name):
+        index.unlink()
+        assert _call(indexed, "find_db_objects", query="alloc") == expected
+        assert "Searching the folders" in caplog.text
+        _build(corpus, index)
+        _without_folder_search(monkeypatch)
+        assert _call(indexed, "find_db_objects", query="alloc") == expected
+    assert "is used again" in caplog.text
+
+
+def test_the_startup_check_leaves_client_records_to_the_first_search_of_that_client(
+        corpus, tmp_path, caplog):
+    index = search_index.require_index(str(_build(corpus, tmp_path / "corpus.sqlite")))
+    _edit_record_row(corpus)
+
+    with caplog.at_level(logging.WARNING, logger=search_index.logger.name):
+        stale = index.verify(*(str(corpus[name]) for name in ("concepts", "clients", "records")))
+
+    # The edited record is a client's, so the startup check has not looked at it.
+    assert stale == set()
+    assert not caplog.records
+
+
 def _garbage(index: Path, monkeypatch) -> None:
     index.write_bytes(b"not a database " * 500)
 

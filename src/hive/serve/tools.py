@@ -126,9 +126,10 @@ def _keyword_search(index: list[dict], query: str, product, client, day: date | 
                     records_dir=None, clients_dir=None,
                     prebuilt: SearchIndex | None = None) -> tuple[list[dict], list[dict]]:
     candidates = search_candidates(index, product=product, client=client, as_of=day, excluded=excluded)
-    if (records_dir or (client is not None and clients_dir)) and extract_exact_identifiers(query):
+    if (records_dir or (client is not None and clients_dir)) and (
+            asked := extract_exact_identifiers(query)):
         candidates = propagate_record_exact_ids(candidates, records_dir, clients_dir,
-                                                client=client, prebuilt=prebuilt)
+                                                client=client, asked=asked, prebuilt=prebuilt)
     return rank_search(query, candidates, limit), candidates
 
 

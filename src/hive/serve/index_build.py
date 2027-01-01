@@ -166,7 +166,8 @@ def _records(conn: sqlite3.Connection, roots: Sequence[Root], first: int,
                     identifiers.append(found)
             conn.execute("INSERT INTO version VALUES (?, ?, ?, ?, ?, ?, ?)",
                          (group, search_index.root_key(item.root), kind, record, item.version,
-                          str(item.header.get("extracted") or ""), len(index.rows)))
+                          str(item.header.get("extracted") or ""),
+                          len(index.rows) if id(item) in live else search_index.NOT_INDEXED))
             # A head is cite, element, kind, record, version and client.
             num = _entries(conn, index, identifiers, group, 6, num)
     return indexed, num - first
@@ -216,7 +217,8 @@ def _write(path: Path, concepts: Path, clients: Path | None, records_dir: str) -
         counts["record versions"], counts["record entries"] = _records(
             conn, search_index.all_roots(records_dir, clients), first, sources)
         conn.executemany("INSERT INTO meta VALUES (?, ?)",
-                         [("engine", search_index.engine_fingerprint()),
+                         [("db_entries", str(counts["database objects"])),
+                          ("engine", search_index.engine_fingerprint()),
                           ("format", search_index.FORMAT)])
         conn.execute("INSERT INTO card_body (card_body) VALUES ('optimize')")
         conn.execute("INSERT INTO entry_words (entry_words) VALUES ('optimize')")

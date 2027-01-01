@@ -132,9 +132,10 @@ def build_union(index: list[dict], query: str, *, product=None, client=None,
     query's Choice labels pulled in, then related-graph neighbours of the keyword hits.
     Dedup is by id; the cap is arithmetic and stays in code."""
     scoped = search_candidates(index, client=client, product=product, as_of=as_of)
-    if (records_dir or (client is not None and clients_dir)) and extract_exact_identifiers(query):
+    if (records_dir or (client is not None and clients_dir)) and (
+            asked := extract_exact_identifiers(query)):
         scoped = propagate_record_exact_ids(scoped, records_dir, clients_dir, client=client,
-                                            prebuilt=prebuilt)
+                                            asked=asked, prebuilt=prebuilt)
     keyword_hits = rank_search(query, scoped, keyword_limit)
 
     union: list[dict] = list(keyword_hits)

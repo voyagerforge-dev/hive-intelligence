@@ -486,13 +486,15 @@ class _CitedIdentifiers:
 def _cited_exact_index(
     roots: list[Root],
     record_ids: set[str],
+    *,
+    asked: frozenset[str],
     prebuilt: search_index.SearchIndex | None = None,
 ) -> _CitedIdentifiers | None:
-    """A lookup view covering only `record_ids` under `roots`."""
+    """A lookup view covering only `record_ids` under `roots`, asked about `asked` alone."""
     if not roots or not record_ids:
         return None
     if prebuilt is not None:
-        held = prebuilt.cited_identifiers(roots, record_ids)
+        held = prebuilt.cited_identifiers(roots, record_ids, asked)
         if held is not None:
             return _CitedIdentifiers(held)
     by_record: dict[str, frozenset[str]] = {}
@@ -513,10 +515,12 @@ def propagate_record_exact_ids(
     clients_dir: object = None,
     *,
     client: str | None = None,
+    asked: frozenset[str],
     prebuilt: search_index.SearchIndex | None = None,
 ) -> list[dict]:
     """Give each scoped candidate card that cites records (`_cited_records`) the cached
-    exact-identifier indexes that own those records' identifiers (`_record_indexes`).
+    exact-identifier indexes that own those records' identifiers (`_record_indexes`). `asked`
+    holds the identifiers of the query, and the indexes are looked up with no other.
 
     Indexes only the specific records cited by `cards`, without scanning uncited records or
     every table record in the tree.
@@ -562,8 +566,8 @@ def propagate_record_exact_ids(
         logger.warning("skipping cited-record exact identifiers: %s", error)
         return cards
 
-    shared = _cited_exact_index(shared_roots, shared_cited, prebuilt)
-    own = _cited_exact_index(client_only_roots, client_cited, prebuilt)
+    shared = _cited_exact_index(shared_roots, shared_cited, asked=asked, prebuilt=prebuilt)
+    own = _cited_exact_index(client_only_roots, client_cited, asked=asked, prebuilt=prebuilt)
     if shared is None and own is None:
         return cards
 

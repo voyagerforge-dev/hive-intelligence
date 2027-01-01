@@ -48,6 +48,8 @@ logger = logging.getLogger(__name__)
 APPLICATION_ID = 0x68697665  # "hive"
 FORMAT = "1"
 DB_GROUP = 0
+# The entry count of a record version that no context of the build searched.
+NOT_INDEXED = -1
 
 # The vocabulary tables give the postings of one word. `ascii` splits the text the build joins with
 # spaces at those spaces only, so a term in the file is a term of Hive's own tokenizer.
@@ -266,8 +268,7 @@ class _Generation:
                 "FROM version ORDER BY grp"):
             self.versions[key].append(
                 _Version(kind, record, version, {"extracted": extracted}, grp, entries))
-        self.db_entries = self.conn.execute(
-            "SELECT COUNT(*) FROM entry WHERE grp = ?", (DB_GROUP,)).fetchone()[0]
+        self.db_entries = int(meta["db_entries"])
         self.verdicts: dict[Hashable, _Verdict] = {}
         self._hashes: dict[Path, tuple[tuple[int, int], bytes]] = {}
         self._cards: list[tuple[int, str | None, int, dict]] | None = None
@@ -409,7 +410,11 @@ class _Generation:
         for root in roots:
             for version in self.versions[root_key(root)]:
                 held.setdefault((version.kind, version.record), []).append(version)
-        return [version for versions in held.values() for version in newest(versions)]
+        found = [version for versions in held.values() for version in newest(versions)]
+        # A shared folder that outranked this version at the build can be gone since.
+        if any(version.entries == NOT_INDEXED for version in found):
+            raise _Stale("the newest version of a record was not the newest at the build")
+        return found
 
     def raw_words(self) -> list[str]:
         if self._raw_words is None:
@@ -516,6 +521,11 @@ class Entries:
         return [found[number] for number in wanted]
 
 
+def _cards_part(clients_dir) -> str:
+    """The REST door reads no client cards, so what it finds says nothing of theirs."""
+    return "shared cards" if resolver.clients_base(clients_dir) is None else "cards"
+
+
 class SearchIndex:
     """The index file that INDEX_PATH names, as one server reads it. A file put in its place is
     taken up at the next search.
@@ -536,23 +546,32 @@ class SearchIndex:
             logger.warning("search index %s is not used for %s: %s. Searching the folders.",
                            self.path, part, reason)
 
+    def _recovered(self, part: str) -> None:
+        if self._reported.pop(part, None) is not None:
+            logger.info("search index %s is used again for %s", self.path, part)
+
+    def _drop(self) -> None:
+        if self._generation is not None:
+            self._generation.conn.close()
+        self._generation = self._stamp = None
+
     def _current(self) -> _Generation | None:
         try:
             stat = self.path.stat()
         except OSError as error:
+            self._drop()
             self._report("any search", f"it cannot be read ({type(error).__name__})")
-            self._stamp = None
             return None
         stamp = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
         if stamp != self._stamp:
-            if self._generation is not None:
-                self._generation.conn.close()
-            self._generation, self._stamp = None, stamp
-            self._reported.clear()
+            self._drop()
+            self._stamp = stamp
             try:
                 self._generation = _Generation(self.path)
-            except (_Unusable, sqlite3.Error, ValueError, KeyError) as error:
+            except (_Unusable, OSError, sqlite3.Error, ValueError, KeyError) as error:
                 self._report("any search", str(error))
+            else:
+                self._recovered("any search")
         return self._generation
 
     def _use[T](self, part: str, read: Callable[[_Generation], T]) -> T | None:
@@ -568,8 +587,7 @@ class SearchIndex:
             except (sqlite3.Error, OSError, ValueError, KeyError) as error:
                 self._report(part, f"{type(error).__name__}: {error}")
                 return None
-            if self._reported.pop(part, None) is not None:
-                logger.info("search index %s is used again for %s", self.path, part)
+            self._recovered(part)
             return found
 
     def cards(self, concepts_dir, clients_dir, query: str = "") -> list[dict] | None:
@@ -577,7 +595,7 @@ class SearchIndex:
         def read(generation: _Generation) -> list[dict]:
             generation.require_cards(concepts_dir, clients_dir)
             return generation.cards(resolver.clients_base(clients_dir) is not None, query)
-        return self._use("cards", read)
+        return self._use(_cards_part(clients_dir), read)
 
     def db_objects[T](self, concepts_dir, search: Callable[[Entries], T]) -> T | None:
         def read(generation: _Generation) -> T:
@@ -594,42 +612,48 @@ class SearchIndex:
                                   sum(v.entries for v in live)))
         return self._use(_context(roots), read)
 
-    def cited_identifiers(self, roots: Sequence[Root], record_ids: set[str]
-                          ) -> dict[str, frozenset[str]] | None:
-        """{cited record: the exact identifiers of its newest version under `roots`}."""
+    def cited_identifiers(self, roots: Sequence[Root], record_ids: set[str],
+                          asked: frozenset[str]) -> dict[str, frozenset[str]] | None:
+        """{cited record: those of the `asked` identifiers that its newest version under `roots`
+        holds}."""
         def read(generation: _Generation) -> dict[str, frozenset[str]]:
             generation.require_records(roots)
-            by_record = {}
-            live = generation.live(roots)
+            cited = {}
             for record_id in record_ids:
                 parsed = parse_id(f"{record_id}@_")
-                if parsed is None or parsed.record != record_id:
-                    continue
-                groups = [v.grp for v in live if (v.kind, v.record) == (parsed.kind, record_id)]
-                identifiers = frozenset(token for token, in generation.conn.execute(
-                    "SELECT token FROM entry_ident JOIN entry USING (num) "
-                    "WHERE grp IN (SELECT value FROM json_each(?))", (json.dumps(groups),)))
-                if identifiers:
-                    by_record[record_id] = identifiers
-            return by_record
+                if parsed is not None and parsed.record == record_id:
+                    cited[parsed.kind, record_id] = record_id
+            groups = {v.grp: cited[v.kind, v.record] for v in generation.live(roots)
+                      if (v.kind, v.record) in cited}
+            held: dict[str, set[str]] = {}
+            # CROSS JOIN keeps this order, so that the tokens are looked up and no table scanned.
+            for token, grp in generation.conn.execute(
+                    "SELECT entry_ident.token, entry.grp FROM entry_ident "
+                    "CROSS JOIN entry ON entry.num = entry_ident.num "
+                    "WHERE entry_ident.token IN (SELECT value FROM json_each(?))",
+                    (json.dumps(sorted({normalize_identifier(raw) for raw in asked})),)):
+                if grp in groups:
+                    held.setdefault(groups[grp], set()).add(token)
+            return {record_id: frozenset(tokens) for record_id, tokens in held.items()}
         return self._use(f"cited {_context(roots)}", read)
 
     def verify(self, concepts_dir, clients_dir, records_dir) -> set[str]:
-        """Check each part against the folders now, so that the first search does not pay for
-        it. Returns the names of the shared parts that cannot be used: "cards", "database
+        """Check the cards, database objects and shared records against the folders now, so that
+        the first search does not pay for it. A client's records wait for a search that names
+        that client. Returns the names of the parts that cannot be used: "cards", "database
         objects" and "shared records"."""
+        def cards(generation: _Generation) -> list:
+            generation.require_cards(concepts_dir, clients_dir)
+            return generation.card_rows()
+
         stale = set()
-        if self.cards(concepts_dir, clients_dir) is None:
+        if self._use(_cards_part(clients_dir), cards) is None:
             stale.add("cards")
         if self.db_objects(concepts_dir, lambda _: True) is None:
             stale.add("database objects")
-        roots = all_roots(records_dir, clients_dir)
-        shared = [root for root in roots if root.client is None]
+        shared = record_roots(records_dir, "", client=None)
         if shared and self.records(shared, lambda _: True) is None:
             stale.add("shared records")
-        for root in roots:
-            if root.client is not None:
-                self.records([root], lambda _: True)
         return stale
 
 
