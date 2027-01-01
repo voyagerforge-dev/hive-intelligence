@@ -145,6 +145,7 @@ class ConnectorOAuth:
                     "token_endpoint": f"{self.origin}/oauth/token",
                     "registration_endpoint": f"{self.origin}/oauth/register",
                     "client_id_metadata_document_supported": bool(self.settings.connector_client_metadata_ids),
+                    "authorization_response_iss_parameter_supported": True,
                     "response_types_supported": ["code"], "grant_types_supported": list(GRANT_TYPES),
                     "code_challenge_methods_supported": ["S256"], "scopes_supported": [SCOPE],
                     "token_endpoint_auth_methods_supported": list(AUTH_METHODS)}

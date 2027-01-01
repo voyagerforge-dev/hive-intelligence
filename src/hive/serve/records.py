@@ -707,6 +707,19 @@ def find(records_dir, clients_dir, query: str, client: str | None = None,
     return hits
 
 
+def listing(records_dir, clients_dir, client: str | None = None) -> list[dict]:
+    """The newest version of each record that `client` sees, by record id."""
+    versions: dict[tuple[str, str], list[Version]] = {}
+    for root in record_roots(records_dir, clients_dir, client):
+        for location in locations(root):
+            version = Version(location)
+            versions.setdefault((version.kind, version.record), []).append(version)
+    return [{"id": version.cite, "kind": version.kind, "name": version.location.name,
+             "version": version.version, "client": version.client}
+            for _, held in sorted(versions.items(), key=lambda item: item[0][1])
+            for version in newest(held)]
+
+
 # -- one element ------------------------------------------------------------------------------
 
 def _paged(items: list, offset: int, max_chars: int) -> dict:

@@ -1,12 +1,13 @@
 # hive app
 
-Web UI and OAuth MCP connector for filing drafts and corrections, running multi-level human review,
-sending daily reviewer digests, taking encrypted database backups, and publishing approved cards
-to Git. Package `hive.app`, installed with `pip install "vf-hive[app]"`.
+Web UI and OAuth MCP connector for searching a Hive's reviewed cards and records, filing drafts
+and corrections, running multi-level human review, sending daily reviewer digests, taking encrypted
+database backups, and publishing approved cards to Git. Package `hive.app`, installed with
+`pip install "vf-hive[app]"`.
 
 Hive App is the **only supported write and review route** for a Hive corpus. It stores drafts and
-approvals in Postgres and does not mount a corpus or call an LLM. For configuration variables, see
-[Configuration](configuration.md#hive-app).
+approvals in Postgres, reads the corpus from folders it never writes, and calls no LLM. One Hive App
+serves one Hive. For configuration variables, see [Configuration](configuration.md#hive-app).
 
 ## CLI commands
 
@@ -21,20 +22,44 @@ approvals in Postgres and does not mount a corpus or call an LLM. For configurat
 `GET /healthz` returns `200` when the `hive_app` schema is reachable under the runtime role, or
 `503` otherwise. It does not call the OIDC provider.
 
+## Serve the Hive's corpus
+
+Set `HIVE_APP_CONCEPTS_DIR` to add search to the connector and the web pages. Without it the app
+serves review only. The other folders are optional and mean what their
+[`hive serve` settings](configuration.md#hive-serve) mean: `HIVE_APP_CLIENTS_DIR`,
+`HIVE_APP_RECORDS_DIR`, `HIVE_APP_ASSETS_DIR`, `HIVE_APP_SKILLS_DIR`, `HIVE_APP_INDEX_PATH` and
+`HIVE_APP_CORPUS_DIR`. Mount them read-only.
+
+The app refuses to start on a folder that is missing or wrong, and on one of these settings without
+`HIVE_APP_CONCEPTS_DIR`. It also refuses a client folder that overlaps the shared cards or records.
+
+The folder `clients/<slug>/` belongs to the project with the same slug. A folder that matches no
+project is readable by nobody. Publication writes approved client notes to that same folder.
+
+With a corpus behind it, the app replaces a separate `hive serve` connector: an assistant connects
+once. `hive serve` stays the way to serve a corpus without the app.
+
 ## Web UI and access model
 
 Sign-in uses OIDC authorization code flow with PKCE (`S256`) and signed ID tokens carrying group
 claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
 `<HIVE_APP_PUBLIC_ORIGIN>/auth/callback` at your provider.
 
-- **Read-only web pages:** **Notes** (waiting and declined cards), **Card** (approval trail and
+- **Read-only web pages:** **Knowledge** (reviewed cards, records and database objects), **Ask**
+  (the same search `find_concepts` and `find_records` give an assistant, with no written answer),
+  **Notes** (waiting and declined cards), **Card** (approval trail and
   clarifications), **Overview** (queue counts, wait medians, **Reviewers reached**, and backup/digest
   alarms), and **Contributors** (7/30/90-day approved card counts with CSV export; toggleable in
   **Settings > Contributors**). Decisions are recorded only through the assistant connector.
+  Knowledge and Ask leave out drafts, pending notes and notes that are no longer current.
 - **Row-level isolation:** Only projects matching a group in the signed-in session appear; direct
   links to unauthorized projects return `404`, backed by PostgreSQL row-level security (RLS).
   `HIVE_APP_ADMIN_GROUP` manages projects and approval routes (1 to 4 levels) in **Settings** but
   cannot bypass project group membership.
+- **Who reads the corpus:** Every signed-in person reads the shared cards and records. Client notes,
+  records and pictures are read only by the members of that folder's project, on every page and
+  tool. A `client` argument selects among the caller's own projects and never adds one. Another
+  project's card answers like a missing card.
 
 ## File Notes through an assistant
 
@@ -42,14 +67,19 @@ Connect assistants to the Streamable HTTP MCP endpoint at `/mcp`. The connector 
 [contribute skill](../../skills/contribute/SKILL.md) and
 [review skill](../../skills/review/SKILL.md) over MCP as `skill://contribute/SKILL.md` and
 `skill://review/SKILL.md`, with the Skills extension (`io.modelcontextprotocol/skills`). An
-assistant that supports it, such as Claude, loads a skill only when a person drafts or reviews.
+assistant that supports it, such as Claude, loads a skill only when it needs it.
 The wheel carries its own copies in `hive/app/assistant_skills/`, and a test keeps them byte-identical
 to `skills/`.
 
+The connector also serves the corpus's own skills from `HIVE_APP_SKILLS_DIR`, under the rules in
+[Skills](hive-serve.md#skills). Leave `contribute/` and `review/` out of that folder: the app
+already serves them and refuses to start on a second copy.
+
 Every session also receives short MCP `instructions`
-([`connector-instructions.md`](../../src/hive/app/connector-instructions.md)). They name
-both skills, give the card's types and front matter, and keep the filing and review rules, so an
-assistant without Skills support still files only after a yes and decides only on the reviewer's word.
+([`connector-instructions.md`](../../src/hive/app/connector-instructions.md)). They say how to
+search, name both skills, give the card's types and front matter, and keep the filing and review
+rules, so an assistant without Skills support still files only after a yes and decides only on the
+reviewer's word.
 
 ### Connector authentication
 
@@ -60,12 +90,23 @@ Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disa
    `/.well-known/oauth-authorization-server`, supports dynamic registration, Settings clients
    (`client_secret_post`), or allowlisted metadata URLs (`HIVE_APP_CONNECTOR_CLIENT_METADATA_IDS`),
    issues 1-hour access tokens and rotating 30-day refresh tokens (reusing an old refresh token
-   revokes the grant).
+   revokes the grant). The authorization response names this server in `iss`
+   ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)), and discovery advertises it.
 2. **Trusted authentication proxy (`HIVE_APP_CONNECTOR_PROXY_SECRET`):** Proxy strips inbound
    copies and forwards verified `X-Hive-Proxy-Secret`, `X-Hive-Subject`, `X-Hive-Groups` (JSON
    array), and optional `X-Hive-Author`, `X-Hive-Verified-Email`, `X-Hive-Platform`.
 
-### OAuth MCP tools (13 tools)
+### Search tools (8, with a corpus)
+
+`list_concepts`, `find_concepts`, `get_card`, `resolve`, `find_db_objects`, `find_records`,
+`get_record` and `get_asset` are the [retrieval tools of `hive serve`](hive-serve.md#retrieval-tools-8---registered-in-retrieval-and-full),
+with the same inputs and answers, held to the caller's projects.
+
+The work ledger and personal memory tools are not served here. A skill that uses them, such as
+`learn-a-topic`, works without saved progress on this connector. They remain in `hive serve`'s
+`full` profile.
+
+### Filing and review tools (13)
 
 **Authoring and contribution (6 tools):**
 

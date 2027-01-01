@@ -123,7 +123,8 @@ def test_requires_sign_in_and_shows_all_empty_sections(browser, provider):
     assert browser.get("/settings").headers["location"] == "/login"
     assert "Continue with single sign-on" in browser.get("/login").text
     provider.sign_in(browser, [])
-    sections = {"Knowledge": "No cards yet", "Ask": "Nothing to search yet", "Sources": "No sources yet"}
+    sections = {"Knowledge": "Cards are not set up", "Ask": "Search is not set up",
+                "Sources": "No sources yet"}
     for label, message in sections.items():
         page = browser.get(f"/{label.lower()}")
         assert page.status_code == 200

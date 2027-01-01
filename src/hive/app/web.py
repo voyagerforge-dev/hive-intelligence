@@ -9,7 +9,8 @@ from datetime import date
 from io import StringIO
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from urllib.parse import urlencode
 
 import anyio
 import psycopg
@@ -22,11 +23,15 @@ from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
-from . import app_pages
+from hive.gen.records import RecordError
+from hive.serve.resolver import client_of_id
+
+from . import app_pages, browse
 from .backup import backup_late
 from .cards import STATE_LABELS, CardState
 from .config import Settings, timezone
 from .connector_http import ConnectorOAuth
+from .corpus import app_skills, member_projects, open_app_corpus
 from .db import Identity, ProjectUnavailable, Store
 from .digest import MAIL_OFF, Digests, Preferences
 from .mcp_app import ConnectorGate, ReviewTransport, build_mcp, connector_app
@@ -36,10 +41,11 @@ from .publication import GitHub, Outbox, Publisher, ReviewWorker
 ASSETS = Path(__file__).parent
 LOG = logging.getLogger(__name__)
 SECTIONS = {
-    "knowledge": ("Knowledge", "Browse what the Hive knows.", "No cards yet",
-                  "Knowledge will appear here when the Hive has cards to browse."),
-    "ask": ("Ask", "See what the Hive would give your assistant.", "Nothing to search yet",
-            "When Ask is ready, this is where you'll see the cards behind a question."),
+    # Knowledge and Ask show these words only while the app holds no cards to read.
+    "knowledge": ("Knowledge", "Browse what the Hive knows.", "Cards are not set up",
+                  "This Hive App serves review only. An administrator can point it at the Hive's cards."),
+    "ask": ("Ask", "Search what your assistant can use.", "Search is not set up",
+            "This Hive App serves review only. An administrator can point it at the Hive's cards."),
     "notes": ("Notes", "See what people have told their assistants.", "No notes yet",
               "Ask your assistant to draft and file a card for this project."),
     "sources": ("Sources", "See where the Hive's knowledge comes from.", "No sources yet",
@@ -75,8 +81,9 @@ def build_http_app(settings: Settings) -> FastAPI:
     secret = settings.connector_proxy_secret
     key = settings.connector_encryption_key
     oauth = ConnectorOAuth(settings, store, sso, key.get_secret_value()) if key else None
-    mcp = build_mcp(settings, store) if secret or oauth else None
-    interactive = build_mcp(settings, store) if mcp else None
+    corpus, skills = open_app_corpus(settings), app_skills(settings)
+    mcp = build_mcp(settings, store, corpus, skills) if secret or oauth else None
+    interactive = build_mcp(settings, store, corpus, skills) if mcp else None
     transport = (ReviewTransport(connector_app(mcp, settings, interactive=False),
                                  connector_app(interactive, settings, interactive=True))
                  if mcp and interactive else None)
@@ -517,6 +524,138 @@ def build_http_app(settings: Settings) -> FastAPI:
                                mail_error="Enter an IANA time zone and a valid resume date.")
         digests.save(user, prefs)
         return RedirectResponse("/notes#daily-email", status_code=303)
+
+    def reader(request: Request) -> tuple[Identity, dict[str, Any], tuple[str, ...]] | Response:
+        """Who reads a Knowledge or Ask page, and which projects' cards and records it may show.
+
+        The scope comes from the signed-in person's memberships and the project in the path. No
+        handler below declares a `project` parameter: on the workspace routes FastAPI would read
+        it from the query string.
+        """
+        project = request.path_params.get("project")
+        user = identity(request)
+        if not user:
+            return RedirectResponse("/login", status_code=303)
+        projects = store.projects(user)
+        current = next((p for p in projects if p["slug"] == project), None)
+        if project is not None and current is None:
+            return Response(status_code=404)
+        scope = tuple(sorted(member_projects(store, user))) if project is None else (project,)
+        context: dict[str, Any] = {
+            "projects": projects, "current": current,
+            "prefix": f"/projects/{project}" if project else "",
+            "project_names": {p["slug"]: p["name"] for p in projects},
+            "kind_names": browse.KIND_NAMES, "record_kind": browse.record_kind,
+            "client_of": client_of_id,
+        }
+        return user, context, scope
+
+    @app.get("/knowledge")
+    @app.get("/projects/{project}/knowledge")
+    def knowledge_view(request: Request,
+                       show: Literal["cards", "records", "database"] = "cards",
+                       number: Annotated[int, Query(ge=1, le=10000)] = 1,
+                       after: Annotated[str, Query(max_length=512)] = "") -> Response:
+        found = reader(request)
+        if isinstance(found, Response):
+            return found
+        user, context, scope = found
+        if corpus is None:
+            return render_section(request, "knowledge", request.path_params.get("project"))
+        here = f"{context['prefix']}/knowledge"
+        rows: list[dict] = []
+        previous = following = problem = None
+        if show == "database":
+            page_of = browse.database_objects(corpus, after or None)
+            rows = page_of["cards"]
+            if page_of["next_after"]:
+                following = f"{here}?{urlencode({'show': show, 'after': page_of['next_after']})}"
+            if after:
+                previous = f"{here}?show={show}"
+        else:
+            try:
+                every = (browse.record_list if show == "records" else browse.cards)(corpus, scope)
+            except RecordError as error:
+                every, problem = [], browse.unreadable(error)
+            start = (number - 1) * browse.PAGE
+            rows = every[start:start + browse.PAGE]
+            if number > 1:
+                previous = f"{here}?show={show}&number={number - 1}"
+            if start + browse.PAGE < len(every):
+                following = f"{here}?show={show}&number={number + 1}"
+        return shell(request, user, "knowledge.html", section="knowledge", **context, show=show,
+                     rows=rows, previous=previous, next=following, problem=problem,
+                     has_database=browse.has_database_objects(corpus))
+
+    @app.get("/ask")
+    @app.get("/projects/{project}/ask")
+    def ask_view(request: Request,
+                 q: Annotated[str, Query(max_length=500)] = "") -> Response:
+        found = reader(request)
+        if isinstance(found, Response):
+            return found
+        user, context, scope = found
+        project = request.path_params.get("project")
+        if corpus is None:
+            return render_section(request, "ask", project)
+        query = q.strip()
+        groups: list[dict] = []
+        database: list[dict] = []
+        problem = None
+        if query:
+            try:
+                if project is None:
+                    groups = browse.grouped_search(corpus, query, scope)
+                else:
+                    groups = [{"client": project, **browse.search(corpus, query, project)}]
+                database = browse.search_database_objects(corpus, query)
+            except RecordError as error:
+                problem = browse.unreadable(error)
+        return shell(request, user, "ask.html", section="ask", **context, query=query,
+                     groups=groups, database=database, problem=problem)
+
+    @app.get("/knowledge/card")
+    @app.get("/projects/{project}/knowledge/card")
+    def card_view(request: Request,
+                  card_id: Annotated[str, Query(alias="id", max_length=512)]) -> Response:
+        found = reader(request)
+        if isinstance(found, Response):
+            return found
+        user, context, _ = found
+        card = browse.card(corpus, card_id, request.path_params.get("project")) if corpus else None
+        if card is None:
+            return Response(status_code=404)
+        return shell(request, user, "card.html", section="knowledge", **context, card=card)
+
+    @app.get("/knowledge/record")
+    @app.get("/projects/{project}/knowledge/record")
+    def record_view(request: Request, record_id: Annotated[str, Query(alias="id", max_length=512)],
+                    offset: Annotated[int, Query(ge=0)] = 0) -> Response:
+        found = reader(request)
+        if isinstance(found, Response):
+            return found
+        user, context, _ = found
+        project = request.path_params.get("project")
+        try:
+            record = browse.record(corpus, record_id, project, offset) if corpus else None
+        except RecordError as error:
+            return shell(request, user, "problem.html", 500, section="knowledge", **context,
+                         problem=browse.unreadable(error))
+        if record is None:
+            return Response(status_code=404)
+        return shell(request, user, "record.html", section="knowledge", **context, record=record)
+
+    @app.get("/knowledge/asset")
+    @app.get("/projects/{project}/knowledge/asset")
+    def asset_view(request: Request,
+                   asset_id: Annotated[str, Query(alias="id", max_length=512)]) -> Response:
+        found = reader(request)
+        if isinstance(found, Response):
+            return found
+        asset = browse.asset(corpus, asset_id, request.path_params.get("project")) if corpus else None
+        if asset is None:
+            return Response(status_code=404)
+        return Response(asset.data, media_type=asset.mime_type)
 
     def render_section(request: Request, section: str, project: str | None) -> Response:
         if section not in SECTIONS:

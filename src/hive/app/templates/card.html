@@ -1,0 +1,40 @@
+{% extends 'shell.html' %}
+{% from 'scope_parts.html' import scope_name, scope_prefix with context %}
+{% block title %}{{ card.title }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="breadcrumb"><a href="{{ prefix }}/knowledge">Knowledge</a> / Card</p>
+  <p class="eyebrow">{{ kind_names.get(card.type, card.type | capitalize) }} · {{ scope_name(card.client, project_names) }}{% if card.product %} · {{ card.product }}{% endif %}</p>
+  <h1>{{ card.title }}</h1>
+  {% if card.description %}<p>{{ card.description }}</p>{% endif %}
+  {% if card.since or card.until %}<p>{% if card.since %}Since {{ card.since }}{% endif %}{% if card.since and card.until %} · {% endif %}{% if card.until %}Until {{ card.until }}{% endif %}</p>{% endif %}
+  {% if card.notice %}<p><span class="badge attention">{{ card.notice }}</span></p>{% endif %}
+</div>
+{% macro links(title, id, items) %}
+<section class="panel settings-panel" aria-labelledby="{{ id }}">
+  <h2 id="{{ id }}">{{ title }}</h2>
+  <ul class="project-list">
+    {% for item in items %}<li><a class="text-link" href="{{ scope_prefix(client_of(item.id)) }}/knowledge/card?id={{ item.id | urlencode }}">{{ item.title }}</a></li>{% endfor %}
+  </ul>
+</section>
+{% endmacro %}
+{% if card.corrections %}{{ links('Corrected by', 'corrections', card.corrections) }}{% endif %}
+{% if card.corrects %}{{ links('Corrects', 'corrects', [card.corrects]) }}{% endif %}
+<pre class="panel card-file" aria-label="Card text">{{ card.text }}</pre>
+{% for asset in card.assets %}
+<figure class="panel card-asset">
+  <img src="{{ prefix }}/knowledge/asset?id={{ asset | urlencode }}" alt="Picture the card refers to: {{ asset.split('/')[-1] }}">
+  <figcaption>{{ asset.split('/')[-1] }}</figcaption>
+</figure>
+{% endfor %}
+{% if card.related %}{{ links('Related cards', 'related', card.related) }}{% endif %}
+{% if card.records or card.sources %}
+<section class="panel settings-panel" aria-labelledby="sources">
+  <h2 id="sources">Sources</h2>
+  <ul class="project-list">
+    {% for item in card.records %}<li><a class="text-link" href="{{ scope_prefix(item.client) }}/knowledge/record?id={{ item.id | urlencode }}">{{ item.id }}</a> <span class="badge">{{ item.kind }}</span></li>{% endfor %}
+    {% for ref in card.sources if ref not in card.records | map(attribute='id') %}<li>{{ ref }}</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

@@ -21,6 +21,7 @@ from mcp.server.mcpserver import (
     MCPServer,
     Resolve,
 )
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ClientCapabilities, InitializeRequest, ToolAnnotations
 from pydantic import BaseModel, StrictBool, ValidationError, WithJsonSchema
@@ -31,9 +32,11 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from hive.core.mcp import tool_annotations
+from hive.serve.retrieval import Corpus, register_retrieval
 
 from .cards import Draft, parse_draft
 from .config import Settings
+from .corpus import BUILT_IN_SKILLS, member_projects
 from .db import Identity, ProjectUnavailable, Store
 from .legacy import LegacyNotes
 from .review import (
@@ -54,7 +57,6 @@ from .review import (
 # a person drafts or reviews. The instructions every session receives are the rules a client
 # without Skills support still needs to draft and review safely, and point at both skills.
 CONNECTOR_INSTRUCTIONS = Path(__file__).with_name("connector-instructions.md").read_text(encoding="utf-8")
-SKILLS = SkillCatalog(Path(__file__).with_name("assistant_skills"))
 
 
 def _supports_form(capabilities: ClientCapabilities | None) -> bool:
@@ -215,10 +217,22 @@ def connector_app(mcp: MCPServer, settings: Settings, *, interactive: bool):
     )
 
 
-def build_mcp(settings: Settings, store: Store) -> MCPServer:
+def build_mcp(settings: Settings, store: Store, corpus: Corpus | None = None,
+              skills: SkillCatalog = BUILT_IN_SKILLS) -> MCPServer:
+    """The connector: the review tools, and with a corpus the retrieval tools beside them."""
     mcp = MCPServer("hive-notes", instructions=CONNECTOR_INSTRUCTIONS,
-                    extensions=[Skills(SKILLS)])
+                    extensions=[Skills(skills)])
     legacy = LegacyNotes(store, settings)
+
+    async def projects(ctx: Context) -> frozenset[str]:
+        # Read on every call, so a person removed from a group or a project loses it at once.
+        try:
+            return await run_in_threadpool(member_projects, store, _caller(ctx)[0])
+        except psycopg.Error:
+            raise ToolError("Hive is temporarily unavailable.") from None
+
+    if corpus is not None:
+        register_retrieval(mcp, corpus, projects=projects)
 
     def submission(card: str, original_words: str, ctx: Context) -> Draft | dict:
         """The draft to file, or the error that refuses it.

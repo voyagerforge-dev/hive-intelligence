@@ -51,7 +51,8 @@ def auth_params(browser, client_id, redirect=REDIRECT, **extra):
             "code_challenge": create_s256_code_challenge(VERIFIER)}
 
 
-def get_code(browser, provider, client_id, redirect=REDIRECT, **extra):
+def authorize(browser, provider, client_id, redirect=REDIRECT, **extra):
+    """Consent and sign in, and return what the server sends back to the assistant's redirect."""
     response = browser.get("/oauth/authorize", params=auth_params(browser, client_id, redirect, **extra))
     assert response.status_code == 200, response.text
     assert urlsplit(redirect).netloc in response.text
@@ -67,7 +68,11 @@ def get_code(browser, provider, client_id, redirect=REDIRECT, **extra):
     assert target.netloc == urlsplit(redirect).netloc and target.path == urlsplit(redirect).path
     args = parse_qs(target.query)
     assert args["state"] == ["assistant-state"]
-    return args["code"][0]
+    return args
+
+
+def get_code(browser, provider, client_id, redirect=REDIRECT, **extra):
+    return authorize(browser, provider, client_id, redirect, **extra)["code"][0]
 
 
 def exchange(browser, client_id, code, redirect=REDIRECT, **extra):
@@ -160,6 +165,25 @@ def test_dynamic_sign_in_refresh_isolation_and_replay(connector, database):
 
 
 LOOPBACK = "http://127.0.0.1:41234/callback"
+
+
+def test_authorization_response_names_this_server(connector):
+    """RFC 9207: an assistant that connects to several servers checks `iss` to tell which answered."""
+    browser, provider, _ = connector
+    discovery = browser.get("/.well-known/oauth-authorization-server").json()
+    assert discovery["authorization_response_iss_parameter_supported"] is True
+    provider.groups = ["sample-kites"]
+    returned = authorize(browser, provider, dynamic(browser))
+    assert returned["iss"] == [discovery["issuer"]] == [str(browser.base_url)]
+
+
+@pytest.mark.parametrize(("application_type", "redirect"), [
+    ("native", "http://127.0.0.1:52000/callback"), ("web", REDIRECT),
+])
+def test_registration_accepts_either_application_type(connector, application_type, redirect):
+    """MCP clients state `application_type` when they register themselves."""
+    browser, _, _ = connector
+    dynamic(browser, redirect, application_type=application_type)
 
 
 def test_loopback_redirects_ignore_only_the_port(connector):

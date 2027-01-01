@@ -16,6 +16,7 @@ from authlib.oauth2.rfc6750 import BearerTokenGenerator
 from authlib.oauth2.rfc7591 import ClientRegistrationEndpoint
 from authlib.oauth2.rfc7591.errors import InvalidClientMetadataError
 from authlib.oauth2.rfc7636 import CodeChallenge
+from authlib.oauth2.rfc9207 import IssuerParameter
 from cryptography.fernet import Fernet, InvalidToken
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -220,6 +221,17 @@ class Registration(ClientRegistrationEndpoint):
         self.server.insert_client(client_info, client_metadata, "dynamic")
 
 
+class Issuer(IssuerParameter):
+    """RFC 9207: name this server on every authorization response, so that an assistant that
+    connects to more than one server can tell which one answered."""
+
+    def __init__(self, issuer: str):
+        self.issuer = issuer
+
+    def get_issuer(self) -> str:
+        return self.issuer
+
+
 class Server(AuthorizationServer):
     # /oauth/authorize validates before company sign-in and oauth_error never redirects errors,
     # so deferring errors for anonymous users would render the consent page for invalid requests.
@@ -235,6 +247,7 @@ class Server(AuthorizationServer):
         self.register_grant(CodeGrant, [S256Only()])
         self.register_grant(RefreshGrant)
         self.register_endpoint(Registration)
+        self.register_extension(Issuer(settings.public_origin))
         self.register_token_generator("default", BearerTokenGenerator(
             lambda **_: generate_token(48), lambda **_: generate_token(64), ACCESS_SECONDS,
         ))

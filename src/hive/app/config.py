@@ -74,6 +74,16 @@ class BackupSettings(BackupDestination):
 
 class Settings(BackupDestination):
     public_origin: str
+    # The corpus the app searches and shows. Empty CONCEPTS_DIR leaves search off.
+    concepts_dir: str = ""
+    clients_dir: str = ""
+    records_dir: str = ""
+    assets_dir: str = ""
+    skills_dir: str = ""
+    index_path: str = ""
+    corpus_dir: str = ""
+    max_cards: int = Field(default=8, ge=1)
+    max_chars: int = Field(default=40_000, ge=1)
     oidc_issuer: str
     oidc_client_id: str = Field(min_length=1)
     oidc_client_secret: SecretStr = Field(min_length=1)
@@ -122,6 +132,12 @@ class Settings(BackupDestination):
         if self.publication_outbox is not None and self.publication_repository:
             raise ValueError("Choose either a publication outbox or a hosted repository.")
         return self
+
+    @field_validator("concepts_dir", "clients_dir", "records_dir", "assets_dir", "skills_dir",
+                     "index_path", "corpus_dir")
+    @classmethod
+    def trimmed_path(cls, value: str) -> str:
+        return value.strip()
 
     @field_validator("connector_encryption_key")
     @classmethod

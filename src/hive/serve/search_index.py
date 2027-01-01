@@ -657,7 +657,7 @@ class SearchIndex:
         return stale
 
 
-def require_index(value: str) -> SearchIndex | None:
+def require_index(value: str, *, setting: str = "INDEX_PATH") -> SearchIndex | None:
     """The index that INDEX_PATH names, or None when it is empty. A path that names no file is
     refused: a server started on a mistyped path would search the folders and look healthy."""
     given = value.strip()
@@ -665,8 +665,8 @@ def require_index(value: str) -> SearchIndex | None:
         return None
     path = Path(given).expanduser()
     if not path.is_file():
-        raise SystemExit(f"INDEX_PATH={value} is not a file. Build it with `hive index build`, "
-                         f"or leave INDEX_PATH empty to search the folders.")
+        raise SystemExit(f"{setting}={value} is not a file. Build it with `hive index build`, "
+                         f"or leave {setting} empty to search the folders.")
     return SearchIndex(path)
 
 

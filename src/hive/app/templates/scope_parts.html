@@ -1,0 +1,20 @@
+{% macro scope_name(client, names) %}{{ names[client] if client else 'Shared' }}{% endmacro %}
+
+{# A card or record of a project opens on that project's page, which is where it may be read. #}
+{% macro scope_prefix(client) %}{% if client %}/projects/{{ client }}{% endif %}{% endmacro %}
+
+{% macro card_item(row, client, names, level='h2') %}
+<li class="panel note">
+  <p class="eyebrow">{% if row.type %}{{ kind_names.get(row.type, row.type | capitalize) }} · {% endif %}{{ scope_name(client, names) }}{% if row.product %} · {{ row.product }}{% endif %}</p>
+  <{{ level }}><a class="text-link" href="{{ scope_prefix(client) }}/knowledge/card?id={{ row.id | urlencode }}">{{ row.title or row.id }}</a></{{ level }}>
+  {% if row.description %}<p>{{ row.description }}</p>{% endif %}
+</li>
+{% endmacro %}
+
+{% macro record_item(row, names, level='h2') %}
+<li class="panel note">
+  <p class="eyebrow">{{ record_kind(row.id) }} · {{ scope_name(row.client, names) }} · {{ row.version }}</p>
+  <{{ level }}><a class="text-link" href="{{ scope_prefix(row.client) }}/knowledge/record?id={{ row.id | urlencode }}">{{ row.title or row.name or row.record.split('/')[-1] }}</a></{{ level }}>
+  {% if row.preview %}<p>{{ row.preview }}</p>{% endif %}
+</li>
+{% endmacro %}
