@@ -3515,7 +3515,7 @@ wheels = [
 
 [[package]]
 name = "vf-hive"
-version = "0.14.0"
+version = "0.15.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -3677,7 +3677,7 @@ provides-extras = ["serve", "app", "ingest", "dbparse", "r2", "local-docling", "
 
 [[package]]
 name = "vf-hive-prep"
-version = "0.14.0"
+version = "0.15.0"
 source = { editable = "tooling/hive-prep" }
 dependencies = [
     { name = "click" },
