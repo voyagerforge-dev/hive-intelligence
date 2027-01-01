@@ -52,7 +52,8 @@ finds a difference.
 - A file that did not change is a hard link to the same file in the snapshot before, where the
   filesystem allows it. Snapshot files are read-only: do not edit them.
 - `SHA256SUMS` has the format of GNU `sha256sum`, so `sha256sum -c SHA256SUMS` checks a snapshot
-  without Hive.
+  without Hive. The uutils `sha256sum` of Ubuntu 26.04 cannot read the line of a name that holds a
+  backslash or a line break: use `gnusha256sum` there.
 - `restore` never replaces a file. When the folder holds other content at one of the paths, it
   writes nothing.
 - A snapshot in the store is on the same disk as the data. Copy `<store>/snapshots` elsewhere

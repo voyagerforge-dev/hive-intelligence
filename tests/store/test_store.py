@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -55,7 +56,7 @@ def run(capsys):
 
 
 def test_a_snapshot_is_a_dated_folder_of_plain_files_with_a_sha256_for_each(store, run):
-    # Names that `sha256sum` must escape, so that coreutils alone can check any snapshot.
+    # Names that `sha256sum` must escape, so that GNU coreutils alone can check any snapshot.
     odd = {"records/widget/back\\slash.txt": "a", "records/widget/two\nlines.txt": "b"}
     put(store / "data", odd)
     built = run("build")
@@ -65,7 +66,9 @@ def test_a_snapshot_is_a_dated_folder_of_plain_files_with_a_sha256_for_each(stor
     sums = copied.pop("SHA256SUMS")
     assert copied == {name: text.encode() for name, text in {**FILES, **odd}.items()}
     assert hashlib.sha256(ROWS.encode()).hexdigest().encode() in sums
-    checked = subprocess.run(["sha256sum", "--strict", "-c", "SHA256SUMS"], cwd=snapshot,
+    # Ubuntu 26.04 has the uutils sha256sum, which cannot read an escaped line, and GNU's beside it.
+    gnu = shutil.which("gnusha256sum") or "sha256sum"
+    checked = subprocess.run([gnu, "--strict", "-c", "SHA256SUMS"], cwd=snapshot,
                              capture_output=True, text=True, check=False)
     assert checked.returncode == 0, checked.stdout + checked.stderr
     assert (built["files"], built["digest"]) == (5, hashlib.sha256(sums).hexdigest())

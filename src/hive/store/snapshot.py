@@ -1,7 +1,7 @@
 """A snapshot is a dated folder of plain copies of the store's data, with a SHA256SUMS file.
 
     <store>/snapshots/<time>-<random>/
-        SHA256SUMS          one line for each file, as `sha256sum -c` reads it
+        SHA256SUMS          one line for each file, as GNU `sha256sum -c` reads it
         concepts/ ...       the files, at the paths they had below <store>/data
 
 A snapshot is never changed after it appears. Its files are read-only, because an unchanged
