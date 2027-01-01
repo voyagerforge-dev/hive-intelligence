@@ -1,6 +1,6 @@
 [project]
 name = "vf-hive-serve"
-version = "0.12.0"
+version = "0.13.0"
 description = "hive-serve is now part of vf-hive; this last release keeps the old names working"
 requires-python = ">=3.12"
 license = "Apache-2.0"
@@ -10,7 +10,7 @@ classifiers = [
     "Development Status :: 7 - Inactive",
     "Programming Language :: Python :: 3",
 ]
-dependencies = ["vf-hive[serve]==0.12.0"]
+dependencies = ["vf-hive[serve]==0.13.0"]
 
 [project.urls]
 Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"

@@ -1,6 +1,6 @@
 [project]
 name = "vf-hive-ingest"
-version = "0.12.0"
+version = "0.13.0"
 description = "hive-ingest is now part of vf-hive; this last release keeps the old names working"
 requires-python = ">=3.12"
 license = "Apache-2.0"
@@ -10,7 +10,7 @@ classifiers = [
     "Development Status :: 7 - Inactive",
     "Programming Language :: Python :: 3",
 ]
-dependencies = ["vf-hive[ingest]==0.12.0"]
+dependencies = ["vf-hive[ingest]==0.13.0"]
 
 [project.urls]
 Homepage = "https://github.com/voyagerforge-dev/hive-intelligence"
@@ -23,8 +23,8 @@ Issues = "https://github.com/voyagerforge-dev/hive-intelligence/issues"
 hiveingest = "hive.ingest.cli:main"
 
 [project.optional-dependencies]
-local-docling = ["vf-hive[local-docling]==0.12.0"]
-local-ml = ["vf-hive[local-ml]==0.12.0"]
+local-docling = ["vf-hive[local-docling]==0.13.0"]
+local-ml = ["vf-hive[local-ml]==0.13.0"]
 
 [build-system]
 requires = ["hatchling"]
