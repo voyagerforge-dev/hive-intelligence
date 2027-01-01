@@ -113,6 +113,13 @@ def build_http_app(settings: Settings) -> FastAPI:
         except Exception as exc:  # noqa: BLE001 - the app must start while the database is away
             LOG.warning("Digest scheduler start failed (%s)", type(exc).__name__)
 
+    async def export_now() -> None:
+        # Before the first request: the served folders may be the export, which an import changed.
+        try:
+            await run_in_threadpool(worker.refresh_export)
+        except Exception as exc:  # noqa: BLE001 - the app must start while the database is away
+            LOG.warning("Export at startup failed (%s)", type(exc).__name__)
+
     async def release_holds() -> None:
         while True:
             await anyio.sleep(15)
@@ -125,6 +132,7 @@ def build_http_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         await start_scheduler_clock()
+        await export_now()
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(release_holds)
             try:

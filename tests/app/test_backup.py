@@ -75,12 +75,12 @@ def populate(dsn):
                 '2026-11-25T08:00:00Z', '2026-11-25T08:01:00Z');
             INSERT INTO hive_app.digest_scheduler (last_run_at) VALUES ('2026-11-25T08:15:00Z');
             INSERT INTO hive_app.contributor_display (enabled) VALUES (false);
-            INSERT INTO hive_app.card_versions (card_id, client, content, changed_by, approvals,
+            INSERT INTO hive_app.card_versions (card_id, number, client, content, changed_by, approvals,
                 published_at, source, origin, summary)
-                VALUES ('clients/kites/memory/green-kite', 'kites', 'Fictional approved body', 'Sample Maker',
+                VALUES ('clients/kites/memory/green-kite', 1, 'kites', 'Fictional approved body', 'Sample Maker',
                     '[{"level": 1, "name": "Sample Reviewer"}]', '2026-11-25T09:16:00Z', 'review',
                     'sample-job', 'Green kite');
-            INSERT INTO hive_app.change_edits (project_slug, change_id, card_id, content, base_version)
+            INSERT INTO hive_app.change_edits (project_slug, change_id, card_id, content, base_id)
                 SELECT 'kites', 'blue', card_id, 'Fictional newer body', version_id FROM hive_app.card_versions;
         """)
 

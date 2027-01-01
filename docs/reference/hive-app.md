@@ -7,8 +7,8 @@ outbox or an export folder. Package `hive.app`, installed with `pip install "vf-
 
 Hive App is the **only supported write and review route** for a Hive corpus. It stores drafts,
 approvals and card versions in Postgres and calls no LLM. It never writes the corpus folders that it
-reads, unless you serve them from its own [export folder](#publish-reviewed-cards). One Hive App
-serves one Hive. For configuration variables, see [Configuration](configuration.md#hive-app).
+reads, unless you serve them from its own [export folder](#export-folder). One Hive App serves
+one Hive. For configuration variables, see [Configuration](configuration.md#hive-app).
 
 ## CLI commands
 
@@ -161,7 +161,8 @@ appear when `HIVE_APP_CLIENTS_DIR` is set. They send nothing.
 **In-chat forms.** Where the assistant declares form elicitation, in the request on the
 2026-07-28 protocol or over a stateful session on the 2025-11-25 one, the person answers in a
 form before anything is written. `decide` and `decide_batch` read back the exact changes to
-confirm. `propose_change` shows the project, the title and the number of cards. Only `decide` asks for a missing decline reason, by first offering the four reasons;
+confirm. `propose_change` shows the project, the title and the number of cards. Only `decide` asks
+for a missing decline reason, by first offering the four reasons;
 `decide_batch` refuses a decline without one. `submit_card` shows the project, type and the
 contributor's one-line title to confirm. The review forms carry only tool values and card IDs,
 and no form carries the card body or the person's own words. Declining a form changes nothing.
@@ -233,8 +234,9 @@ add versions but cannot change or remove them. The versions are part of the data
 
 ## Change published cards
 
-A **change** is one review card that creates, edits, restores or retires from 1 to 500 cards. Its cards publish together or not at all. To restore an earlier version, file a change that
-names the version; it goes through review like any other edit.
+A **change** is one review card that creates, edits, restores or retires from 1 to 500 cards. Its
+cards publish together or not at all. To restore an earlier version, file a change that names the
+version; it goes through review like any other edit.
 
 File a change with the `propose_change` tool, or edit the files of an export and run
 `hive app propose-change`. The project's approval route applies, and a reviewer decides the change

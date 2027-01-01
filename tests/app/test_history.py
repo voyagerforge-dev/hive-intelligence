@@ -17,11 +17,13 @@ from html import unescape
 import httpx
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 
 from hive.app import changes, export, git_import
 from hive.app.cli import propose
 from hive.app.db import Identity, Store, initialize
 from hive.app.publication import Export, GitHub, Outbox, ReviewWorker
+from hive.app.web import build_http_app
 from hive.serve.tools import find_concepts
 from tests.app.test_notes import tool
 from tests.app.test_review import REVIEWER, decide, elapsed, file, open_card, publish_all
@@ -95,7 +97,8 @@ def test_every_publication_keeps_who_changed_and_approved_it_and_restores_throug
                    extra="since: 2025-01-01\n")
     publish_change(client, database, store, outbox, [{"card_id": card_id, "content": green}])
     newest, oldest = history_of(client, card_id)
-    assert (newest["current"], oldest["version"]) == (True, first["version"])
+    # Each card counts its own versions.
+    assert (newest["current"], newest["version"], oldest["version"]) == (True, 2, 1)
     difference = tool(client, "compare_card_versions", {
         "card_id": card_id, "from_version": oldest["version"], "to_version": newest["version"],
     })["card_content_diff"].splitlines()
@@ -319,6 +322,19 @@ def test_git_history_imports_as_versions(hive, tmp_path):
     (tmp_path / "plain").mkdir()
     with pytest.raises(ValueError):
         git_import.import_git(store, tmp_path / "plain")
+
+
+def test_the_app_serves_the_export_as_soon_as_it_starts(hive, settings, tmp_path):
+    store = hive[2]
+    repo = tmp_path / "corpus"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, {"concepts/guide.md": concept("Guide", "Start here.")}, "Add a guide", day="01")
+    git_import.import_git(store, repo)
+    served = tmp_path / "served"
+    settings = settings.model_copy(update={"publication_export": served, "concepts_dir": served / "concepts"})
+    with TestClient(build_http_app(settings), base_url=settings.public_origin):
+        assert (served / "concepts/guide.md").read_text() == concept("Guide", "Start here.")
 
 
 def test_import_adds_only_what_differs_from_a_publication_hive_made(hive, tmp_path):

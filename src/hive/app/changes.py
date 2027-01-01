@@ -146,7 +146,7 @@ def file_change(store: Store, user: Identity, *, project: str, title: str, reaso
                 content, label = _retired(edit.card_id, before, today), "Retired"
             elif edit.restore_version is not None:
                 found = conn.execute("SELECT content FROM hive_app.card_versions "
-                                     "WHERE card_id=%s AND version_id=%s",
+                                     "WHERE card_id=%s AND number=%s",
                                      (edit.card_id, edit.restore_version)).fetchone()
                 if found is None:
                     raise ValueError(f"{edit.card_id}: {history.NOT_FOUND}")
@@ -178,7 +178,7 @@ def file_change(store: Store, user: Identity, *, project: str, title: str, reaso
         conn.execute("INSERT INTO hive_app.card_words VALUES (%s, %s, %s)", (project, change_id, reason))
         with conn.cursor() as cursor:
             cursor.executemany("""INSERT INTO hive_app.change_edits
-                (project_slug, change_id, card_id, content, restored_version, base_version)
+                (project_slug, change_id, card_id, content, restored_version, base_id)
                 VALUES (%s, %s, %s, %s, %s, %s)""", rows)
     return change_id
 
@@ -215,9 +215,9 @@ def _added(edit: DictRow) -> str:
 def load(conn: Connection[DictRow], row: DictRow) -> None:
     """Attach a change card's edits to its row, for the checks and the reviewer."""
     row["edits"] = conn.execute(
-        """SELECT e.card_id, e.content, e.restored_version, e.base_version, v.content AS base
+        """SELECT e.card_id, e.content, e.restored_version, e.base_id, v.content AS base
              FROM hive_app.change_edits e
-             LEFT JOIN hive_app.card_versions v ON v.version_id = e.base_version
+             LEFT JOIN hive_app.card_versions v ON v.version_id = e.base_id
             WHERE e.project_slug = %s AND e.change_id = %s ORDER BY e.card_id""",
         (row["project_slug"], row["id"])).fetchall()
     # What the change writes that was not there: the part a private data check reads.
@@ -261,5 +261,5 @@ def page(conn: Connection[DictRow], row: DictRow, offset: int) -> dict:
             # Publishing refuses these: someone else changed them after this change was filed.
             "changed_since_filing": [edit["card_id"] for edit in edits
                                      if (current.get(edit["card_id"]) or {}).get("version_id")
-                                     != edit["base_version"]],
+                                     != edit["base_id"]],
             "edits": listed}

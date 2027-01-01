@@ -36,13 +36,15 @@ def record(conn: Connection[Any], card_id: str, content: str | None, *, changed_
            origin: str, approvals: Sequence[dict] = (), summary: str = "",
            published_at: datetime | None = None) -> bool:
     """Add one version. False when this origin already recorded the card."""
+    # Every writer holds LOCK, so two of them never take the same number.
     return conn.execute(
         """INSERT INTO hive_app.card_versions
-             (card_id, client, content, changed_by, approvals, published_at, source, origin, summary)
-           VALUES (%s, %s, %s, %s, %s, COALESCE(%s, clock_timestamp()), %s, %s, %s)
+             (card_id, number, client, content, changed_by, approvals, published_at, source, origin, summary)
+           VALUES (%s, (SELECT COALESCE(max(number), 0) + 1 FROM hive_app.card_versions WHERE card_id=%s),
+                   %s, %s, %s, %s, COALESCE(%s, clock_timestamp()), %s, %s, %s)
            ON CONFLICT (card_id, origin) DO NOTHING""",
-        (card_id, client_of_id(card_id), content, changed_by, Jsonb(list(approvals)), published_at,
-         source, origin, summary)).rowcount == 1
+        (card_id, card_id, client_of_id(card_id), content, changed_by, Jsonb(list(approvals)),
+         published_at, source, origin, summary)).rowcount == 1
 
 
 def approvals(conn: Connection[DictRow] | Cursor[DictRow], project: str, row_id: str) -> list[dict]:
@@ -78,7 +80,7 @@ def diff(old: str | None, new: str | None, old_label: str, new_label: str) -> st
 
 def _versions(conn: Connection[DictRow], card_id: str) -> list[DictRow]:
     """Newest first. RLS leaves a client card's rows out for anyone outside its project."""
-    rows = conn.execute("""SELECT version_id, content, changed_by, approvals, published_at, source, summary
+    rows = conn.execute("""SELECT number, content, changed_by, approvals, published_at, source, summary
             FROM hive_app.card_versions WHERE card_id=%s ORDER BY published_at DESC, version_id DESC""",
                         (card_id,)).fetchall()
     if not rows:
@@ -102,7 +104,7 @@ def _title(content: str | None) -> str | None:
 def versions(store: Store, user: Identity, card_id: str) -> list[dict]:
     with store.scope(user) as conn:
         rows = _versions(conn, card_id)
-    return [{"version": row["version_id"], "published_at": row["published_at"],
+    return [{"version": row["number"], "published_at": row["published_at"],
              "title": _title(row["content"]),
              "changed_by": row["changed_by"], "approvals": row["approvals"], "source": row["source"],
              "summary": row["summary"], "deleted": row["content"] is None, "current": index == 0}
@@ -112,7 +114,7 @@ def versions(store: Store, user: Identity, card_id: str) -> list[dict]:
 def content(store: Store, user: Identity, card_id: str, version: int) -> str:
     with store.scope(user) as conn:
         for row in _versions(conn, card_id):
-            if row["version_id"] == version:
+            if row["number"] == version:
                 return shown(row["content"])
     raise ValueError(NOT_FOUND)
 
@@ -120,7 +122,7 @@ def content(store: Store, user: Identity, card_id: str, version: int) -> str:
 def compare(store: Store, user: Identity, card_id: str, old: int, new: int) -> str:
     """The lines that changed from version `old` to version `new`; empty when they read the same."""
     with store.scope(user) as conn:
-        found = {row["version_id"]: row["content"] for row in _versions(conn, card_id)}
+        found = {row["number"]: row["content"] for row in _versions(conn, card_id)}
     if old not in found or new not in found:
         raise ValueError(NOT_FOUND)
     return diff(found[old], found[new], f"version {old}", f"version {new}")

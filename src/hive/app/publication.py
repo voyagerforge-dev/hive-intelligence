@@ -241,9 +241,9 @@ class ReviewWorker:
                                       ORDER BY id""").fetchall()
         for row in pending:
             self._publish(row["project_slug"], row["id"])
-        self._export()
+        self.refresh_export()
 
-    def _export(self) -> None:
+    def refresh_export(self) -> None:
         """Keep the export folder at the newest version, whether a review or an import added it."""
         if self.export_dir is None:
             return
@@ -419,7 +419,7 @@ class ReviewWorker:
         """Why this publication must not start, or None."""
         if row["proposed_type"] == "change":
             latest = history.latest(conn, list(versions))
-            if any((latest.get(edit["card_id"]) or {}).get("version_id") != edit["base_version"]
+            if any((latest.get(edit["card_id"]) or {}).get("version_id") != edit["base_id"]
                    for edit in row["edits"]):
                 return "A card in this change was changed after it was filed. File the change again."
         found = corpus_checks.findings(conn, versions, self.corpus)
