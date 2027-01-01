@@ -17,7 +17,7 @@ from prometheus_client import (
 )
 from prometheus_client.core import GaugeMetricFamily
 
-from hive.serve.resolver import load_index
+from hive.serve.search_index import SearchIndex, load_cards
 
 REGISTRY = CollectorRegistry()
 
@@ -176,9 +176,10 @@ def db_object_samples(concepts_dir) -> dict[str, int]:
     return counts
 
 
-def content_samples(concepts_dir, clients_dir, conn_factory) -> dict:
+def content_samples(concepts_dir, clients_dir, conn_factory,
+                    prebuilt: SearchIndex | None = None) -> dict:
     cards: dict[tuple, int] = {}
-    for c in load_index(concepts_dir, clients_dir):
+    for c in load_cards(concepts_dir, clients_dir, prebuilt):
         key = (c.get("product") or "none", c.get("regime") or "none")
         cards[key] = cards.get(key, 0) + 1
     rows: dict[str, int] = {}
@@ -249,7 +250,9 @@ class ContentCollector:
         yield rows
 
 
-def register_content_collector(concepts_dir, clients_dir, conn_factory, ttl_s: float = 30.0):
+def register_content_collector(concepts_dir, clients_dir, conn_factory, ttl_s: float = 30.0,
+                               prebuilt: SearchIndex | None = None):
     REGISTRY.register(
-        ContentCollector(lambda: content_samples(concepts_dir, clients_dir, conn_factory),
-                         ttl_s=ttl_s))
+        ContentCollector(
+            lambda: content_samples(concepts_dir, clients_dir, conn_factory, prebuilt),
+            ttl_s=ttl_s))

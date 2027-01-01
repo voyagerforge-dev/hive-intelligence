@@ -15,7 +15,7 @@ from mcp.types import ImageContent, TextContent
 from hive.core.corpus import require_dir
 from hive.core.mcp import refusals, tool_annotations
 from hive.gen.records import require_shared_records
-from hive.serve import assets, dbobjects, ledger, records, resolver, skills, tools
+from hive.serve import assets, dbobjects, ledger, records, resolver, search_index, skills, tools
 from hive.serve.identity import resolve_owner
 from hive.serve.metrics import track_tool
 from hive.serve.semantic import SemanticLayer
@@ -97,7 +97,7 @@ def owner_from_ctx(ctx: Context, settings) -> str:
     return resolve_owner(headers, settings)
 
 
-def build_mcp(settings, conn_factory, semantic=None) -> MCPServer:
+def build_mcp(settings, conn_factory, semantic=None, prebuilt=None) -> MCPServer:
     """The MCP server for the configured TOOL_PROFILE.
 
     `conn_factory` opens a ledger connection. Only the full profile's tools use it, so under
@@ -133,7 +133,10 @@ def build_mcp(settings, conn_factory, semantic=None) -> MCPServer:
     # this door builds its own from settings.
     if semantic is None:
         semantic = SemanticLayer.from_settings(settings)
-    _register_retrieval(mcp, settings, cdir, cldir, rdir, adir, semantic)
+    # The search index is optional too, and shared with the REST door in the same way.
+    if prebuilt is None:
+        prebuilt = search_index.require_index(settings.index_path)
+    _register_retrieval(mcp, settings, cdir, cldir, rdir, adir, semantic, prebuilt)
     if profile == FULL:
         _register_ledger(mcp, settings, conn_factory)
     return mcp
@@ -155,29 +158,45 @@ def skills_extensions(settings) -> list[Skills]:
         raise SystemExit(f"SKILLS_DIR={settings.skills_dir}: {error}") from None
 
 
-def _warm_indexes(concepts_dir, clients_dir, records_dir) -> threading.Thread:
+def _warm_indexes(concepts_dir, clients_dir, records_dir,
+                  prebuilt: search_index.SearchIndex | None = None) -> threading.Thread:
     """Build the concept index and shared record manifests in one background daemon thread.
+
+    With a search index, check it against the folders instead, and build only what it cannot
+    serve.
 
     Failures are logged and dropped so startup and `/healthz` never block or fail; a real
     corpus error is surfaced on the request path when a search runs. Client-scoped record
     manifests are not warmed, so they are not held in memory for the life of the server.
     """
     def run() -> None:
-        try:
-            resolver.load_index(concepts_dir, clients_dir)
-        except Exception:
-            logger.exception("could not pre-build the concept index for %s", concepts_dir)
-        try:
-            records.warm_shared(records_dir)
-        except Exception:
-            logger.exception("could not pre-build the shared record index for %s", records_dir)
+        stale = {"cards", "shared records"}
+        if prebuilt is not None:
+            try:
+                stale = prebuilt.verify(concepts_dir, clients_dir, records_dir)
+            except Exception:
+                logger.exception("could not check the search index %s", prebuilt.path)
+            if "database objects" in stale:
+                dbobjects.warm(concepts_dir)
+        if "cards" in stale:
+            try:
+                resolver.load_index(concepts_dir, clients_dir)
+            except Exception:
+                logger.exception("could not pre-build the concept index for %s", concepts_dir)
+        if "shared records" in stale:
+            try:
+                records.warm_shared(records_dir)
+            except Exception:
+                logger.exception("could not pre-build the shared record index for %s",
+                                 records_dir)
 
     thread = threading.Thread(target=run, name="indexes-warm", daemon=True)
     thread.start()
     return thread
 
 
-def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, semantic) -> None:
+def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, semantic,
+                        prebuilt: search_index.SearchIndex | None) -> None:
     """The corpus retrieval tools, registered in every profile. None touches the ledger."""
     # An open-world claim is a claim that a search can egress. The layer must be on (a key is
     # configured) AND its model must have a declared calibration posture: an un-postured model
@@ -190,7 +209,8 @@ def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, seman
         """List selectable OKF cards, lean (id + title, no description). Optionally scope by
         `product`, or by `client` to include that client's memory. For a topic or subject
         question, prefer `find_concepts` - listing the whole catalogue is large."""
-        return await _run_sync(tools.list_concepts, cdir, cldir, client=client, product=product)
+        return await _run_sync(tools.list_concepts, cdir, cldir, client=client, product=product,
+                               prebuilt=prebuilt)
 
     @mcp.tool(**_read_only("Search Concept Cards", open_world=calls_out))
     @track_tool("find_concepts")
@@ -225,6 +245,7 @@ def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, seman
             semantic=semantic,
             as_of=as_of,
             records_dir=rdir,
+            prebuilt=prebuilt,
         )
 
     @mcp.tool(**_read_only("Get Card"))
@@ -261,6 +282,7 @@ def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, seman
             clients_dir=cldir,
             client=client,
             query=query,
+            prebuilt=prebuilt,
         )
 
     @mcp.tool(**_read_only("Search Database Objects"))
@@ -275,7 +297,8 @@ def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, seman
         they mean. Use for schema-level questions (specific tables/columns/keys/logic); then
         load the returned ids with `resolve`/`get_card`."""
         return await _run_sync(
-            dbobjects.search, cdir, query, kind=kind, module=module, limit=limit
+            dbobjects.search, cdir, query, kind=kind, module=module, limit=limit,
+            prebuilt=prebuilt
         )
 
     @mcp.tool(**_read_only("Search Records"))
@@ -307,6 +330,7 @@ def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, seman
             limit=limit,
             card_id=card_id,
             concepts_dir=cdir,
+            prebuilt=prebuilt,
         )
 
     @mcp.tool(**_read_only("Get Record Element"))
@@ -372,8 +396,9 @@ def _register_retrieval(mcp: MCPServer, settings, cdir, cldir, rdir, adir, seman
             ImageContent(type="image", data=loaded.base64_data, mimeType=loaded.mime_type),
         ]
 
-    dbobjects.warm(cdir)   # parse the manifests now, off the request path, rather than on a user's first search
-    _warm_indexes(cdir, cldir, rdir)
+    if prebuilt is None:
+        dbobjects.warm(cdir)   # parse the manifests now, off the request path, rather than on a user's first search
+    _warm_indexes(cdir, cldir, rdir, prebuilt)
 
 
 def _register_ledger(mcp: MCPServer, settings, conn_factory) -> None:

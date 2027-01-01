@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     # value that is not a directory of such records refuses at startup. The records of a client
     # sit under its folder of CLIENTS_DIR and need no setting of their own.
     records_dir: str = ""
+    # The search index that `hive index build` wrote over the three folders above, read-only.
+    # Empty means none, and every search reads the folders. A path that names no file refuses
+    # at startup; a file that is damaged or behind its folders is not used, and the log says why.
+    index_path: str = ""
     # External visual asset store (flat diagrams, screenshots, floorplans, photos) outside the
     # corpus Git repository, for `get_asset` and the optional plain-text availability notice on
     # `get_card`. Empty disables visual asset serving cleanly; a value that does not name an

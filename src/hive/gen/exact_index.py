@@ -262,6 +262,11 @@ def extract_table_row_identifiers(rows: Sequence[Mapping[str, Any]] | None) -> f
     return frozenset(found)
 
 
+def smoothed_idf(doc_count: int, doc_freq: int) -> float:
+    """How much an identifier held by `doc_freq` of `doc_count` documents says."""
+    return math.log((1.0 + max(1, doc_count)) / (1.0 + doc_freq)) + 1.0
+
+
 class ExactIdentifierIndex:
     """Lightweight in-memory inverted index mapping normalized exact identifiers to doc ids."""
 
@@ -295,6 +300,4 @@ class ExactIdentifierIndex:
         return len(self._postings.get(tok, ()))
 
     def idf(self, identifier: str) -> float:
-        total = max(1, self.doc_count)
-        df = self.doc_freq(identifier)
-        return math.log((1.0 + total) / (1.0 + df)) + 1.0
+        return smoothed_idf(self.doc_count, self.doc_freq(identifier))

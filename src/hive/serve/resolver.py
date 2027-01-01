@@ -6,8 +6,10 @@ import os
 import re
 import threading
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from types import MappingProxyType
+from typing import NamedTuple
 
 from hive.core.corpus import CLIENT_SCOPED_TYPES, client_card_type, split_card, within
 from hive.gen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
@@ -261,47 +263,26 @@ def _concept_md_paths(concepts_dir: Path) -> list[Path]:
     return paths
 
 
-def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
+class CardFile(NamedTuple):
+    """One file that the lean index holds a row for."""
+    path: Path
+    id: str
+    # None for a shared concept card.
+    client: str | None
+    # The type of a client card; a concept card states its own.
+    kind: str | None
+
+
+def card_files(concepts_dir, clients_dir=None) -> Iterator[CardFile]:
+    """The card files of the lean index, concept cards first, each tree sorted."""
     concepts_dir = Path(concepts_dir)
     concepts_root = concepts_dir.resolve()
-    out: list[dict] = []
-    exact = ExactIdentifierIndex()
     for p in _concept_md_paths(concepts_dir):
         if p.name in ("index.md", "log.md") or not within(p, concepts_root):
             continue
         if _is_record_text(p):
             continue
-        rel = p.relative_to(concepts_dir)
-        cid = rel.with_suffix("").as_posix()
-        fm, body = split_card(p.read_text())
-        body_tokens = tokenize(body)
-        body_counts = Counter(body_tokens)
-        exact.add(cid, _card_exact_ids(fm, body))
-        out.append({"id": cid, "title": fm.get("title", cid),
-                    "_body_terms": frozenset(body_counts),
-                    "_body_tf": MappingProxyType(body_counts),
-                    "_body_len": len(body_tokens),
-                    "_exact_index": exact,
-                    "_cited_records": cited_record_ids(fm),
-                    "description": fm.get("description", ""),
-                    "regime": fm.get("regime"), "type": fm.get("type", "concept"),
-                    "version": fm.get("version"), "product": fm.get("product"),
-                    "client": None,
-                    # tags (a flat list, authored) and facets (a mapping, produced at
-                    # ingestion) carry a card's synonyms and applicability. Serving reads them
-                    # only through ranking, which indexes their terms so a paraphrase reaches
-                    # the card; they are otherwise inert here. Absent -> empty -> no effect.
-                    "tags": fm.get("tags") or [], "facets": fm.get("facets") or {},
-                    # related links (including typed `links:` targets), so the candidate union can
-                    # expand the graph from the index without a second file read; resolve still
-                    # owns the guarded, budgeted traversal that actually assembles a bundle.
-                    "related": extract_link_targets(fm),
-                    # An explicit, per-card egress attestation. The privacy projection sends a
-                    # card's text to TypeSafe ONLY when this is true; absent/false means "treat
-                    # as sensitive", so an un-attested corpus never leaves the machine.
-                    "shareable": fm.get("shareable") is True,
-                    "corrects": fm.get("corrects"), "status": fm.get("status"),
-                    "since": fm.get("since"), **browse_metadata(fm)})
+        yield CardFile(p, p.relative_to(concepts_dir).with_suffix("").as_posix(), None, None)
     cdir = clients_base(clients_dir)
     if cdir is not None and cdir.exists():
         clients_root = cdir.resolve()
@@ -309,29 +290,55 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
             if p.name in ("index.md", "log.md") or not within(p, clients_root):
                 continue
             rel = p.relative_to(cdir).with_suffix("")
-            parts = rel.parts
-            kind = client_card_type(parts)
+            kind = client_card_type(rel.parts)
             if kind is None:
                 continue  # <client>/memory/<slug>.md and <client>/issues/<slug>.md
-            fm, body = split_card(p.read_text())
-            body_tokens = tokenize(body)
-            body_counts = Counter(body_tokens)
-            exact.add("clients/" + rel.as_posix(), _card_exact_ids(fm, body))
-            out.append({"id": "clients/" + rel.as_posix(),
-                        "_body_terms": frozenset(body_counts),
-                        "_body_tf": MappingProxyType(body_counts),
-                        "_body_len": len(body_tokens),
-                        "_exact_index": exact,
-                        "_cited_records": cited_record_ids(fm),
-                        "title": fm.get("title", rel.as_posix()),
-                        "description": fm.get("description", ""),
-                        "regime": fm.get("regime"), "type": kind,
-                        "version": fm.get("version"), "product": fm.get("product"),
-                        "client": parts[0],
-                        "tags": fm.get("tags") or [], "facets": fm.get("facets") or {},
-                        "related": extract_link_targets(fm),
-                        "corrects": fm.get("corrects"), "status": fm.get("status"),
-                        "since": fm.get("since"), **browse_metadata(fm)})
+            yield CardFile(p, "clients/" + rel.as_posix(), rel.parts[0], kind)
+
+
+def card_row(card: CardFile, text: str) -> tuple[dict, list[str], frozenset[str]]:
+    """A card's metadata row, its body terms in reading order and its exact identifiers."""
+    fm, body = split_card(text)
+    # An id without "clients/" in front is the default title of a client card.
+    title = fm.get("title", card.id if card.client is None else card.id.removeprefix("clients/"))
+    row = {"id": card.id, "title": title,
+           "_cited_records": cited_record_ids(fm),
+           "description": fm.get("description", ""),
+           "regime": fm.get("regime"),
+           "type": fm.get("type", "concept") if card.client is None else card.kind,
+           "version": fm.get("version"), "product": fm.get("product"),
+           "client": card.client,
+           # tags (a flat list, authored) and facets (a mapping, produced at
+           # ingestion) carry a card's synonyms and applicability. Serving reads them
+           # only through ranking, which indexes their terms so a paraphrase reaches
+           # the card; they are otherwise inert here. Absent -> empty -> no effect.
+           "tags": fm.get("tags") or [], "facets": fm.get("facets") or {},
+           # related links (including typed `links:` targets), so the candidate union can
+           # expand the graph from the index without a second file read; resolve still
+           # owns the guarded, budgeted traversal that actually assembles a bundle.
+           "related": extract_link_targets(fm),
+           "corrects": fm.get("corrects"), "status": fm.get("status"),
+           "since": fm.get("since"), **browse_metadata(fm)}
+    if card.client is None:
+        # An explicit, per-card egress attestation. The privacy projection sends a
+        # card's text to TypeSafe ONLY when this is true; absent/false means "treat
+        # as sensitive", so an un-attested corpus never leaves the machine.
+        row["shareable"] = fm.get("shareable") is True
+    return row, tokenize(body), _card_exact_ids(fm, body)
+
+
+def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
+    out: list[dict] = []
+    exact = ExactIdentifierIndex()
+    for card in card_files(concepts_dir, clients_dir):
+        row, body_tokens, identifiers = card_row(card, card.path.read_text())
+        body_counts = Counter(body_tokens)
+        exact.add(card.id, identifiers)
+        out.append({**row,
+                    "_body_terms": frozenset(body_counts),
+                    "_body_tf": MappingProxyType(body_counts),
+                    "_body_len": len(body_tokens),
+                    "_exact_index": exact})
     return out
 
 

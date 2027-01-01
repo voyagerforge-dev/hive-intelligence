@@ -21,6 +21,7 @@ from hive.gen.exact_index import extract_exact_identifiers
 from hive.serve.ranking import score_cards
 from hive.serve.records import propagate_record_exact_ids
 from hive.serve.resolver import out_of_client_scope
+from hive.serve.search_index import SearchIndex
 
 
 def parse_day(value: object) -> date:
@@ -121,7 +122,8 @@ def _facets_overlap(card_facets, query_facets) -> bool:
 def build_union(index: list[dict], query: str, *, product=None, client=None,
                 query_facets: dict | None = None, keyword_limit: int = 40,
                 max_candidates: int = 60, as_of: date | None = None,
-                records_dir=None, clients_dir=None) -> list[dict]:
+                records_dir=None, clients_dir=None,
+                prebuilt: SearchIndex | None = None) -> list[dict]:
     """The deterministic candidate union for `query`, best-recall first, capped.
 
     Order is deliberate and is the fallback ranking when the semantic layer is off or
@@ -131,7 +133,8 @@ def build_union(index: list[dict], query: str, *, product=None, client=None,
     Dedup is by id; the cap is arithmetic and stays in code."""
     scoped = search_candidates(index, client=client, product=product, as_of=as_of)
     if (records_dir or (client is not None and clients_dir)) and extract_exact_identifiers(query):
-        scoped = propagate_record_exact_ids(scoped, records_dir, clients_dir, client=client)
+        scoped = propagate_record_exact_ids(scoped, records_dir, clients_dir, client=client,
+                                            prebuilt=prebuilt)
     keyword_hits = rank_search(query, scoped, keyword_limit)
 
     union: list[dict] = list(keyword_hits)

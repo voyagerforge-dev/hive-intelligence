@@ -35,6 +35,7 @@ JOBS = {
 # Grouped commands, `hive <group> <name>`. Every module of hive.gen.scripts is in one of them.
 GROUPS = {
     "index": ("build the indexes of a corpus", {
+        "build": "hive.gen.scripts.index_build",
         "generate": "hive.gen.scripts.index_generate",
     }),
     "cards": ("check, stamp, draft and export cards", {

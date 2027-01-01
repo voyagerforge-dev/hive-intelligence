@@ -26,7 +26,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import yaml
 
@@ -63,6 +63,9 @@ from hive.serve.resolver import (
     clients_base,
     parse_frontmatter,
 )
+
+if TYPE_CHECKING:
+    from hive.serve import search_index
 
 logger = logging.getLogger(__name__)
 
@@ -483,10 +486,15 @@ class _CitedIdentifiers:
 def _cited_exact_index(
     roots: list[Root],
     record_ids: set[str],
+    prebuilt: search_index.SearchIndex | None = None,
 ) -> _CitedIdentifiers | None:
     """A lookup view covering only `record_ids` under `roots`."""
     if not roots or not record_ids:
         return None
+    if prebuilt is not None:
+        held = prebuilt.cited_identifiers(roots, record_ids)
+        if held is not None:
+            return _CitedIdentifiers(held)
     by_record: dict[str, frozenset[str]] = {}
     for record_id in sorted(record_ids):
         try:
@@ -505,6 +513,7 @@ def propagate_record_exact_ids(
     clients_dir: object = None,
     *,
     client: str | None = None,
+    prebuilt: search_index.SearchIndex | None = None,
 ) -> list[dict]:
     """Give each scoped candidate card that cites records (`_cited_records`) the cached
     exact-identifier indexes that own those records' identifiers (`_record_indexes`).
@@ -553,8 +562,8 @@ def propagate_record_exact_ids(
         logger.warning("skipping cited-record exact identifiers: %s", error)
         return cards
 
-    shared = _cited_exact_index(shared_roots, shared_cited)
-    own = _cited_exact_index(client_only_roots, client_cited)
+    shared = _cited_exact_index(shared_roots, shared_cited, prebuilt)
+    own = _cited_exact_index(client_only_roots, client_cited, prebuilt)
     if shared is None and own is None:
         return cards
 
@@ -628,7 +637,8 @@ def _resolve_card_scope(
 
 def find(records_dir, clients_dir, query: str, client: str | None = None,
          kind: str | None = None, record: str | None = None, limit: int = 20,
-         card_id: str | None = None, concepts_dir=None) -> list[dict]:
+         card_id: str | None = None, concepts_dir=None, *,
+         prebuilt: search_index.SearchIndex | None = None) -> list[dict]:
     """The elements that answer `query`, best first, among the records that `client` sees.
 
     When `card_id` is provided, restricts search to source records cited in that card's
@@ -665,16 +675,25 @@ def find(records_dir, clients_dir, query: str, client: str | None = None,
                 return False
         return True
 
-    manifest = _index_for(roots)
-    boosts: dict[int, float] = {}
-    for token in exact_query:
-        owners = manifest.exact.lookup(token)
-        if owners:
-            boost = _W_EXACT * manifest.exact.idf(token)
-            for owner in owners:
-                boosts[int(owner)] = boosts.get(int(owner), 0.0) + boost
+    def best(ranked: dbobjects.Index | search_index.Entries,
+             exact: ExactIdentifierIndex | search_index.EntryIdentifiers) -> list[tuple]:
+        boosts: dict[int, float] = {}
+        for token in exact_query:
+            owners = exact.lookup(token)
+            if owners:
+                boost = _W_EXACT * exact.idf(token)
+                for owner in owners:
+                    boosts[int(owner)] = boosts.get(int(owner), 0.0) + boost
+        return dbobjects.rank(ranked, query, keep, limit, boosts)
+
+    rows = None
+    if prebuilt is not None:
+        rows = prebuilt.records(roots, lambda entries: best(entries, entries.exact))
+    if rows is None:
+        manifest = _index_for(roots)
+        rows = best(manifest.ranked, manifest.exact)
     hits = []
-    for row in dbobjects.rank(manifest.ranked, query, keep, limit, boosts):
+    for row in rows:
         cite, element, _, held, version, owner, section, title, preview, pending = row
         hit = {"id": cite, "type": element, "record": held, "version": version, "client": owner,
                "section": section or None, "title": title, "preview": preview}
