@@ -4,6 +4,7 @@ from importlib.metadata import version
 import pytest
 
 from hive.ingest.cli import default_jobs_dir, main
+from hive.ingest.jev import SOPS_RUN_FORM
 from tests.ingest import builders as b
 
 
@@ -77,7 +78,7 @@ def test_a_run_that_needs_a_key_it_cannot_get_says_so(tmp_path, capsys, monkeypa
     assert main([*jobs, "decide", job]) == 1
     err = capsys.readouterr().err
     assert "HIVE_INGEST_TYPESAFE_API_KEY" in err
-    assert "sops exec-env <voyagerforge-infra>/secrets/voyager-desk/typesafe-hive.enc.env '<command>'" in err
+    assert SOPS_RUN_FORM in err
     assert "pass" not in err
 
 
