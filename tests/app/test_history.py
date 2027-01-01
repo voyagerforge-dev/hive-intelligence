@@ -474,10 +474,15 @@ def test_web_pages_show_history_and_differences_to_members_only(connector, datab
     provider.sign_in(client, ["sample-kites"])
     page = unescape(client.get("/knowledge/card/history", params={"id": MEMORY}).text)
     assert "Ribbon Reviewer (level 1," in page and f"Version {oldest['version']}" in page
+    # An approval's day and time read as a publication's do.
+    decided = datetime.fromisoformat(newest["approvals"][0]["decided_at"])
+    assert f"{decided:%d %b %Y, %H:%M} UTC</time>)" in page
     compare = client.get("/projects/cobalt-kites/knowledge/card/compare",
                          params={"id": MEMORY, "from": oldest["version"], "to": newest["version"]})
     assert '<span class="removed">-Use the blue bin.' in compare.text
     assert '<span class="added">+Use the green bin.' in compare.text
+    # The reader sees the lines, not the markers that place them in a file.
+    assert "@@" not in compare.text
 
     # A retired concept leaves the served corpus; its old link still leads to what it said.
     publish_change(client, database, store, tmp_path, [{"card_id": CONCEPT, "content": concept("Folding", "Fold.")}])

@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime
 from io import StringIO
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
@@ -158,7 +158,8 @@ def build_http_app(settings: Settings) -> FastAPI:
     app.mount("/static", StaticFiles(directory=ASSETS / "static"), name="static")
     templates = Jinja2Templates(directory=ASSETS / "templates")
     templates.env.filters.update(duration=app_pages.duration, decline_label=app_pages.decline_label,
-                                 contributor_key=app_pages.contributor_key)
+                                 contributor_key=app_pages.contributor_key,
+                                 from_iso=datetime.fromisoformat)
     templates.env.globals["card_states"] = STATE_LABELS
 
     def page(request: Request, template: str, status: int = 200, **context: Any) -> Response:

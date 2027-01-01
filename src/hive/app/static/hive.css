@@ -166,4 +166,5 @@ a.metric:hover { background: var(--quiet); border-color: var(--input-line); }
 .diff span { display: block; }
 .diff .added { background: var(--added); }
 .diff .removed { background: var(--error-surface); }
-.diff .hunk { color: var(--muted); }
+.diff .gap { color: var(--muted); }
+.note .report-facts + p { margin-top: .55rem; }
