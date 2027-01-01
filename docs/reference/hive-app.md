@@ -16,7 +16,7 @@ one Hive. For configuration variables, see [Configuration](configuration.md#hive
 |---|---|
 | `hive app init-db --runtime-role <role>` | Initialize or migrate the `hive_app` Postgres schema using the schema-owner DSN; re-run before upgrading |
 | `hive app serve [--host 127.0.0.1] [--port 8000]` | Run the web app and `/mcp` connector behind a TLS reverse proxy using the unprivileged runtime DSN |
-| `hive app export <folder>` | Write every current card as `concepts/` and `clients/` Markdown folders; see [Export folder](#export-folder) |
+| `hive app export <folder>` | Write the current version of every card as `concepts/` and `clients/` Markdown folders; see [Export folder](#export-folder) |
 | `hive app import-git <repository>` | Add a corpus repository's Git history as card versions; see [Import a corpus from Git](#import-a-corpus-from-git) |
 | `hive app propose-change <folder> --project <slug> --title <line> --reason <text> --submitted-by <subject>` | File the cards that differ in a folder as one change for review |
 | `hive app send-digests` | Send eligible weekday email digests once; schedule every 15 minutes (`*/15 * * * *`) when SMTP is configured |
@@ -301,9 +301,11 @@ HIVE_APP_CLIENTS_DIR=<export>/clients
 Build a [search index](hive-serve.md#search-index) from it if you use one. The export holds cards
 only: records, pictures and skills stay where they are.
 
-- A retired or replaced shared concept is left out, because an earlier release of `hive serve`
-  returns shared concepts whatever their status. Its history stays in Hive App. Retired project notes
-  and corrections are written with their status, and search does not return them.
+- A retired or replaced card is written with its status. `hive serve` leaves it out of search, and
+  [a direct request for it](hive-serve.md#replaced-and-retired-cards) gives its text and names the
+  card that replaced it. A deleted card is not written.
+- Upgrade `hive serve` before Hive App, or together with it. Release 0.14.0 and earlier return every
+  shared concept in search, whatever its status.
 - `hive-export.json` lists the files that the export owns. Hive App changes and removes no other
   file, and refuses a folder that holds files but no such list.
 - Do not edit the files. Use a [change](#change-published-cards).

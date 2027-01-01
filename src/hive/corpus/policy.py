@@ -21,7 +21,7 @@ DETECTORS = {
                       re.compile(r"\b(?!ORA-|PLS-)[A-Z][A-Z0-9]{1,9}-\d{3,}\b")),
     "long-number": ("long digit string", re.compile(r"\b\d{8,}\b")),
 }
-STATUSES = ["approved", "draft", "superseded"]
+STATUSES = ["approved", "draft", "superseded", "retired"]
 
 
 class CustomPattern(Strict):

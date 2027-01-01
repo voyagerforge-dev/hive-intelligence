@@ -74,8 +74,12 @@ facets:
 clients: [acme]
 ```
 
-[The example policy](../../examples/corpus-policy.yaml) lists every rule with its default. Two rules
+[The example policy](../../examples/corpus-policy.yaml) lists every rule with its default. Three rules
 need more explanation.
+
+**Card status.** A card may be `approved`, `draft`, `superseded` or `retired`. A policy that gives its
+own `statuses`, such as a copy of an earlier example, replaces that list: add `retired` under
+`products` and `clients`, because Hive App writes it when it retires a card.
 
 **Client folders.** With `clients.strict_layout: false`, only the Markdown files under
 `<client>/memory/` are cards, and a client folder may hold other files. With `true`, every file under

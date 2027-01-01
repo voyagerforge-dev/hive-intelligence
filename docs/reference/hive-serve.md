@@ -126,8 +126,9 @@ The line names the current card whose `supersedes:` leads to this one, through a
 replaced in turn, or says that there is none. For a shared card only shared cards are named: the
 reader may not be in the project whose card replaces it there.
 
-Keep the old file in Git with its new status. A deleted file answers `No card found`, which names no
-replacement.
+Keep the old file in Git with its new status, as Hive App's
+[export folder](hive-app.md#export-folder) does. A deleted file answers `No card found`, which names
+no replacement.
 
 ## Search
 

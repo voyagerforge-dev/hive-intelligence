@@ -192,6 +192,15 @@ def test_index_and_log_files_are_not_cards(tmp_path, capsys):
     assert "1 product cards" in out
 
 
+def test_a_card_that_hive_app_retired_passes(tmp_path, capsys):
+    # Intent: a card that Hive App retires stays valid outside it. It retires shared cards and notes.
+    root = corpus(tmp_path / "corpus", OPEN)
+    card(root, "concepts/widgets/intake.md", status="retired", until="2026-01-02")
+    card(root, "clients/acme/memory/bin-colour.md", status="retired", until="2026-01-02")
+    code, out = run(root, capsys)
+    assert code == 0, out
+
+
 def test_an_extra_status_belongs_to_its_product_alone(tmp_path, capsys):
     root = corpus(tmp_path / "corpus", OPEN)
     card(root, "concepts/widgets/intake.md", status="generated")

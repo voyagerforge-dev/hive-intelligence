@@ -1,16 +1,13 @@
-"""Every current card as plain Markdown folders, which the search server and index read."""
+"""The current version of every card as plain Markdown folders, which the search server and index read."""
 
 import json
 import os
 from pathlib import Path
 
-import yaml
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from hive.core.corpus import CLIENTS, CONCEPTS, split_card, within
-from hive.serve.lifecycle import ENDED_STATUSES
-from hive.serve.resolver import client_of_id
+from hive.core.corpus import CLIENTS, CONCEPTS, within
 
 from . import history
 from .db import Identity, Store
@@ -102,25 +99,16 @@ def write(folder: Path, cards: dict[str, str]) -> tuple[int, int]:
     return written, removed
 
 
-def _current(card_id: str, content: str) -> bool:
-    """Whether the export holds this version. A search server from before shared concepts were
-    filtered by status returns every concept in the folder it reads, so a retired or replaced one
-    must not be there. Every server filters project notes and corrections, which therefore stay."""
-    try:
-        header = split_card(content)[0]
-    except yaml.YAMLError:
-        return True  # an imported file with an unreadable header is exported as Git had it
-    # As the server reads it: a shared card that names no type is a concept.
-    return (client_of_id(card_id) is not None or header.get("type", "concept") != "concept"
-            or header.get("status") not in ENDED_STATUSES)
-
-
 def export(store: Store, folder: Path) -> tuple[int, int]:
-    """Write every current card of every project: run by the operator or the publication worker."""
+    """Write the current version of every card of every project: run by the operator or the worker.
+
+    A replaced or retired card stays, with its status: the server leaves it out of search, and a
+    reader who asks for it by id learns which card to read instead.
+    """
     with store.scope(Identity("", ())) as conn:
         _all_cards(conn)
         return write(folder, {card_id: row["content"] for card_id, row in history.latest(conn).items()
-                              if row["content"] is not None and _current(card_id, row["content"])})
+                              if row["content"] is not None})
 
 
 def _all_cards(conn: Connection[DictRow]) -> None:
