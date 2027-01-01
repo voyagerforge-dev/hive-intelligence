@@ -304,8 +304,9 @@ def test_a_version_that_the_build_did_not_index_is_searched_in_the_folders(
     for path in older.iterdir():
         path.write_text(path.read_text().replace("@v1", "@v0")
                         .replace("version: v1", "version: v0"))
-    # Another shared record stays indexed. Without it no entry is left, and that alone sends the
-    # search to the folders.
+    # Another shared record stays indexed, so that only the guard can send this search to the
+    # folders. Alone, the unindexed version's -1 would be the whole entry count, and len() raising
+    # on it sends the search there too.
     other = corpus["records"] / "paint" / "documents" / "notes" / "v1"
     shutil.copytree(corpus["records"] / "widget" / "documents" / "handbook" / "v1", other)
     for path in other.iterdir():
