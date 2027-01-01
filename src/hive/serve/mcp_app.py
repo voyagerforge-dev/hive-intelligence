@@ -14,6 +14,7 @@ from mcp.types import ImageContent, TextContent
 
 from hive.core.corpus import require_dir
 from hive.core.mcp import refusals, tool_annotations
+from hive.corpus.manifest import require_supported_schema
 from hive.gen.records import require_shared_records
 from hive.serve import assets, dbobjects, ledger, records, resolver, skills, tools
 from hive.serve.identity import resolve_owner
@@ -110,6 +111,7 @@ def build_mcp(settings, conn_factory, semantic=None) -> MCPServer:
     # out of whatever markdown sat in the working directory and served as concept cards.
     cdir = require_dir(settings.concepts_dir, setting="CONCEPTS_DIR",
                        what="the concept cards this server serves")
+    require_supported_schema(settings.corpus_dir, cdir)
     cldir = settings.clients_dir
     # Shared records are optional: empty is off, and a value that leads to no record is refused
     # rather than served as a corpus with no records.

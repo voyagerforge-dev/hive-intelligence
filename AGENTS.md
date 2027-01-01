@@ -20,7 +20,7 @@ optional (`CLIENTS_DIR` disables client memory), empty must mean *off* at the sh
 *the working directory*.
 
 Corpus locations are settings (`CARD_CORPUS_ROOT` for hive-gen's card corpus output,
-`CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `EVAL_DIR`), validated at the point of use, and an
+`CONCEPTS_DIR`, `CLIENTS_DIR`, `RECORDS_DIR`, `EVAL_DIR`, `CORPUS_DIR`), validated at the point of use, and an
 emptiness check must count what the consumer counts. hive-prep's `CORPUS_ROOT` is the exception and not a
 counter-example: nothing validates it because no command reads it for the raw tree, which comes from
 the curation plan or the command argument. It is a corpus-profile lookup hint, read from the

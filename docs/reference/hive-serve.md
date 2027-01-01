@@ -164,8 +164,9 @@ Guardrails in `src/hive/serve/assets.py`:
 
 ## Skills
 
-A corpus ships its own skills, because they name its products and vocabulary; the engine has none of
-its own. Set `SKILLS_DIR` to the corpus's skills folder and the MCP door serves them with the Skills
+A corpus ships its own skills, because they name its products and vocabulary.
+[`hive corpus skills`](hive-corpus.md#skills) writes the four retrieval skills from the corpus's
+settings, and a corpus may add skills of its own. Set `SKILLS_DIR` to the corpus's skills folder and the MCP door serves them with the Skills
 extension (`io.modelcontextprotocol/skills`), using the `Skills` class of the `mcp` library:
 `server/discover` advertises it, `skills/list` and `skills/get` return each skill's frontmatter and a
 manifest of its files with SHA-256 digests and sizes, each file is a `skill://<name>/<path>`
@@ -184,8 +185,8 @@ assistant that supports the extension, such as Claude, loads a skill only when i
 - Skills are read once at startup and served from that snapshot, so a changed skill takes effect on
   the next restart. Empty `SKILLS_DIR` serves no skills and advertises no extension.
 
-The retrieval skills in the repository's [`skills/`](../../skills/README.md) folder are worked
-examples of such skills. Its `contribute` and `review` skills belong to the Hive App connector,
+The retrieval skills in the repository's [`skills/`](../../skills/README.md) folder are written from
+the [example settings](../../skills/example-settings.yaml). Its `contribute` and `review` skills belong to the Hive App connector,
 which serves them itself.
 
 ## Semantic layer (optional, off by default)

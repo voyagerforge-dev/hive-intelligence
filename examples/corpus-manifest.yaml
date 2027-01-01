@@ -1,0 +1,13 @@
+# Copy to corpus-manifest.yaml at the top of the corpus repository.
+#
+# `schema` is how a corpus and an engine agree: any Hive version that supports the number serves the
+# corpus. It changes only when the corpus layout changes in a way an older Hive cannot read.
+schema: 1
+
+# Where each part of the corpus is, relative to this file. Only `concepts` is required. A folder
+# named here must exist.
+folders:
+  concepts: concepts
+  clients: clients
+  # records: sources
+  # eval: eval

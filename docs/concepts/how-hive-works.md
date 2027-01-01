@@ -179,8 +179,8 @@ carry no default and refuse to start when unset or invalid. `LEDGER_DSN` also ha
 - **The work ledger is not in Git:** Back up the Postgres database at `LEDGER_DSN` separately.
 - **Legacy vendor-named env vars:** `BIFROST_*`, `DOCLING_*`, and `QWEN_*` name original tools but
   accept any compatible endpoint. Renaming them is deferred to a major version.
-- **Domain vocabulary in sample skills and regime scripts:** Four skills under `skills/` and the
-  optional `hive.gen.classify_regime` helper still carry domain-specific vocabulary; generalising
-  them is tracked in [ROADMAP.md](../../ROADMAP.md).
+- **Domain vocabulary in the regime script:** The optional `hive.gen.classify_regime` helper still
+  carries domain-specific vocabulary; generalising it is open work. The [example skills](../../skills/README.md) name one vendor
+  because their example settings do.
 - **Legacy Office formats:** `hive ingest` does not yet extract legacy `.doc`, `.xls`, and `.ppt`
   files directly; convert them to modern Office formats first.

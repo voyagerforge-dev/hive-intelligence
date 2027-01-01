@@ -34,6 +34,10 @@ JOBS = {
 
 # Grouped commands, `hive <group> <name>`. Every module of hive.gen.scripts is in one of them.
 GROUPS = {
+    "corpus": ("check a corpus repository and install what it pins", {
+        name: f"hive.corpus.{name.replace('-', '_')}"
+        for name in ("check", "eval-refs", "schema", "pin", "install", "skills")
+    }),
     "index": ("build the indexes of a corpus", {
         "generate": "hive.gen.scripts.index_generate",
     }),
