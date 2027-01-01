@@ -178,3 +178,18 @@ def test_findings_name_the_card_section_and_the_cited_section(tmp_path: Path):
     assert by_kind["exact_id_missing"]["card_section"] == "Setup > Queues"
     assert by_kind["nli_contradiction"]["card_section"] == "Setup > Queues"
     assert by_kind["nli_contradiction"]["source_anchor"] == f"{RECORD}#limits"
+
+
+def test_a_card_that_states_nothing_is_matched_as_empty_not_as_its_code(tmp_path: Path):
+    body = (
+        "> ```\n> A failed widget job must be retried only once.\n> ```\n\n"
+        "<!-- A failed widget job was retried forever. -->\n"
+    )
+    caveat = "A failed widget job must be retried only once."
+    pairs, findings = _scored(
+        _corpus(tmp_path, body, source=caveat),
+        NliScore(entailment=0.01, not_entailment=0.99),
+    )
+
+    assert pairs == [("", caveat)]
+    assert [f["kind"] for f in findings] == ["dropped_caveat"]

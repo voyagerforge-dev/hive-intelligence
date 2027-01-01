@@ -1163,15 +1163,17 @@ def check_enum_default_guardrail(
 def _extract_card_passages(body: str) -> list[str]:
     """Build concise card passages for matching raw source caveats.
 
-    A card with no claim still has to be matched against the caveats, so it gives its prose, or
-    else all it holds.
+    A card with no claim still has to be matched against the caveats, so it gives its prose. A card
+    with text but no prose gives an empty passage, so that its caveats are still reported and its
+    code and comments never stand in as what it says.
     """
     claims = _extract_card_claims(body)
     if claims:
         return [claim.text for claim in claims]
+    if not body.strip():
+        return []
     prose = " ".join(line.shown for block in _card_blocks(body) for line in block.lines)
-    collapsed = " ".join(_strip_record_ids(prose if prose.strip() else body).split())
-    return [collapsed[:MAX_PREMISE_CHARS]] if collapsed else []
+    return [" ".join(_strip_record_ids(prose).split())[:MAX_PREMISE_CHARS]]
 
 
 def _match_card_passage_for_caveat(
