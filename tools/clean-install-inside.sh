@@ -47,18 +47,20 @@ python /proof/index_probe.py
   exit 1; }
 read -ra released <<<"$RELEASED_PACKAGES"
 
+extras='serve,app,ingest,dbparse,r2'
 if [ "${INSTALL_SOURCE:-artefacts}" = "pypi" ]; then
-  PKGS=""
-  for pkg in "${released[@]}"; do PKGS="${PKGS:+$PKGS }vf-$pkg==${ENGINE_VERSION}"; done
-  engine="vf-hive"
-  PKGS="vf-hive[serve,app,ingest,dbparse,r2]==${ENGINE_VERSION} ${PKGS#vf-hive==${ENGINE_VERSION} }"
+  # The old names alone would bring most extras with them; naming them keeps this install whole
+  # after the old names are no longer released.
+  pkgs=("vf-hive[$extras]==${ENGINE_VERSION}")
+  for pkg in "${released[@]}"; do
+    [ "$pkg" = hive ] || pkgs+=("vf-$pkg==${ENGINE_VERSION}")
+  done
+  light="vf-hive[serve]==${ENGINE_VERSION}"
   say "3. install them FROM PYPI, the way a consumer would"
   echo "  nothing is mounted at /artefacts: this container holds no local copy of them"
-  echo "\$ pip install $PKGS"
-  # shellcheck disable=SC2086
-  pip install --quiet --report /tmp/report.json $PKGS
+  echo "\$ pip install ${pkgs[*]}"
+  pip install --quiet --report /tmp/report.json "${pkgs[@]}"
   expect_scheme="https"
-  light="$engine[serve]==${ENGINE_VERSION}"
 else
   # The mounted wheel FILES, not `vf-name==version` requirements: a name and a version are
   # also what the index answers, and once that version is published pip prefers the index
@@ -66,22 +68,19 @@ else
   # than the built one. A file path has one candidate. The filenames are the ones
   # tools/build-release.sh verifies it wrote, so a mount holding some other version fails
   # here rather than being installed. Third-party dependencies still come from PyPI.
-  PKGS=""
+  pkgs=()
   for pkg in "${released[@]}"; do
-    PKGS="${PKGS:+$PKGS }/artefacts/vf_${pkg//-/_}-${ENGINE_VERSION}-py3-none-any.whl"
+    wheel="/artefacts/vf_${pkg//-/_}-${ENGINE_VERSION}-py3-none-any.whl"
+    [ "$pkg" != hive ] || wheel="${wheel}[$extras]"
+    pkgs+=("$wheel")
   done
-  engine="/artefacts/vf_hive-${ENGINE_VERSION}-py3-none-any.whl"
-  # The old names alone would bring most extras with them; naming them keeps this install whole
-  # after the old names are no longer released.
-  PKGS="${PKGS/$engine/$engine[serve,app,ingest,dbparse,r2]}"
-  light="$engine[serve]"
+  light="/artefacts/vf_hive-${ENGINE_VERSION}-py3-none-any.whl[serve]"
   say "3. install them, from the mounted artefacts"
   echo "\$ ls /artefacts"
   ls /artefacts
   echo
-  echo "\$ pip install $PKGS"
-  # shellcheck disable=SC2086
-  pip install --quiet --report /tmp/report.json $PKGS
+  echo "\$ pip install ${pkgs[*]}"
+  pip install --quiet --report /tmp/report.json "${pkgs[@]}"
   expect_scheme="file"
 fi
 pip list 2>/dev/null | grep -E '^vf-hive'
@@ -111,8 +110,8 @@ unwanted="$(printf '%s\n' "$installed" | grep -iE \
   printf '%s\n' "$unwanted" | sed 's/^/  /' >&2
   exit 1; }
 cryptography="$(printf '%s\n' "$installed" | sed -nE 's/^cryptography==//p')"
-[ "${cryptography%%.*}" -ge 50 ] || {
-  echo "error: cryptography $cryptography is older than 50.0.0 (GHSA-g6cj-pr64-35w5)" >&2
+[ -n "$cryptography" ] && [ "${cryptography%%.*}" -ge 50 ] || {
+  echo "error: cryptography '$cryptography' is missing or older than 50.0.0 (GHSA-g6cj-pr64-35w5)" >&2
   exit 1; }
 echo "  no parser of another job, and cryptography $cryptography"
 

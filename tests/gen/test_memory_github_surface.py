@@ -41,10 +41,11 @@ def test_memory_issue_form_wellformed():
 def test_memory_action_fires_on_approved_label():
     text = MEMORY_WORKFLOW.read_text()
     assert "hive-memory-approved" in text
-    # Both spellings pass on purpose: a corpus repository switches its workflow from the
-    # in-tree script path to the installed command when it bumps its hive-gen pin, and this
-    # must go red neither on a corpus that has migrated nor on one that has not yet.
-    assert "hive cards memory-from-issue" in text or "memory_from_issue.py" in text
+    # Every spelling passes on purpose: a corpus repository switches its workflow to
+    # `hive cards` when it moves its pin to vf-hive, and this must go red neither on a corpus
+    # that has migrated nor on one that still runs the script path or the old command.
+    assert any(spelling in text for spelling in (
+        "hive cards memory-from-issue", "hivegen-memory-from-issue", "memory_from_issue.py"))
 
 
 @needs_github_surface

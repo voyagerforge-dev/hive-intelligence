@@ -134,7 +134,7 @@ jobs:
           for pkg in "${RELEASED_PACKAGES[@]}"; do
             wheel="dist/vf_${pkg//-/_}-$VERSION-py3-none-any.whl"
             # Every job of the engine is run below, so every extra of it is installed.
-            [ "$pkg" != hive ] || wheel="$wheel[serve,app,ingest,dbparse,r2]"
+            [ "$pkg" != hive ] || wheel="${wheel}[serve,app,ingest,dbparse,r2]"
             wheels+=("$wheel")
           done
           python -m venv "$RUNNER_TEMP/venv"

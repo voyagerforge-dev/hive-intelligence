@@ -30,7 +30,7 @@
 # The second only works after a version has published the WHOLE current set, and it is the claim
 # that actually matters to a consumer: nothing local, nothing mounted, just
 # `pip install "vf-hive[serve]==X"`. A version cut before a distribution joined the set does not
-# satisfy it - `vf-hive` was added for 0.12.0, so earlier versions cannot be checked this way.
+# satisfy it - `vf-hive` is first published after 0.12.0, so 0.12.0 and earlier cannot be checked this way.
 # Either way the run reads pip's own install report and prints the URL each distribution
 # came from, so the proof does not rest on what the script meant to do.
 set -euo pipefail

@@ -21,7 +21,7 @@ Releases up to 0.12.0 shipped one distribution for each job. Later releases ship
 
 The first release after 0.12.0 also publishes one last release under each old name. It holds no job
 code of its own. It depends on the same version of `vf-hive`, and it keeps the old imports and
-commands working with a `DeprecationWarning`.
+commands working. An old import emits a `DeprecationWarning`. An old command runs without one.
 
 | Old distribution | Install instead | Old import | New import | Old command | New command |
 |---|---|---|---|---|---|

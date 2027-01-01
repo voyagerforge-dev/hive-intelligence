@@ -30,8 +30,10 @@ class _Renamed(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         found = importlib.util.find_spec(self._renamed(name))
         if found is None:
             return None
+        # `python -m` sets `__file__` from the origin.
         return importlib.util.spec_from_loader(
-            name, self, is_package=found.submodule_search_locations is not None)
+            name, self, origin=found.origin,
+            is_package=found.submodule_search_locations is not None)
 
     def create_module(self, spec: ModuleSpec) -> ModuleType:
         module = importlib.import_module(self._renamed(spec.name))

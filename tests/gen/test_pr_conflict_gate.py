@@ -9,9 +9,9 @@ import pytest
 from hive.gen.scripts import memory_lint
 from hive.gen.scripts import pr_conflict_gate as pcg
 
-# tests -> hive-gen -> tooling -> repo root. hive-intelligence ships no corpus of its own
+# hive-intelligence ships no corpus of its own
 # (the corpus lives with whichever product repository consumes this tooling), but the
-# hive-serve fixtures give us a real, on-disk `clients/` tree to anchor against instead of
+# serve tests' fixtures give us a real, on-disk `clients/` tree to anchor against instead of
 # a path this test would otherwise have to invent.
 _FIXTURE_CORPUS = Path(__file__).resolve().parents[1] / "serve" / "fixtures" / "corpus"
 

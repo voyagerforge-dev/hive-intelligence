@@ -10,7 +10,8 @@ import subprocess
 import sys
 
 from hiveprep.cli import cli
-from tests.test_deprecation import EXPECTED_WARNING
+
+from .test_deprecation import EXPECTED_WARNING
 
 PLAN = """\
 scope: demo
