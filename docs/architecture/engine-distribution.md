@@ -14,7 +14,7 @@ Extras keep the dependencies of one job out of the installs of the others.
 |---|---|---|
 | `vf-hive` | `src/hive/`, root `pyproject.toml` | Active: every job, with extras `serve`, `app`, `ingest`, `dbparse`, `r2`, `local-docling` and `local-ml` |
 | `vf-hive-prep` | `tooling/hive-prep/` | [Deprecated](../deprecated.md#hive-prep). Stays apart until its legacy Office formats have a replacement, because its PDF library is AGPL |
-| `vf-hive-gen`, `vf-hive-serve`, `vf-hive-app`, `vf-hive-ingest`, `vf-hive-dbparse`, `vf-hive-apispec` | none (removed) | Last released at 0.13.0. No job code: they depend on `vf-hive==0.13.0` and keep the [old imports and commands](../deprecated.md#old-distribution-names) |
+| `vf-hive-gen`, `vf-hive-serve`, `vf-hive-app`, `vf-hive-ingest`, `vf-hive-dbparse`, `vf-hive-apispec` | none (removed) | Last released at 0.13.0. No job code: they depend on `vf-hive` at 0.13.0 and keep the [old imports and commands](../deprecated.md#old-distribution-names) |
 | `vf-hive-author`, `vf-hive-zendesk` | none (removed) | Last released at 0.13.0, which only says the job is retired |
 
 The `oldnames/` folders, their names in `tools/released-packages.sh` and their release jobs were

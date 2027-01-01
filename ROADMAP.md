@@ -58,8 +58,9 @@ are not wired into serving tools. Wiring them waits for calibrated thresholds.
 `hive-prep` and `hive-gen`'s deprecated model stages stay for existing consumers
 ([Deprecated packages](docs/deprecated.md)). `hive-prep` removal waits until `hive ingest` both
 extracts legacy `.doc`, `.xls`, and `.ppt` files and replaces `hive-prep` in a scripted run without
-an assistant session. The old `vf-hive-*` names get one last release, and then leave the release
-set. Removal is complete when each package and its release entries are deleted in a future release.
+an assistant session. The old `vf-hive-*` names had their last release at 0.13.0 and have left the
+release set. Removal is complete when each package and its release entries are deleted in a future
+release.
 
 ## Watched, not planned
 

@@ -174,8 +174,9 @@ jobs:
   # at the foot of this file is how that is found out before a tag rather than during one.
   #
   # The order they arrived in was PyPI's doing: at most three publishers may be PENDING at
-  # once ("You can't register more than 3 pending trusted publishers at once"), and one stops
-  # being pending only once its project has actually published. That is why 0.5.0 is a
+  # once ("You can't register more than 3 pending trusted publishers at once"), and a publisher
+  # stops being pending once its project exists. A project exists once its first upload lands, or
+  # once `trusted-publisher-check` below exchanges a token for a new name. That is why 0.5.0 is a
   # three-of-five release forever: a gap can only be closed by a new version, never by re-running
   # that tag. A new name needs its pending publisher and its environment BEFORE the first tag that
   # carries it, or its job earns a 403 and a GitHub environment that misrepresents itself as
@@ -342,6 +343,9 @@ jobs:
   # HTTP 200 from every one of them is the proof. A refusal is a `needs-decision`, not
   # something to fix here: re-registering a publisher happens on PyPI, by a human, and the
   # failing job prints the exact four fields to re-register it with.
+  #
+  # For a name PyPI does not have yet, a 200 also means the exchange created its PyPI project, so
+  # this job is how a new name is claimed before its first tag. It still uploads nothing.
   trusted-publisher-check:
     name: trusted publisher check ${{ matrix.package }}
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.trusted_publisher_check }}
