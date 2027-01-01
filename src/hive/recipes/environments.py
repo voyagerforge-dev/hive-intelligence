@@ -1,0 +1,123 @@
+"""`environments.yaml`: the stacks and environments a request can be built for."""
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from hive.recipes import RecipeError
+from hive.recipes.guard import names_secret
+
+VARIABLE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
+CHANGE_WARNING = "This request changes production data."
+READ_NOTE = "This search reads production data."
+
+
+def _fill(text: str, values: Mapping[str, str]) -> str:
+    return VARIABLE.sub(lambda found: values.get(found[1], found[0]), text)
+
+
+@dataclass(frozen=True)
+class Environment:
+    name: str
+    stack: str
+    environment: str
+    production: bool
+    values: tuple[dict, ...]
+    samples: Mapping[str, Any] = field(default_factory=dict)
+    data: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        return f"{self.name} (production)" if self.production else self.name
+
+    def resolved(self) -> dict[str, str]:
+        """Each variable that has a value, with the `{{x}}` inside it filled. An empty one is
+        left out, so that `{{token}}` stays a variable in the request."""
+        values = {row["key"]: row["value"] for row in self.values if row["value"]}
+        for _ in range(len(values)):
+            filled = {key: _fill(value, values) for key, value in values.items()}
+            if filled == values:
+                break
+            values = filled
+        return values
+
+
+@dataclass(frozen=True)
+class Environments:
+    default: str
+    all: Mapping[str, Environment]
+    base: str
+    components: Mapping[str, str]
+    """{first segment of a path: the variable that holds its address}"""
+    names: frozenset[str]
+    """The variables an environment can give."""
+    warning: str
+    note: str
+    headers: tuple[tuple[str, str], ...]
+
+    def get(self, name: str) -> Environment:
+        if name not in self.all:
+            raise RecipeError(f"no environment {name!r}. The environments are {', '.join(self.all)}")
+        return self.all[name]
+
+
+def parse_environments(doc: Any, where: str) -> Environments:
+    if not isinstance(doc, dict) or not doc.get("stacks") or not doc.get("variables"):
+        raise RecipeError(f"{where}: needs variables, stacks and default")
+    blank = set(doc.get("blank") or [])
+    base = doc.get("base") or "envurl"
+    variables = []
+    for row in doc["variables"]:
+        key, value = row.get("key"), row.get("value", "")
+        if not key or not isinstance(value, str):
+            raise RecipeError(f"{where}: a variable has a key and a text value")
+        kind = row.get("type", "default")
+        secret = kind == "secret" or (names_secret(key) and value and not VARIABLE.search(value))
+        if secret and key not in blank:
+            raise RecipeError(f"{where}: {key} is a secret, so `blank` must list it")
+        if key in blank and value:
+            raise RecipeError(f"{where}: {key} must stay empty. A recipe folder holds no secrets.")
+        variables.append({"key": key, "value": value, "type": kind,
+                          "enabled": row.get("enabled", True)})
+    names = {row["key"] for row in variables}
+    pairs: dict[str, Environment] = {}
+    for stack in doc["stacks"]:
+        production = stack.get("production", False)
+        if not stack.get("name") or not isinstance(production, bool) or not stack.get("environments"):
+            raise RecipeError(f"{where}: a stack has a name, environments and maybe production")
+        for entry in stack["environments"]:
+            name = f"{stack['name']}-{entry.get('name')}"
+            if not entry.get("name") or name in pairs:
+                raise RecipeError(f"{where}: an environment of {stack['name']} has no name or is twice")
+            if production and (entry.get("samples") or entry.get("data")):
+                raise RecipeError(
+                    f"{where}: {name} is production, so it takes no samples or data. "
+                    "Each user types a production value.")
+            fill = {**(stack.get("values") or {}), **(entry.get("values") or {})}
+            if unknown := set(fill) - names:
+                raise RecipeError(f"{where}: {name} sets no such variable: {', '.join(sorted(unknown))}")
+            if stored := sorted(set(fill) & blank):
+                raise RecipeError(f"{where}: {name}: {', '.join(stored)} must stay empty")
+            values = []
+            for row in variables:
+                value = str(fill.get(row["key"], row["value"]))
+                value = value.replace("{environment}", str(entry["name"])).replace("{stack}", str(stack["name"]))
+                values.append(dict(row, value=value))
+            pairs[name] = Environment(name, str(stack["name"]), str(entry["name"]), production,
+                                      tuple(values), entry.get("samples") or {}, entry.get("data") or {})
+    wanted = doc.get("default") or {}
+    default = f"{wanted.get('stack')}-{wanted.get('environment')}"
+    if default not in pairs:
+        raise RecipeError(f"{where}: default must name a stack and one of its environments")
+    if pairs[default].production:
+        raise RecipeError(f"{where}: the default environment is production. Choose a test environment.")
+    component = re.compile(r"\{\{" + re.escape(base) + r"\}\}/([A-Za-z0-9_-]+)")
+    components = {found[1]: row["key"] for row in variables
+                  if (found := component.fullmatch(row["value"]))}
+    warnings = doc.get("warnings") or {}
+    headers = tuple((str(key), str(value)) for key, value in (doc.get("headers") or {}).items())
+    return Environments(default, pairs, base, components, frozenset(names),
+                        warnings.get("change") or CHANGE_WARNING, warnings.get("read") or READ_NOTE,
+                        headers)

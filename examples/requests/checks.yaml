@@ -1,0 +1,12 @@
+# Rules that a body alone cannot show. `when` true means the rule fires.
+rules:
+  - id: quantity-above-zero
+    step: create
+    level: stop
+    when: quantity <= 0
+    text: The quantity must be above 0.
+  - id: serial-is-one-unit
+    operation: POST /receiving/api/cartons
+    level: stop
+    when: row.serial and row.quantity != 1
+    text: "Carton {{ row.carton_id }}: a serial number is one unit, so the quantity must be 1."

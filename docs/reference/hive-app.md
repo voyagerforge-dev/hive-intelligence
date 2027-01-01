@@ -111,6 +111,12 @@ The work ledger and personal memory tools are not served here. A skill that uses
 `learn-a-topic`, works without saved progress on this connector. They remain in `hive serve`'s
 `full` profile.
 
+### Request tools (3, with a client folder)
+
+`list_request_recipes`, `describe_request` and `build_request` give the exact text of the API
+requests that a project's [request recipes](request-recipes.md) describe, for its members only. They
+appear when `HIVE_APP_CLIENTS_DIR` is set. They send nothing.
+
 ### Filing and review tools (13)
 
 **Authoring and contribution (6 tools):**

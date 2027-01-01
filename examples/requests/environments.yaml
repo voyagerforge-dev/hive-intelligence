@@ -1,0 +1,30 @@
+# A made-up warehouse API. Copy this folder to clients/<project>/requests and change it.
+default: {stack: sandbox, environment: QA}
+
+# Variables that must stay empty: the API client holds their values, never this folder.
+blank: [token]
+
+variables:
+  - {key: envurl, value: ""}
+  - {key: receiving, value: "{{envurl}}/receiving"}
+  - {key: organization, value: "{environment}"}
+  - {key: facility, value: ""}
+  - {key: token, value: "", type: secret}
+
+headers:
+  Authorization: "Bearer {{token}}"
+  Content-Type: application/json
+  Organization: "{{organization}}"
+
+stacks:
+  - name: sandbox
+    values: {envurl: "https://sandbox.example.invalid"}
+    environments:
+      - name: QA
+        samples: {item: SAMPLE-WIDGET}
+      - name: UAT
+  - name: live
+    production: true
+    values: {envurl: "https://live.example.invalid"}
+    environments:
+      - name: MAIN

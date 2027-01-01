@@ -45,6 +45,8 @@ than repeating them.
   assets, search, and System One contract.
 - [hive app](reference/hive-app.md) - Web UI, CLI commands, OAuth MCP connector, review workflow,
   and encrypted backups.
+- [Request recipes](reference/request-recipes.md) - The recipe folder, the request tools, and
+  `hive recipes check`.
 - [hive-gen](reference/hive-gen.md) - The `hive cards` and `hive index` commands, card and link
   validation, and `exact_index`.
 - [Deprecated packages](deprecated.md) - The old `vf-hive-*` names, and replacements for

@@ -39,6 +39,7 @@ from .config import Settings
 from .corpus import BUILT_IN_SKILLS, member_projects
 from .db import Identity, ProjectUnavailable, Store
 from .legacy import LegacyNotes
+from .request_tools import register_requests
 from .review import (
     DECLINE_LABELS,
     Action,
@@ -233,6 +234,8 @@ def build_mcp(settings: Settings, store: Store, corpus: Corpus | None = None,
 
     if corpus is not None:
         register_retrieval(mcp, corpus, projects=projects)
+        if corpus.clients_dir:
+            register_requests(mcp, corpus.clients_dir, projects)
 
     def submission(card: str, original_words: str, ctx: Context) -> Draft | dict:
         """The draft to file, or the error that refuses it.
