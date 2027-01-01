@@ -5,7 +5,10 @@ link is judged by the reviewing project's scope and the linked card's kind, and 
 says whether another project has a card.
 """
 
+import pytest
+
 from hive.app.corpus_checks import findings
+from hive.gen.scripts import memory_lint
 from hive.serve.retrieval import Corpus
 
 PROJECT = "cobalt-kites"
@@ -71,3 +74,18 @@ def test_a_header_the_checks_cannot_use_is_reported_rather_than_stopping_them():
         f"{OWN}/new: the checks cannot read its header",
         "paper/corrections/new: dangling corrects target '['paper/fold']'",
     ]
+
+
+@pytest.mark.parametrize("line", [
+    "related: false", "related: {}", "supersedes: 0", "tags: false", "tags: [[folding]]",
+    "client: [cobalt-kites]", "product: [paper]",
+])
+def test_one_value_the_checks_cannot_use_does_not_stop_the_run(monkeypatch, line):
+    # With a corpus profile the memory check looks each product up in a set.
+    monkeypatch.setattr(memory_lint, "ALLOWED_PRODUCTS", {"paper"})
+    # A second active memory, so the check also compares the two cards' tags.
+    current = {f"{OWN}/bin": card("memory", "product: paper\ntags: [folding]\n")}
+    edits = {f"{OWN}/new": card("memory", f"product: paper\n{line}\n")}
+
+    assert findings(current, edits, None, PROJECT)["errors"] == [
+        f"{OWN}/new: the checks cannot read its header"]

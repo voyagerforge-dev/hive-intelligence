@@ -1,7 +1,7 @@
 """The corrections and memory checks, run on the card history before a change is published."""
 
 import tempfile
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Hashable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -62,10 +62,23 @@ class Served:
         return {"type": kind, "client": client}
 
 
-def _names(value: object) -> bool:
-    """Whether a header field that lists cards holds only ids, which the lints require."""
-    return (not value or isinstance(value, str)
-            or isinstance(value, list) and all(isinstance(item, str) for item in value))
+def _listed(value: object, item: type) -> bool:
+    """Whether the lints can read `value` as a list: nothing, one text, or a list of `item`."""
+    return (value is None or isinstance(value, str)
+            or isinstance(value, list) and all(isinstance(entry, item) for entry in value))
+
+
+def _usable(card_id: str, header: object) -> bool:
+    """Whether the lints can read this header: one value they cannot use stops their whole run."""
+    if header is None:
+        return True
+    if not isinstance(header, dict) or not all(_listed(header.get(field), str)
+                                               for field in ("related", "supersedes")):
+        return False
+    # Only the memory lint reads these: it puts tags in sets, and looks up client and product.
+    return client_of_id(card_id) is None or (
+        _listed(header.get("tags"), Hashable)
+        and all(isinstance(header.get(field), Hashable) for field in ("client", "product")))
 
 
 def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
@@ -75,11 +88,10 @@ def _write(root: Path, cards: Mapping[str, str | None]) -> list[str]:
         if content is None:
             continue
         try:
-            # Both lints read a header this way, and stop the whole run on one they cannot use.
+            # Both lints read a header this way.
             parts = content.split("---", 2)
             header = yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
-            if header is not None and not (isinstance(header, dict) and _names(header.get("related"))
-                                          and _names(header.get("supersedes"))):
+            if not _usable(card_id, header):
                 raise ValueError
         except (yaml.YAMLError, ValueError):
             unreadable.append(card_id)

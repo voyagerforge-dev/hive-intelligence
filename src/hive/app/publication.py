@@ -436,7 +436,8 @@ class ReviewWorker:
         with self.store.scope(Identity("", ())) as conn:
             self._enable(conn)
             if found["errors"]:
-                # The messages may name another project's cards, so they go to the operator, not the card.
+                # The messages quote what card headers say, so the card keeps a fixed sentence;
+                # get_review_card returns them as card content, and the log tells the operator.
                 LOG.warning("The corpus checks blocked a publication: %s", "; ".join(found["errors"]))
                 self._fail(conn, row, plan.decision_id,
                            "The corpus checks found new problems. Open the card in your assistant to read them.")
