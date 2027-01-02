@@ -148,6 +148,7 @@ class _Courses:
     def __init__(self, conn: Connection[DictRow]):
         self.conn = conn
         self.held: dict[str, dict[str, str]] = {}  # Each course folder as Git holds it.
+        self.unread: dict[str, set[str]] = {}  # The files of each that Git holds and Hive cannot read.
         self.reviewed = {(row["course_id"], row["origin"]): row for row in conn.execute(
             "SELECT course_id, origin, files, published_at FROM hive_app.course_versions "
             "WHERE source='review'")}
@@ -167,6 +168,8 @@ class _Courses:
             course_id, name = found
             touched.add(course_id)
             files = self.held.setdefault(course_id, {})
+            unread = self.unread.setdefault(course_id, set())
+            unread.discard(name)
             if blob is None:
                 files.pop(name, None)
                 continue
@@ -176,6 +179,8 @@ class _Courses:
                     raise ValueError
             except ValueError:  # Also UnicodeDecodeError.
                 skipped.add(path)
+                files.pop(name, None)
+                unread.add(name)
                 continue
             files[name] = text
         added = 0
@@ -185,11 +190,13 @@ class _Courses:
             if own:
                 reviewed_at: datetime = own["published_at"]
                 self.published[course_id] = max(self.published.get(course_id, reviewed_at), reviewed_at)
-                if own["files"] == held:
-                    continue
-            if held is None and course_id not in self.standing:
-                continue
+            if self.unread[course_id]:
+                continue  # Like a card, the course keeps its last version until it reads again.
+            stood = course_id in self.standing
+            # Also for Hive's own commit, which may have brought back a course deleted before it.
             self.standing.add(course_id) if held else self.standing.discard(course_id)
+            if (own and own["files"] == held) or (held is None and not stood):
+                continue
             at = max(commit.at, self.published.get(course_id, commit.at))
             self.published[course_id] = at
             added += courses.record(self.conn, course_id, held, changed_by=commit.author,
@@ -249,11 +256,13 @@ def import_git(store: Store, root: Path) -> Imported:
                         # even where the commit dates run the other way.
                         published[card_id] = max(published.get(card_id, own["published_at"]),
                                                  own["published_at"])
-                        if own["content"] == content:
-                            continue
-                    if content is None and card_id not in standing:
-                        continue  # Nothing of this card was read, so there is nothing to delete.
+                    stood = card_id in standing
+                    # Also for Hive's own commit, which may have brought back a deleted card.
                     standing.add(card_id) if content is not None else standing.discard(card_id)
+                    if own and own["content"] == content:
+                        continue
+                    if content is None and not stood:
+                        continue  # Nothing of this card was read, so there is nothing to delete.
                     # Commit dates can run backwards, and the newest commit must stay current.
                     at = max(commit.at, published.get(card_id, commit.at))
                     published[card_id] = at

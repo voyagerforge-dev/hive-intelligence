@@ -120,7 +120,7 @@ def note_versions(row: DictRow, target: DictRow | None, effective: date) -> dict
 
 def statement_key(row: DictRow) -> bytes:
     if row.get("proposed_type") in WHOLE:
-        # Two changes are never copies of each other, whatever their reasons say.
+        # Two changes or courses are never copies of each other, whatever their reasons say.
         return sha256(row["id"].encode()).digest()
     try:
         _, markdown = _header(row["body"])

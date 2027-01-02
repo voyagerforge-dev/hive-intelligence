@@ -288,7 +288,7 @@ assistant that supports the extension, such as Claude, loads a skill only when i
   the next restart. Empty `SKILLS_DIR` serves no skills and advertises no extension.
 
 The retrieval skills in the repository's [`skills/`](../../skills/README.md) folder are written from
-the [example settings](../../skills/example-settings.yaml). Its `contribute` and `review` skills belong to the Hive App connector,
+the [example settings](../../skills/example-settings.yaml). Its `author-a-course`, `contribute` and `review` skills belong to the Hive App connector,
 which serves them itself.
 
 ## Semantic layer (optional, off by default)

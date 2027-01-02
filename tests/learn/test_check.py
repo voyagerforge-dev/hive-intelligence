@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from hive.cli import main
+from hive.learn.course import Cards
 from tests.corpus.builders import write
 
 from .builders import (
@@ -19,8 +20,10 @@ from .builders import (
     COURSE,
     DRYING,
     INTAKE,
+    card,
     cards,
     course_files,
+    nearly_full,
     put,
     put_course,
 )
@@ -74,6 +77,8 @@ REFUSED = {
                      "card widgets/old-rule: it was retired, so nothing new can quote it"),
     "client card": (source("clients/acme/memory/bin-colour", "Acme uses blue bins."),
                     "card clients/acme/memory/bin-colour: client cards cannot be course sources"),
+    "status that is a list": (source("widgets/odd-rule", "Labels face outward."),
+                              "card widgets/odd-rule: it is not an approved card"),
     "memory": (source("widgets/night-shift", "starts at ten"),
                ("card widgets/night-shift: only shared concept and correction cards are course "
                 "sources, not cards of type memory")),
@@ -222,3 +227,42 @@ def test_a_stamped_card_that_is_deleted_still_pauses_what_quotes_it(root, capsys
     err = capsys.readouterr().err
     assert "card widgets/drying: there is no such card" in err
     assert f"{COURSE}: paused questions: why-dry\n" in err
+
+
+@pytest.mark.parametrize(("card_id", "header"), [
+    ("widgets/corrections/acme-drying", {"client": "acme"}),
+    # The folder walk leaves db/ out; the cards Hive App passes in come from its history.
+    ("widgets/db/corrections/drying", {}),
+])
+def test_a_correction_that_is_no_source_adds_nothing_to_its_card(card_id, header):
+    correction = card(card_id, "Dry widgets for 45 minutes.\n", corrects="widgets/drying", **header)
+    given = Cards({"widgets/drying": card("widgets/drying", DRYING), card_id: correction})
+    assert given.texts("widgets/drying") == [DRYING.strip()]
+
+
+def test_stamp_refuses_a_course_that_holds_a_link(root, capsys):
+    held = root / COURSE / "practice/drying.yaml"
+    held.rename(root / "drying.yaml")
+    held.symlink_to(root / "drying.yaml")
+    manifest = (root / COURSE / "course.yaml").read_text()
+    assert learn("stamp", str(root), "widgets/line-basics") == 1
+    assert f"{COURSE}/practice/drying.yaml: a course holds files, not links" in capsys.readouterr().err
+    assert (root / COURSE / "course.yaml").read_text() == manifest
+
+
+@pytest.mark.parametrize("target", ["moved", "gone"])
+def test_a_linked_courses_folder_is_refused(root, capsys, target):
+    (root / "courses").rename(root / "moved")
+    (root / "courses").symlink_to(root / target)
+    assert learn("check", str(root)) == 1
+    assert "courses: must be a folder, not a link or a file" in capsys.readouterr().err
+
+
+def test_stamp_refuses_fingerprints_that_take_a_course_over_its_size_limit(root, capsys):
+    files = course_files()
+    nearly_full(files)
+    put_course(root, files)
+    manifest = (root / COURSE / "course.yaml").read_text()
+    assert learn("stamp", str(root), "widgets/line-basics") == 1
+    assert "course.yaml: give at most 200000 characters" in capsys.readouterr().err
+    assert (root / COURSE / "course.yaml").read_text() == manifest

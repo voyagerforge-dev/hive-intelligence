@@ -6,12 +6,13 @@ and holds back what quotes a card that changed, while the rest stays open.
 
 import json
 
+import psycopg
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from hive.app import export, git_import
+from hive.app import courses, export, git_import, history
 from hive.app.corpus import open_app_corpus
 from hive.app.publication import Export, Outbox, ReviewWorker
 from hive.app.web import build_http_app
@@ -25,7 +26,15 @@ from tests.app.test_history import (
 )
 from tests.app.test_notes import PROXY_SECRET, tool
 from tests.app.test_review import REVIEWER, elapsed, open_card, publish_all
-from tests.learn.builders import CAPACITY, COURSE, DRYING, INTAKE, card, course_files
+from tests.learn.builders import (
+    CAPACITY,
+    COURSE,
+    DRYING,
+    INTAKE,
+    card,
+    course_files,
+    nearly_full,
+)
 
 pytest_plugins = ["tests.app.test_notes", "tests.app.test_history"]
 
@@ -210,6 +219,7 @@ def test_a_course_that_fails_its_checks_is_not_filed(hive):
 
     assert "client cards cannot be course sources" in submit(client, files(cites_a_client))["error"]
     assert "product slug and a course slug" in submit(client, files(), course="Line basics")["error"]
+    assert "give at most 200000 characters" in submit(client, files(nearly_full))["error"]
     assert tool(client, "list_review_tasks", **REVIEWER)["groups"] == []
 
 
@@ -248,6 +258,75 @@ def test_git_history_imports_course_versions(hive, tmp_path):
     assert [(row["summary"], row["source"]) for row in current["versions"]] == \
         [("Drop drying", "import"), ("Add a course", "import")]
     assert get(client, version=1)["files"] == files()
+
+
+def test_reading_the_cards_of_a_course_does_not_hold_the_review_queue(hive, monkeypatch):
+    client, database, store, outbox = hive
+    source_cards(client, database, store, outbox)
+    draft = submit(client, files())["id"]
+    held = []
+    overlay = courses.overlay
+
+    def probe(*args):
+        with psycopg.connect(database[0]) as other:
+            [free] = other.execute("SELECT pg_try_advisory_xact_lock(%s)", (history.LOCK,)).fetchone()
+        held.append(not free)
+        return overlay(*args)
+
+    monkeypatch.setattr(courses, "overlay", probe)
+    assert open_card(client, draft)["card_content_course"]["cards_changed_since_filing"] == {}
+    assert held == [False]
+
+
+def test_an_import_waits_for_a_course_file_it_cannot_read(hive, tmp_path):
+    client, _, store, _ = hive
+    repo = tmp_path / "corpus"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    content = files()
+    commit(repo, {f"{COURSE}/{name}": text for name, text in content.items()}, "Add a course", day="01")
+    assert git_import.import_git(store, repo).versions == 1
+
+    lesson, practice = f"{COURSE}/lessons/intake.yaml", f"{COURSE}/practice/intake.yaml"
+    (repo / lesson).write_bytes(b"title: \xff\n")
+    commit(repo, {}, "Save in another encoding", day="02")
+    commit(repo, {practice: content["practice/intake.yaml"] + "# counted again\n"}, "Note a count", day="03")
+    result = git_import.import_git(store, repo)
+    assert (result.versions, result.skipped) == (0, [lesson])
+
+    repaired = content["lessons/intake.yaml"].replace("The intake tray", "Feeding the line")
+    commit(repo, {lesson: repaired}, "Repair the lesson", day="04")
+    assert git_import.import_git(store, repo).versions == 1
+    current = get(client)["files"]
+    assert (current["lessons/intake.yaml"], current["practice/intake.yaml"]) == \
+        (repaired, content["practice/intake.yaml"] + "# counted again\n")
+
+
+def test_an_import_keeps_a_course_deletion_that_follows_hives_own_commit(hive, tmp_path):
+    client, database, store, outbox = hive
+    source_cards(client, database, store, outbox)
+    identifier = publish_course(client, database, store, outbox, files())
+    [job] = [job for job in outbox.iterdir() if job.name.endswith(identifier)]
+    written = {f"{COURSE}/{name}": (job / COURSE / name).read_text() for name in files()}
+    removed = dict.fromkeys(written)
+
+    repo = tmp_path / "corpus"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, written, "Try the course by hand", day="01")
+    commit(repo, removed, "Take it out again", day="02")
+    commit(repo, written, f"Hive review {job.name}", day="03")
+    commit(repo, removed, "Withdraw the course", day="04")
+    git_import.import_git(store, repo)
+    assert get(client)["files"] is None and listed(client) == []
+
+
+def test_an_outbox_retry_must_name_the_same_removals(tmp_path):
+    publisher = Outbox(tmp_path)
+    changes = {f"{COURSE}/course.yaml": "schema: 1\n", f"{COURSE}/lessons/drying.yaml": None}
+    assert publisher.publish("job", changes) == "published"
+    assert publisher.publish("job", changes) == "published"
+    assert publisher.publish("job", {f"{COURSE}/course.yaml": "schema: 1\n"}) == "failed"
 
 
 @pytest.mark.parametrize(("held_text", "result"), [("old\n", "pending"), ("edited\n", "differs")])

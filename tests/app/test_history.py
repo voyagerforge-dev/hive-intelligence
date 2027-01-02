@@ -450,6 +450,26 @@ def test_import_adds_only_what_differs_from_a_publication_hive_made(hive, tmp_pa
     assert read(client, CONCEPT, history_of(client, CONCEPT)[0]["version"]) == edited
 
 
+def test_an_import_keeps_a_card_deletion_that_follows_hives_own_commit(hive, tmp_path):
+    """A card Git deleted, Hive published again and Git deleted again stays deleted."""
+    client, database, store, outbox = hive
+    change = publish_change(client, database, store, outbox,
+                            [{"card_id": CONCEPT, "content": concept("Folding", "Fold within two units.")}])
+    [job] = [job for job in outbox.iterdir() if job.name.endswith(change)]
+    name = f"concepts/{CONCEPT}.md"
+    written = (job / name).read_text()
+
+    repo = tmp_path / "corpus"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    commit(repo, {name: concept("Folding", "Fold by eye.")}, "Add the card by hand", day="01")
+    commit(repo, {name: None}, "Take it out", day="02")
+    commit(repo, {name: written}, f"Hive review {job.name}", day="03")
+    commit(repo, {name: None}, "Take it out again", day="04")
+    git_import.import_git(store, repo)
+    assert history_of(client, CONCEPT)[0]["deleted"]
+
+
 def test_cards_published_before_history_existed_get_their_first_version(hive, settings):
     client, database, store, outbox = hive
     note = file(client, "Put the practice ribbon in the blue bin.")

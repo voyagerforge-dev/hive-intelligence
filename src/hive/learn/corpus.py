@@ -45,10 +45,11 @@ def open_folder(corpus_dir: str) -> Folder:
 
 def _read_courses(folder: Folder) -> None:
     courses = folder.root / COURSES
-    if not courses.exists():
+    # A linked folder would be followed, and a broken link would read as no courses at all.
+    if courses.is_symlink() or courses.exists() and not courses.is_dir():
+        folder.errors.append(f"{COURSES}: must be a folder, not a link or a file")
         return
-    if not courses.is_dir() or not within(courses, folder.root.resolve()):
-        folder.errors.append(f"{COURSES}: must be a folder inside the corpus")
+    if not courses.exists():
         return
     real = courses.resolve()
     for dirpath, dirnames, filenames in os.walk(courses):

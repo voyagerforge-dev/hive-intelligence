@@ -101,7 +101,7 @@ Nothing rewrites the course. Update the affected parts and stamp or file it agai
 exits 0 when there is no error, for a corpus CI that must not block a card fix on a course rewrite.
 
 ```text
-$ hive learn check .
+$ hive learn check . --allow-stale
 PAUSED: courses/widgets/line-basics: cards changed since the course was stamped: widgets/drying (changed)
 PAUSED: courses/widgets/line-basics: paused questions: why-dry
 PAUSED: courses/widgets/line-basics: updating lessons: drying
@@ -128,7 +128,8 @@ App has them now, writes the fingerprints and puts one item in the review queue.
 leaves out is removed.
 
 - A person must approve each new course and each new version at level 1. A reviewer reads the
-  change of every file with `get_review_card` and can only approve or decline it.
+  change of every file with `get_review_card`, then approves or declines it. The only other
+  decision is `change`, to clear a wrong private data finding.
 - Publication stops, and the course must be filed again, when a newer version of the course was
   published after the draft was filed, or a card that it quotes changed.
 - The runtime role can add course versions but cannot change or remove them. Every signed-in person
@@ -138,7 +139,8 @@ leaves out is removed.
 
 Hive App compares a course with its own card history first. A card that it has no version of is read
 from the served corpus. An edit made to a recorded card directly in Git takes effect on courses only
-after an [import](hive-app.md#import-a-corpus-from-git).
+after an [import](hive-app.md#import-a-corpus-from-git). An import adds no version of a course
+while Git holds a file in it that Hive cannot read.
 
 Publication writes only the files that a new version adds, changes or removes, under
 `courses/<product>/<course-slug>/`, to the app's one

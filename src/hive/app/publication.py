@@ -1,4 +1,4 @@
-"""Release elapsed holds and hand approved card files to the configured corpus."""
+"""Release elapsed holds and hand approved card and course files to the configured corpus."""
 
 import json
 import logging
@@ -37,7 +37,7 @@ from .review_checks import (
 
 LOG = logging.getLogger(__name__)
 LOCK = history.LOCK
-# "differs" is a repository whose card files no longer read as Hive's history says they do.
+# "differs" is a repository whose card or course files no longer read as Hive's history says they do.
 Result = Literal["published", "pending", "failed", "differs"]
 FAILURES = {
     "failed": "The corpus checks rejected the change.",
@@ -92,19 +92,22 @@ class Outbox:
                 expected: dict[str, str | None] | None = None) -> Result:
         dest = self.root / job
         written = {path: text for path, text in changes.items() if text is not None}
+        manifest = {"files": sorted(written)}
+        if removed := sorted(changes.keys() - written.keys()):
+            manifest["removed"] = removed
         if dest.is_dir():
             # A retry after a database rollback must be the same change.
-            return "published" if all((dest / path).is_file() and (dest / path).read_text() == text
-                                      for path, text in written.items()) else "failed"
+            listed = dest / "manifest.json"
+            same = listed.is_file() and listed.read_text(encoding="utf-8") == json.dumps(manifest)
+            return "published" if same and all(
+                (dest / path).is_file() and (dest / path).read_text(encoding="utf-8") == text
+                for path, text in written.items()) else "failed"
         stage = Path(tempfile.mkdtemp(dir=self.root, prefix=".stage-"))
         try:
             for path, content in written.items():
                 card = stage / path
                 card.parent.mkdir(parents=True, exist_ok=True)
                 card.write_text(content, encoding="utf-8")
-            manifest = {"files": sorted(written)}
-            if removed := sorted(changes.keys() - written.keys()):
-                manifest["removed"] = removed
             (stage / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             os.rename(stage, dest)
         finally:
@@ -439,7 +442,7 @@ class ReviewWorker:
             new_id = corpus_id(row)
             versions = note_versions(row, target, effective_at.astimezone(UTC).date())
         rewritten = set(versions) | _touched(conn, row["project_slug"], row)
-        # The same card may not be in two pending changes.
+        # The same card or course may not be in two pending changes.
         if any(rewritten & _touched(conn, c["project_slug"], c) for c in earlier):
             return None
         job = f"{decision_id}-{row['id']}"

@@ -51,7 +51,7 @@ def _require_apart(corpus: Corpus) -> None:
 
 
 def app_skills(settings: Settings) -> SkillCatalog:
-    """The app's own contribute and review skills, and the corpus's skills from SKILLS_DIR."""
+    """The app's own skills, and the corpus's skills from SKILLS_DIR."""
     if not settings.skills_dir:
         return BUILT_IN_SKILLS
     folder = require_dir(settings.skills_dir, setting=f"{PREFIX}SKILLS_DIR",

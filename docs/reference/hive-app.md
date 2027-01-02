@@ -167,9 +167,9 @@ signed-in member copies the text and saves it as a curl script or Postman files.
 form before anything is written. `decide` and `decide_batch` read back the exact changes to
 confirm. `propose_change` shows the project, the title and the number of cards. Only `decide` asks
 for a missing decline reason, by first offering the four reasons;
-`decide_batch` refuses a decline without one. `submit_card` shows the project, type and the
-contributor's one-line title to confirm. The review forms carry only tool values and card IDs,
-and no form carries the card body or the person's own words. Declining a form changes nothing.
+`decide_batch` refuses a decline without one. `submit_card` shows the project, type and one-line
+title to confirm, `submit_course` the project, course and file count. The review forms carry only
+tool values and card IDs, never a card body or the person's own words. Declining one changes nothing.
 An assistant without forms is not asked and keeps its earlier behavior: decisions are recorded
 under the enforced rules, so a decline without a reason is refused, and cards are filed directly.
 
@@ -262,8 +262,8 @@ Only problems that the publication adds stop it. A reviewer sees them in `get_re
 Once a card passes its final approval level and its two-minute undo hold expires, a background
 worker publishes it to one configured destination (mutually exclusive):
 
-- **Outbox (`HIVE_APP_PUBLICATION_OUTBOX`):** Writes repository-relative Markdown files plus a
-  manifest into a local folder for your corpus import script.
+- **Outbox (`HIVE_APP_PUBLICATION_OUTBOX`):** Writes repository-relative card and course files into
+  a local folder for your corpus import script, with a manifest that names removed files apart.
 - **GitHub pull request (`HIVE_APP_PUBLICATION_REPOSITORY` + `HIVE_APP_PUBLICATION_TOKEN`):**
   Opens a PR on your corpus repository and tracks merge/rejection status without bypassing branch
   protection.

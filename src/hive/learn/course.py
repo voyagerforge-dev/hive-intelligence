@@ -261,6 +261,15 @@ class _Card:
     body: str
 
 
+def _barred(card_id: str, header: Mapping) -> str | None:
+    """Why where a card lives, or whom it belongs to, keeps it out of every course."""
+    if client_of_id(card_id) is not None or "client" in header:
+        return "client cards cannot be course sources"
+    if "db" in card_id.split("/")[:-1]:
+        return "database objects cannot be course sources"
+    return None
+
+
 class Cards:
     """The shared cards a course may quote, from the text of each by id.
 
@@ -279,31 +288,28 @@ class Cards:
                 self.unreadable.add(card_id)
         self.corrections = corrections_by_target(
             [{**card.header, "id": card_id} for card_id, card in self.cards.items()
-             if client_of_id(card_id) is None])
+             if _barred(card_id, card.header) is None])
 
     def refusal(self, card_id: str) -> tuple[str | None, str | None]:
         """(why no course may quote this card, why a course that quoted it is out of date)."""
-        parts = card_id.split("/")
-        if client_of_id(card_id) is not None:
-            return "client cards cannot be course sources", None
-        if "db" in parts[:-1]:
-            return "database objects cannot be course sources", None
+        card = self.cards.get(card_id)
+        if barred := _barred(card_id, card.header if card else {}):
+            return barred, None
         if card_id in self.unreadable:
             return "its header cannot be read", None
-        card = self.cards.get(card_id)
         if card is None:
             return "there is no such card", None
-        if "client" in card.header:
-            return "client cards cannot be course sources", None
         kind = card.header.get("type", "concept")
         if kind not in SOURCE_TYPES:
             return ("only shared concept and correction cards are course sources, not cards of "
                     f"type {kind}"), None
         status = card.header.get("status")
-        if status in ("approved", *lifecycle.ENDED_STATUSES) \
+        # A header may hold a list or a mapping here, which a set lookup cannot take.
+        ended = isinstance(status, str) and status in lifecycle.ENDED_STATUSES
+        if (ended or status == "approved") \
                 and lifecycle.exclusion(card.header, self.day) is None:
             return None, None
-        if status in lifecycle.ENDED_STATUSES:
+        if ended:
             return None, "retired" if status == "retired" else "replaced"
         return "it is not an approved card", None
 
@@ -377,9 +383,13 @@ def check(course: Course, cards: Cards, *, stamped: bool = True) -> Report:
     return report
 
 
-def stamp(text: str, fingerprints: Mapping[str, str]) -> str:
-    """`course.yaml` with these fingerprints. Comments in it are not kept."""
-    data = plain_yaml.load(text)
+def stamp(files: Mapping[str, str],
+          fingerprints: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The course's files with these fingerprints in `course.yaml`, whose comments are not kept,
+    and what is wrong with them, since the fingerprints can take a course over its size limits."""
+    data = plain_yaml.load(files[COURSE_FILE])
     assert isinstance(data, dict)
     data["fingerprints"] = dict(sorted(fingerprints.items()))
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
+    stamped = {**files, COURSE_FILE: yaml.safe_dump(data, sort_keys=False, allow_unicode=True,
+                                                    width=100)}
+    return stamped, parse(stamped)[1]

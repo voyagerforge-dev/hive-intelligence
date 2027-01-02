@@ -1,4 +1,5 @@
-"""The current version of every card as plain Markdown folders, which the search server and index read."""
+"""The current version of every card and course as plain folders. The search server and index read
+the cards."""
 
 import json
 import os
@@ -104,7 +105,8 @@ def write(folder: Path, cards: dict[str, str],
 
 
 def export(store: Store, folder: Path) -> tuple[int, int]:
-    """Write the current version of every card of every project: run by the operator or the worker.
+    """Write every course and the current version of every card of every project: run by the operator
+    or the worker.
 
     A replaced or retired card stays, with its status: the server leaves it out of search, and a
     reader who asks for it by id learns which card to read instead.

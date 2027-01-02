@@ -358,7 +358,7 @@ class Review:
         return list(people.values())
 
     def card(self, user: Identity, card_id: str, offset: int = 0) -> dict:
-        checks = None
+        checks = draft = None
         with self._scope(user) as conn:
             now = clock(conn)
             row, peers = self._card(conn, user, card_id)
@@ -392,8 +392,8 @@ class Review:
             if row["proposed_type"] == "change":
                 reply["card_content_change"] = changes.page(conn, row, offset)
             if row["proposed_type"] == "course":
-                reply["card_content_course"] = courses.page(
-                    conn, row, offset, courses.shared_cards(conn, self.corpus))
+                reply["card_content_course"] = courses.page(conn, row, offset)
+                draft = row["course"], corpus_checks.snapshot(conn, row["project_slug"])
             if not blind and (edits := self._edits(conn, row, target, now)):
                 checks = corpus_checks.snapshot(conn, row["project_slug"]), edits, row["project_slug"]
             if output:
@@ -404,6 +404,10 @@ class Review:
                     {"card_id": r["id"], "card_content": r["body"], "card_content_submitter": r["display_author"],
                      "since": r["since"], "state": r["status"]} for r in (row, target)
                 ]
+        if draft:
+            course, versions = draft
+            reply["card_content_course"]["cards_changed_since_filing"] = courses.changed_cards(
+                course, courses.overlay(self.corpus, versions))
         if checks:
             current_cards, edits, project = checks
             reply["card_content_corpus_checks"] = corpus_checks.findings(

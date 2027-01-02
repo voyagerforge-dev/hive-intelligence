@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "export":
             store = Store(DatabaseSettings().database_dsn.get_secret_value())
             written, removed = export.export(store, args.folder.resolve())
-            print(f"Hive export: {written} card files written, {removed} removed in {args.folder}.")
+            print(f"Hive export: {written} files written, {removed} removed in {args.folder}.")
         elif args.command == "import-git":
             store = Store(DatabaseSettings().database_dsn.get_secret_value())
             result = git_import.import_git(store, args.repository)

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import yaml
 
+from hive.learn.course import MAX_FILE_CHARS
 from tests.corpus.builders import write
 
 INTAKE = ("The intake tray holds 40 widgets. Empty the tray before its lamp turns red.\n\n"
@@ -34,6 +35,7 @@ def cards(root: Path) -> None:
     put(root, "widgets/draft-rule", "Widgets may be stacked.\n", status="draft")
     put(root, "widgets/old-rule", "Widgets are counted by hand.\n", status="retired",
         until="2026-05-01")
+    put(root, "widgets/odd-rule", "Labels face outward.\n", status=["approved"])
     put(root, "widgets/night-shift", "The night shift starts at ten.\n", type="memory")
     put(root, "widgets/jam", "A jam stopped line two.\n", type="issue")
     put(root, "widgets/orders", "The orders table.\n", type="dbobject", status=None)
@@ -86,6 +88,12 @@ def course_files() -> dict[str, dict]:
              "sources": [{"card_id": "widgets/drying", "quote": "before you pack them."}]},
         ]},
     }
+
+
+def nearly_full(files: dict) -> None:
+    """Leave course.yaml inside its size limit by less than the fingerprints add to it."""
+    manifest = files["course.yaml"]
+    manifest["scope"] += "x" * (MAX_FILE_CHARS - len(yaml.safe_dump(manifest, sort_keys=False)) - 50)
 
 
 def put_course(root: Path, files: dict, folder: str = COURSE) -> None:

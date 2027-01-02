@@ -9,7 +9,6 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 
 from hive.learn.course import (
-    COURSE_FILE,
     COURSES,
     Cards,
     Course,
@@ -127,7 +126,9 @@ def file_course(store: Store, user: Identity, *, project: str, product: str, cou
         report = check(parsed, shared_cards(conn, corpus), stamped=False)
         if report.errors:
             _refuse(report.errors)
-        stamped = {**files, COURSE_FILE: stamp(files[COURSE_FILE], report.fingerprints)}
+        stamped, errors = stamp(files, report.fingerprints)
+        if errors:
+            _refuse(errors)
         current = latest(conn, course_id)
         base = current["files"] if current else None
         if base == stamped:
@@ -200,7 +201,7 @@ def publication(draft: DictRow) -> tuple[dict[str, str | None], dict[str, str | 
             {f"{folder}/{name}": draft["base"].get(name) for name in names})
 
 
-def page(conn: Connection[DictRow], row: DictRow, offset: int, cards: Cards) -> dict:
+def page(conn: Connection[DictRow], row: DictRow, offset: int) -> dict:
     """The differences of a loaded draft from the version it was filed against, whole files only."""
     draft = row["course"]
     base, files = draft["base"], draft["files"]
@@ -217,15 +218,17 @@ def page(conn: Connection[DictRow], row: DictRow, offset: int, cards: Cards) -> 
         listed.append({"file": name, "change": _action(base, files, name), "diff": difference})
     current = latest(conn, draft["course_id"])
     end = offset + len(listed)
-    course = _parsed(files)
-    report = check(course, cards)
     return {"course": draft["course_id"], "new": draft["base_id"] is None, "files": len(names),
             "offset": offset, "next_offset": end if end < len(names) else None, "edits": listed,
-            "source_cards": course.cited(),
-            # Publishing refuses either of these.
+            "source_cards": _parsed(files).cited(),
+            # Publishing refuses this, and a card that `changed_cards` names.
             "newer_version_since_filing":
-                (current["version_id"] if current else None) != draft["base_id"],
-            "cards_changed_since_filing": report.stale}
+                (current["version_id"] if current else None) != draft["base_id"]}
+
+
+def changed_cards(draft: DictRow, cards: Cards) -> dict[str, str]:
+    """The cards a loaded draft quotes that changed or ended since it was filed, with why."""
+    return check(_parsed(draft["files"]), cards).stale
 
 
 def status(files: Mapping[str, str], cards: Cards) -> dict:
