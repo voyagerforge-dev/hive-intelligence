@@ -7,7 +7,7 @@ from typing import Any
 
 from hive.recipes import RecipeError
 from hive.recipes.expr import evaluate
-from hive.recipes.template import OMIT, coerce, derive, render, set_path
+from hive.recipes.template import OMIT, coerce, derive, is_empty, render, set_path
 
 # Names an expression or a template reads that no field or derived value may take.
 RESERVED = ("env", "lookup", "settings", "requests", "body", "step", "rows", "row_number", "default")
@@ -45,31 +45,46 @@ def static_default(field: Mapping[str, Any], variant: str) -> Any:
     return default_for[variant] if variant in default_for else field.get("default")
 
 
-def coerce_field(field: Mapping[str, Any], value: Any) -> Any:
+def _coerce(kind: str, value: Any, *, present: bool) -> Any:
+    if kind == "boolean" and present and is_empty(value):
+        return None
+    return coerce(kind, value)
+
+
+def coerce_field(field: Mapping[str, Any], value: Any, *, present: bool = True) -> Any:
     if field["kind"] != "table":
-        return coerce(field["kind"], value)
+        return _coerce(field["kind"], value, present=present)
     rows = []
     for position, row in enumerate(value or []):
         if not isinstance(row, Mapping):
             raise RecipeError(f"{field['id']}: each row is a mapping of column to value")
         if unknown := set(row) - {column["id"] for column in field["columns"]}:
             raise RecipeError(f"{field['id']}: no such column: {', '.join(sorted(map(str, unknown)))}")
-        cells = {column["id"]: coerce(column["kind"], row.get(column["id"], column.get("default")))
+        cells = {column["id"]: _coerce(column["kind"], row.get(column["id"], column.get("default")),
+                                       present=column["id"] in row)
                  for column in field["columns"]}
         rows.append(dict(cells, row_number=position + 1))
     return rows
 
 
-def context(recipe: Mapping[str, Any], variant: str, values: Mapping[str, Any],
-            extra: Mapping[str, Any]) -> dict[str, Any]:
-    """The field defaults, then `values`, then what the variant fixes, then the derived values."""
+def form_context(recipe: Mapping[str, Any], variant: str, values: Mapping[str, Any],
+                 extra: Mapping[str, Any]) -> dict[str, Any]:
+    """The field defaults, then `values`, then what the variant fixes, without derived expressions."""
     fixed = variant_of(recipe, variant).get("values") or {}
     out: dict[str, Any] = dict(extra)
     for field in recipe["form"]:
         name = field["id"]
-        out[name] = (coerce_field(field, values.get(name, static_default(field, variant)))
+        out[name] = (coerce_field(field, values.get(name, static_default(field, variant)),
+                                  present=name in values)
                      if applies(field, variant) else None)
     out.update(fixed)
+    return out
+
+
+def context(recipe: Mapping[str, Any], variant: str, values: Mapping[str, Any],
+            extra: Mapping[str, Any]) -> dict[str, Any]:
+    """The field defaults, then `values`, then what the variant fixes, then the derived values."""
+    out = form_context(recipe, variant, values, extra)
     for name, rule in (recipe.get("derived") or {}).items():
         out[name] = derive(name, rule, out)
     return out

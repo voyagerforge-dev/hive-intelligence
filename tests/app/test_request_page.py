@@ -270,26 +270,83 @@ def test_a_typed_secret_gets_no_file(browser, button):
     assert "abcdefgh12345678" not in reply.text
 
 
-def test_an_emptied_cell_shows_the_value_that_is_sent_in_its_place(browser, corpus):
+def test_clearing_a_table_cell_keeps_it_empty_until_reset(browser, corpus):
+    """Intent: clearing a pre-filled table cell keeps an optional cell empty and stops on a required one."""
     recipe = corpus / "clients" / "alpha" / "requests" / "recipes" / "cartons.yaml"
-    recipe.write_text(recipe.read_text().replace("rows: [{}]", "rows: [{quantity: 5}]"))
-    page = built(browser, read(browser, CARTONS), counter__CTN="7")
-    assert page.value("row.cartons.0.quantity") == "5"
+    text = recipe.read_text().replace("rows: [{}]", 'rows: [{item_id: "", quantity: 5}]').replace(
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        '      - {id: expiry_date, label: Expiry date, kind: date, default: "2031-12-31"}\n'
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        1,
+    ).replace(
+        "      SerialNumber: ${row.serial}",
+        "      ExpiryDate: ${row.expiry_date}\n      SerialNumber: ${row.serial}",
+        1,
+    )
+    recipe.write_text(text)
 
-    # Quantity was filled by the recipe's row, so emptying it leaves the column's default, 1.
-    page = built(browser, page, row__cartons__0__quantity="")
-    # Item was never filled by the row, so emptying it changes nothing.
-    page = built(browser, page, row__cartons__0__item_id="")
+    page = built(browser, read(browser, CARTONS), counter__CTN="7")
+    # An empty cell in the recipe's preset row still takes its column default, even after editing another cell.
+    assert page.value("row.cartons.0.item_id") == "SAMPLE-WIDGET"
+    assert page.value("row.cartons.0.quantity") == "5"
+    assert page.value("row.cartons.0.expiry_date") == "2031-12-31"
+
+    # Clearing an optional pre-filled cell omits it and stays empty across rebuilds.
+    page = built(browser, page, row__cartons__0__expiry_date="")
     for _ in range(2):
         page = built(browser, page)
-        assert page.value("row.cartons.0.quantity") == "1"
-        assert page.value("row.cartons.0.item_id") == "SAMPLE-WIDGET"
-        body = json.loads(page.texts["body-1"])
-        assert (body["Quantity"], body["ItemId"]) == (1, "SAMPLE-WIDGET")
-    assert page.buttons["reset:cartons.0.quantity"] and "reset:cartons.0.item_id" not in page.buttons
+        assert page.value("row.cartons.0.expiry_date") == ""
+        assert json.loads(page.texts["body-1"]) == {
+            "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 5}
+    assert page.buttons["reset:cartons.0.expiry_date"]
+    same_text(page, tool(browser, {
+        "client": "alpha", "recipe": "cartons", "variant": "loose",
+        "counters": {"CTN": 7}, "values": {"cartons": [{"quantity": 5, "expiry_date": ""}]}}))
 
+    # Clearing required pre-filled cells stops the build, withholds the body and keeps them empty.
+    page = built(browser, page, row__cartons__0__quantity="", row__cartons__0__item_id="")
+    for _ in range(2):
+        page = built(browser, page)
+        assert page.value("row.cartons.0.quantity") == ""
+        assert page.value("row.cartons.0.item_id") == ""
+        assert page.bodies() == []
+        assert "Cartons, row 1: give Item (item_id), Quantity (quantity)." in page.html
+        assert page.buttons["collection"] is False
+    assert page.buttons["reset:cartons.0.quantity"] and page.buttons["reset:cartons.0.item_id"]
+
+    # Resetting each cell restores its recipe preset or column default.
     page = built(browser, page, button="reset:cartons.0.quantity")
-    assert json.loads(page.texts["body-1"])["Quantity"] == 5
+    page = built(browser, page, button="reset:cartons.0.item_id")
+    page = built(browser, page, button="reset:cartons.0.expiry_date")
+    assert json.loads(page.texts["body-1"]) == {
+        "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 5, "ExpiryDate": "2031-12-31"}
+
+
+def test_advancing_counters_keeps_a_cleared_optional_counter_field_empty(browser, corpus):
+    """Intent: advancing counters releases hand-typed ids without refilling a cleared optional id."""
+    recipe = corpus / "clients" / "alpha" / "requests" / "recipes" / "inbound-shipment.yaml"
+    text = recipe.read_text().replace(
+        '  - {id: note, label: Note, kind: text, default: ""}',
+        '  - {id: tag_id, label: Tag id, kind: text, new_id: {prefix: TAG, digits: 4}}\n'
+        '  - {id: note, label: Note, kind: text, default: ""}',
+        1,
+    ).replace(
+        "      Note: ${note}",
+        "      TagId: ${tag_id}\n      Note: ${note}",
+        1,
+    )
+    recipe.write_text(text)
+
+    page = built(browser, read(browser, SHIPMENT), counter__SHP="120", counter__TAG="5")
+    assert json.loads(page.texts["body-1"])["TagId"] == "TAG0005"
+    page = built(browser, page, field__tag_id="")
+    assert "TagId" not in json.loads(page.texts["body-1"])
+
+    page = built(browser, page, button="advance")
+    body = json.loads(page.texts["body-1"])
+    assert body["ShipmentId"] == "SHP000121"
+    assert "TagId" not in body
+    assert page.value("field.tag_id") == ""
 
 
 def test_the_build_that_restores_remembered_numbers_keeps_the_notice(browser):

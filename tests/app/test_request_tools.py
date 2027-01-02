@@ -129,3 +129,42 @@ def test_a_folder_that_cannot_be_used_is_named_and_not_shown(app, corpus):
     assert project == {"client": "alpha", "problem": "The recipes cannot be used: environments.yaml: "
                        "token must stay empty. A recipe folder holds no secrets."}
     assert "abc123" not in refusal(app, "build_request", SHIPMENT)
+
+
+def test_build_request_distinguishes_cleared_values_from_missing_ones(app, corpus):
+    """Intent: build_request keeps cleared optional values empty and stops on cleared required ones."""
+    cartons = corpus / "clients" / "alpha" / "requests" / "recipes" / "cartons.yaml"
+    text = cartons.read_text()
+    text = text.replace(
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        '      - {id: expiry_date, label: Expiry date, kind: date, default: "2031-12-31"}\n'
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        1,
+    ).replace(
+        "      SerialNumber: ${row.serial}",
+        "      ExpiryDate: ${row.expiry_date}\n      SerialNumber: ${row.serial}",
+        1,
+    )
+    cartons.write_text(text)
+
+    base = {"client": "alpha", "recipe": "cartons", "variant": "loose", "counters": {"CTN": 7}}
+    defaulted = built(app, "build_request", base)
+    assert not defaulted["blocked"]
+    assert json.loads(defaulted["requests"][0]["body"]) == {
+        "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 1, "ExpiryDate": "2031-12-31"}
+
+    for empty in ("", None):
+        cleared_opt = built(app, "build_request", base | {"values": {"cartons": [{"expiry_date": empty}]}})
+        assert not cleared_opt["blocked"]
+        assert json.loads(cleared_opt["requests"][0]["body"]) == {
+            "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 1}
+
+        cleared_req = built(app, "build_request", base | {"values": {"cartons": [{"item_id": empty}]}})
+        assert cleared_req["blocked"]
+        assert cleared_req["requests"][0]["body"] is None
+        assert [c["text"] for c in cleared_req["checks"] if c["kind"] == "stop"] == [
+            "Cartons, row 1: give Item (item_id)."]
+
+    listed = mcp_request(app, "tools/list", groups=("team-alpha",)).json()["result"]["tools"]
+    build_tool = next(tool for tool in listed if tool["name"] == "build_request")
+    assert "clear a pre-filled value" in build_tool["inputSchema"]["properties"]["values"]["description"]

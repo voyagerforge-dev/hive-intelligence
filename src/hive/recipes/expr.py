@@ -17,6 +17,10 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from hive.recipes import RecipeError
 
 
+class ExpressionError(RecipeError):
+    """A Jinja expression or text template failed while evaluating."""
+
+
 class _Environment(ImmutableSandboxedEnvironment):
     def getattr(self, obj: Any, attribute: str) -> Any:
         # A key named like a dict method (`items`, `values`) is the key, not the method.
@@ -70,14 +74,14 @@ def evaluate(source: str, context: Mapping[str, Any]) -> Any:
     try:
         return _expression(source)(**context)
     except _FAILURES as error:
-        raise RecipeError(f"the expression {source!r} failed: {error}") from None
+        raise ExpressionError(f"the expression {source!r} failed: {error}") from None
 
 
 def fill(source: str, context: Mapping[str, Any]) -> str:
     try:
         return _template(source).render(context).strip()
     except _FAILURES as error:
-        raise RecipeError(f"the text {source!r} failed: {error}") from None
+        raise ExpressionError(f"the text {source!r} failed: {error}") from None
 
 
 def check_syntax(source: str, *, text: bool = False) -> None:
