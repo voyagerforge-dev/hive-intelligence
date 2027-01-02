@@ -19,13 +19,15 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 
 from hive.core.corpus import UNREADABLE, split_card
+from hive.learn.course import COURSES
 from hive.serve.retrieval import Corpus
 
-from . import changes, corpus_checks, export, history
+from . import changes, corpus_checks, courses, export, history
 from .db import Identity, Store
 from .review import Review, clock, current
 from .review_checks import (
     SHARED,
+    WHOLE,
     check_card,
     corpus_id,
     corpus_path,
@@ -39,8 +41,8 @@ LOCK = history.LOCK
 Result = Literal["published", "pending", "failed", "differs"]
 FAILURES = {
     "failed": "The corpus checks rejected the change.",
-    "differs": "A card in the corpus repository differs from Hive's history. Import the "
-               "repository's history, then file the change again.",
+    "differs": "A file in the corpus repository differs from Hive's history. Import the "
+               "repository's history, then file it again.",
 }
 
 
@@ -48,10 +50,10 @@ FAILURES = {
 class Plan:
     decision_id: str
     job: str
-    # The card files by corpus path and by card id.
-    changes: dict[str, str]
+    # The files to write by corpus path, None for one to remove, and the card files by card id.
+    changes: dict[str, str | None]
     versions: dict[str, str]
-    # What a change to many cards expects at each path, None for a new card. None for a note,
+    # What a change or course expects at each path, None for a new file. None for a note,
     # whose replaced card the corpus may hold in another form.
     expected: dict[str, str | None] | None
     content: str
@@ -60,43 +62,50 @@ class Plan:
     ends: date
     # The history to check this publication against, or None when its job already passed.
     unchecked: dict[str, str | None] | None
+    # The course draft this publishes, or None for cards.
+    course: DictRow | None = None
 
 
 class Publisher(Protocol):
-    def publish(self, job: str, changes: dict[str, str],
+    def publish(self, job: str, changes: dict[str, str | None],
                 expected: dict[str, str | None] | None = None) -> Result: ...
 
 
 class Export:
     """Publication that ends in Hive's own history, which the worker writes out to a folder."""
 
-    def publish(self, job: str, changes: dict[str, str],
+    def publish(self, job: str, changes: dict[str, str | None],
                 expected: dict[str, str | None] | None = None) -> Result:
         return "published"
 
 
 class Outbox:
-    """A directory rename exposes the complete change, including retirement of a replaced card."""
+    """A directory rename exposes the complete change, including retirement of a replaced card.
+    The manifest names the files the change writes and, apart, any it removes."""
 
     def __init__(self, root: Path):
         if not root.is_absolute() or not root.is_dir():
             raise ValueError("HIVE_APP_PUBLICATION_OUTBOX must name an existing absolute directory.")
         self.root = root
 
-    def publish(self, job: str, changes: dict[str, str],
+    def publish(self, job: str, changes: dict[str, str | None],
                 expected: dict[str, str | None] | None = None) -> Result:
         dest = self.root / job
+        written = {path: text for path, text in changes.items() if text is not None}
         if dest.is_dir():
             # A retry after a database rollback must be the same change.
             return "published" if all((dest / path).is_file() and (dest / path).read_text() == text
-                                      for path, text in changes.items()) else "failed"
+                                      for path, text in written.items()) else "failed"
         stage = Path(tempfile.mkdtemp(dir=self.root, prefix=".stage-"))
         try:
-            for path, content in changes.items():
+            for path, content in written.items():
                 card = stage / path
                 card.parent.mkdir(parents=True, exist_ok=True)
                 card.write_text(content, encoding="utf-8")
-            (stage / "manifest.json").write_text(json.dumps({"files": sorted(changes)}), encoding="utf-8")
+            manifest = {"files": sorted(written)}
+            if removed := sorted(changes.keys() - written.keys()):
+                manifest["removed"] = removed
+            (stage / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             os.rename(stage, dest)
         finally:
             if stage.exists():
@@ -127,7 +136,7 @@ class GitHub:
             return None
         return b64decode(found["content"]).decode("utf-8", "replace")
 
-    def publish(self, job: str, changes: dict[str, str],
+    def publish(self, job: str, changes: dict[str, str | None],
                 expected: dict[str, str | None] | None = None) -> Result:
         branch = f"hive-review/{job}"
         owner = self.repository.split("/")[0]
@@ -157,6 +166,7 @@ class GitHub:
                         return "differs"
                     continue
                 # Do not overwrite an existing new-card path or retire a missing card.
+                assert content is not None  # Only a change or course removes, and it names what it expects.
                 exists = True
                 try:
                     self._api("GET", f"/contents/{quote(path, safe='/')}", params={"ref": head})
@@ -167,7 +177,9 @@ class GitHub:
                 if exists != ("status: superseded\n" in content.split("---", 2)[1]):
                     return "failed"
             new_tree = self._api("POST", "/git/trees", json={"base_tree": tree, "tree": [
-                {"path": path, "mode": "100644", "type": "blob", "content": text}
+                # A null sha removes the file from the tree.
+                {"path": path, "mode": "100644", "type": "blob",
+                 **({"sha": None} if text is None else {"content": text})}
                 for path, text in sorted(changes.items())]})["sha"]
             commit = self._api("POST", "/git/commits", json={"message": f"Hive review {job}",
                                                               "tree": new_tree, "parents": [head]})["sha"]
@@ -202,7 +214,11 @@ def _sync(conn: Connection[DictRow], card_id: str, content: str) -> None:
 
 
 def _touched(conn: Connection[DictRow], project: str, row: DictRow) -> set[str]:
-    """The existing cards that publishing a queue row rewrites."""
+    """The existing cards and courses that publishing a queue row rewrites."""
+    if row["proposed_type"] == "course":
+        return {f"{COURSES}/{draft['course_id']}" for draft in conn.execute(
+            "SELECT course_id FROM hive_app.course_drafts WHERE project_slug=%s AND draft_id=%s",
+            (row["project_slug"], row["id"])).fetchall()}
     if row["proposed_type"] == "change":
         return {edit["card_id"] for edit in conn.execute(
             "SELECT card_id FROM hive_app.change_edits WHERE project_slug=%s AND change_id=%s",
@@ -220,7 +236,7 @@ class ReviewWorker:
         self.publisher = publisher
         self.corpus = corpus
         self.export_dir = export_dir
-        self._exported: int | None = None
+        self._exported: tuple[int | None, int | None] | None = None
         self._polls: dict[str, tuple[float, float]] = {}
 
     @staticmethod
@@ -250,8 +266,11 @@ class ReviewWorker:
             return
         with self.store.scope(Identity("", ())) as conn:
             self._enable(conn)
-            newest = conn.execute("SELECT COALESCE(max(version_id), 0) AS id "
-                                  "FROM hive_app.card_versions").fetchall()[0]["id"]
+            found = conn.execute(
+                """SELECT (SELECT max(version_id) FROM hive_app.card_versions) AS cards,
+                          (SELECT max(version_id) FROM hive_app.course_versions) AS courses"""
+            ).fetchall()[0]
+            newest = (found["cards"], found["courses"])
         if newest == self._exported:
             return
         try:
@@ -328,6 +347,10 @@ class ReviewWorker:
                 self._fail(conn, row, plan.decision_id, FAILURES[result])
                 return
             self._record(conn, row, plan)
+            if plan.course is not None:
+                conn.execute("""UPDATE hive_app.cards SET status='applied',publication_pending=false,
+                    publication_error=NULL WHERE project_slug=%s AND id=%s""", (project, card_id))
+                return
             if plan.new_id is None:
                 conn.execute("""UPDATE hive_app.cards SET status='applied',publication_pending=false,
                     publication_error=NULL WHERE project_slug=%s AND id=%s""", (project, card_id))
@@ -344,10 +367,13 @@ class ReviewWorker:
     @staticmethod
     def _record(conn: Connection[DictRow], row: DictRow, plan: Plan) -> None:
         trail = history.approvals(conn, row["project_slug"], row["id"])
+        author = row["display_author"] or row["submitted_by"] or "Unknown"
         for card_id, content in plan.versions.items():
             history.record(conn, card_id, content, source="review", origin=plan.job, approvals=trail,
-                           changed_by=row["display_author"] or row["submitted_by"] or "Unknown",
-                           summary=row["title"])
+                           changed_by=author, summary=row["title"])
+        if plan.course is not None:
+            courses.record(conn, plan.course["course_id"], plan.course["files"], source="review",
+                           origin=plan.job, approvals=trail, changed_by=author, summary=row["title"])
 
     def _back_off(self, job: str) -> None:
         delay = min(self._polls.get(job, (0.0, 30.0))[1] * 2, 600.0)
@@ -357,13 +383,17 @@ class ReviewWorker:
               effective_at: datetime) -> Plan | None:
         """Re-check an approved card and build its change; None when it was sent back or must wait."""
         change = row["proposed_type"] == "change"
+        course = row["proposed_type"] == "course"
         key = (row["project_slug"], row["id"])
         if change:
             changes.load(conn, row)
+        elif course:
+            courses.load(conn, row)
         if (row["proposed_type"] in SHARED or row.get("shared")) and not conn.execute(
                 """SELECT 1 FROM hive_app.approval_decisions
             WHERE project_slug=%s AND card_id=%s AND level=1 AND status='applied' AND action IN ('approve','approve_and_replace')
-            AND defaults->>'type' IN ('concept','correction','change') AND confirmation IS NOT NULL""",
+            AND defaults->>'type' IN ('concept','correction','change','course')
+            AND confirmation IS NOT NULL""",
                 key).fetchone():
             self._fail(conn, row, decision_id, "Shared cards require a person's level 1 approval.")
             return None
@@ -383,8 +413,13 @@ class ReviewWorker:
             WHERE c.publication_pending AND c.id<>%s AND (d.take_effect_at,c.id)<(%s,%s)""",
                                (row["id"], effective_at, row["id"])).fetchall()
         ends = row["since"] or effective_at.astimezone(UTC).date()
-        expected = None
-        if change:
+        expected: dict[str, str | None] | None = None
+        written: dict[str, str | None] | None = None
+        if course:
+            written, expected = courses.publication(row["course"])
+            versions: dict[str, str] = {}
+            new_id = None
+        elif change:
             versions = {edit["card_id"]: edit["content"] for edit in row["edits"]}
             expected = {corpus_path(edit["card_id"]): edit["base"] for edit in row["edits"]}
             new_id = None
@@ -398,7 +433,7 @@ class ReviewWorker:
             if any(statement_key(c) == statement for c in approved):
                 self._fail(conn, row, decision_id, "Another card in this project already has exactly this statement.")
                 return None
-            if any(c["project_slug"] == row["project_slug"] and c["proposed_type"] != "change"
+            if any(c["project_slug"] == row["project_slug"] and c["proposed_type"] not in WHOLE
                    and statement_key(c) == statement for c in earlier):
                 return None
             new_id = corpus_id(row)
@@ -416,10 +451,18 @@ class ReviewWorker:
                 self._fail(conn, row, decision_id,
                            "A card in this change was changed after it was filed. File the change again.")
                 return None
+            if course:
+                newest = courses.latest(conn, row["course"]["course_id"])
+                if (newest["version_id"] if newest else None) != row["course"]["base_id"]:
+                    self._fail(conn, row, decision_id, courses.OVERTAKEN)
+                    return None
             unchecked = corpus_checks.snapshot(conn, row["project_slug"])
-        return Plan(decision_id, job, {corpus_path(card_id): content for card_id, content in versions.items()},
-                    versions, expected, row["body"] if change else versions[new_id], new_id,
-                    target["id"] if target else None, ends, unchecked)
+        if written is None:
+            written = {corpus_path(card_id): content for card_id, content in versions.items()}
+        content = row["body"] if new_id is None else versions[new_id]
+        return Plan(decision_id, job, written, versions, expected, content, new_id,
+                    target["id"] if target else None, ends, unchecked,
+                    row["course"] if course else None)
 
     @staticmethod
     def _overtaken(conn: Connection[DictRow], row: DictRow, versions: dict[str, str]) -> bool:
@@ -430,16 +473,22 @@ class ReviewWorker:
     def _checked(self, row: DictRow, plan: Plan) -> bool:
         """Run the corpus checks, which are too slow for the queue lock, and record the verdict."""
         assert plan.unchecked is not None
-        found = corpus_checks.findings(plan.unchecked, plan.versions, self.corpus, row["project_slug"],
-                                       self.export_dir is not None)
-        with self.store.scope(Identity("", ())) as conn:
-            self._enable(conn)
-            if found["errors"]:
+        if plan.course is not None:
+            refused = courses.problem(plan.course, courses.overlay(self.corpus, plan.unchecked))
+        else:
+            errors = corpus_checks.findings(plan.unchecked, plan.versions, self.corpus,
+                                            row["project_slug"], self.export_dir is not None)["errors"]
+            refused = None
+            if errors:
                 # The messages quote what card headers say, so the card keeps a fixed sentence;
                 # get_review_card returns them as card content, and the log tells the operator.
-                LOG.warning("The corpus checks blocked a publication: %s", "; ".join(found["errors"]))
-                self._fail(conn, row, plan.decision_id,
-                           "The corpus checks found new problems. Open the card in your assistant to read them.")
+                LOG.warning("The corpus checks blocked a publication: %s", "; ".join(errors))
+                refused = ("The corpus checks found new problems. Open the card in your assistant "
+                           "to read them.")
+        with self.store.scope(Identity("", ())) as conn:
+            self._enable(conn)
+            if refused:
+                self._fail(conn, row, plan.decision_id, refused)
                 return False
             conn.execute("UPDATE hive_app.cards SET publication_checked=%s WHERE project_slug=%s AND id=%s",
                          (plan.job, row["project_slug"], row["id"]))

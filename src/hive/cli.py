@@ -45,6 +45,10 @@ GROUPS = {
         "build": "hive.gen.scripts.index_build",
         "generate": "hive.gen.scripts.index_generate",
     }),
+    "learn": ("check and stamp training courses made from cards", {
+        "check": "hive.learn.check",
+        "stamp": "hive.learn.stamp",
+    }),
     "cards": ("check, stamp, draft and export cards", {
         name: f"hive.gen.scripts.{name.replace('-', '_')}"
         for name in ("citation-lint", "conformance-pass", "correction-from-issue",

@@ -8,8 +8,9 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 
 from hive.core.corpus import CLIENTS, CONCEPTS, within
+from hive.learn.course import COURSES
 
-from . import history
+from . import courses, history
 from .db import Identity, Store
 from .review_checks import corpus_path
 
@@ -62,16 +63,19 @@ def _own(folder: Path, paths: set[str]) -> None:
 def _inside(folder: Path, name: str) -> Path:
     path = folder / name
     parts = Path(name).parts
-    if (not parts or parts[0] not in (CONCEPTS, CLIENTS) or ".." in parts or path.is_symlink()
+    if (not parts or parts[0] not in (CONCEPTS, CLIENTS, COURSES) or ".." in parts or path.is_symlink()
             or not within(path.parent, folder.resolve())):
         raise ValueError(f"The export would leave its folder at {name}.")
     return path
 
 
-def write(folder: Path, cards: dict[str, str]) -> tuple[int, int]:
-    """Make `folder` hold exactly these card files; return how many changed and were removed."""
+def write(folder: Path, cards: dict[str, str],
+          course_files: dict[str, str] | None = None) -> tuple[int, int]:
+    """Make `folder` hold exactly these card and course files, the latter by corpus path;
+    return how many changed and were removed."""
     folder = check_folder(folder)
     wanted = {corpus_path(card_id): content.encode() for card_id, content in cards.items()}
+    wanted |= {path: content.encode() for path, content in (course_files or {}).items()}
     folder.mkdir(parents=True, exist_ok=True)
     owned = _owned(folder)
     # Claim the new names first, so that a run that stops halfway can be finished by the next.
@@ -108,7 +112,7 @@ def export(store: Store, folder: Path) -> tuple[int, int]:
     with store.scope(Identity("", ())) as conn:
         _all_cards(conn)
         return write(folder, {card_id: row["content"] for card_id, row in history.latest(conn).items()
-                              if row["content"] is not None})
+                              if row["content"] is not None}, courses.export_files(conn))
 
 
 def _all_cards(conn: Connection[DictRow]) -> None:

@@ -1,9 +1,9 @@
 # hive app
 
 Web UI and OAuth MCP connector for searching a Hive's reviewed cards and records, filing drafts
-and corrections, running multi-level human review, keeping every published version of a card, sending
-daily reviewer digests, taking encrypted database backups, and publishing approved cards to Git, an
-outbox or an export folder. Package `hive.app`, installed with `pip install "vf-hive[app]"`.
+and corrections, running multi-level human review, keeping every published version of a card and
+[course](hive-learn.md), sending daily reviewer digests, taking encrypted database backups, and
+publishing approved work to Git, an outbox or an export folder. Install `pip install "vf-hive[app]"`.
 
 Hive App is the **only supported write and review route** for a Hive corpus. It stores drafts,
 approvals and card versions in Postgres and calls no LLM. It never writes the corpus folders that it
@@ -16,8 +16,8 @@ one Hive. For configuration variables, see [Configuration](configuration.md#hive
 |---|---|
 | `hive app init-db --runtime-role <role>` | Initialize or migrate the `hive_app` Postgres schema using the schema-owner DSN; re-run before upgrading |
 | `hive app serve [--host 127.0.0.1] [--port 8000]` | Run the web app and `/mcp` connector behind a TLS reverse proxy using the unprivileged runtime DSN |
-| `hive app export <folder>` | Write the current version of every card as `concepts/` and `clients/` Markdown folders; see [Export folder](#export-folder) |
-| `hive app import-git <repository>` | Add a corpus repository's Git history as card versions; see [Import a corpus from Git](#import-a-corpus-from-git) |
+| `hive app export <folder>` | Write the current version of every card and course as `concepts/`, `clients/` and `courses/` folders; see [Export folder](#export-folder) |
+| `hive app import-git <repository>` | Add a corpus repository's Git history as card and course versions; see [Import a corpus from Git](#import-a-corpus-from-git) |
 | `hive app propose-change <folder> --project <slug> --title <line> --reason <text> --submitted-by <subject>` | File the cards that differ in a folder as one change for review |
 | `hive app send-digests` | Send eligible weekday email digests once; schedule every 15 minutes (`*/15 * * * *`) when SMTP is configured |
 | `hive app backup` | Write a Fernet-encrypted `pg_dump` snapshot (`hive-app-*.dump.fernet`) into `HIVE_APP_BACKUP_DIR` |
@@ -73,20 +73,18 @@ claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
 ## File Notes through an assistant
 
 Connect assistants to the Streamable HTTP MCP endpoint at `/mcp`. The connector serves the
-[contribute skill](../../skills/contribute/SKILL.md) and
-[review skill](../../skills/review/SKILL.md) over MCP as `skill://contribute/SKILL.md` and
-`skill://review/SKILL.md`, with the Skills extension (`io.modelcontextprotocol/skills`). An
-assistant that supports it, such as Claude, loads a skill only when it needs it.
-The wheel carries its own copies in `hive/app/assistant_skills/`, and a test keeps them byte-identical
-to `skills/`.
+[contribute](../../skills/contribute/SKILL.md), [review](../../skills/review/SKILL.md) and
+[author-a-course](../../skills/author-a-course/SKILL.md) skills over MCP as `skill://<name>/SKILL.md`,
+with the Skills extension (`io.modelcontextprotocol/skills`). An assistant that supports it, such as
+Claude, loads a skill only when it needs it. The wheel carries its own copies in
+`hive/app/assistant_skills/`, and a test keeps them byte-identical to `skills/`.
 
 The connector also serves the corpus's own skills from `HIVE_APP_SKILLS_DIR`, under the rules in
-[Skills](hive-serve.md#skills). Leave `contribute/` and `review/` out of that folder: the app
-already serves them and refuses to start on a second copy.
+[Skills](hive-serve.md#skills). Leave the built-in names out of that folder, or the app refuses to start.
 
 Every session also receives short MCP `instructions`
 ([`connector-instructions.md`](../../src/hive/app/connector-instructions.md)). They say how to
-search and how to build request text, name both skills, give the card's types and front matter, and
+search and how to build request text, name the skills, give the card's types and front matter, and
 keep the filing and review rules, so an assistant without Skills support still files only after a yes and decides only on the
 reviewer's word.
 
@@ -129,7 +127,7 @@ appear when `HIVE_APP_CLIENTS_DIR` is set. They send nothing.
 The same recipes have a [Requests page](request-recipes.md#the-requests-page) in the web UI, where a
 signed-in member copies the text and saves it as a curl script or Postman files.
 
-### Filing and review tools (16)
+### Filing and review tools (19)
 
 **Authoring and contribution (6 tools):**
 
@@ -149,6 +147,8 @@ signed-in member copies the text and saves it as a curl script or Postman files.
 | `propose_change(project, title, reason, edits)` | File one [change to published cards](#change-published-cards) for review; each edit gives a card's new content, a version to restore, or `retire` |
 | `card_history(card_id, version?)` | List a card's versions with who changed and approved each; with a version, return its text |
 | `compare_card_versions(card_id, from_version, to_version)` | Return the lines that changed between any two versions |
+
+**Courses (3 tools):** [`submit_course`, `list_courses` and `get_course`](hive-learn.md#review-and-publication-in-hive-app).
 
 **Human review (7 tools):**
 
@@ -287,8 +287,8 @@ A card that a change creates or edits keeps the path of its ID.
 ### Export folder
 
 `HIVE_APP_PUBLICATION_EXPORT` names an absolute folder that is missing, empty or an earlier export.
-Hive App writes the current version of every card into its `concepts/` and `clients/` folders, and
-writes them again after each publication or import. The same database gives the same bytes.
+Hive App writes the current version of every card into its `concepts/` and `clients/` folders and of
+every course into `courses/`, again after each publication or import. The same database gives the same bytes.
 
 Serve the folder to the app and to `hive serve`:
 
@@ -298,8 +298,8 @@ HIVE_APP_CONCEPTS_DIR=<export>/concepts
 HIVE_APP_CLIENTS_DIR=<export>/clients
 ```
 
-Build a [search index](hive-serve.md#search-index) from it if you use one. The export holds cards
-only: records, pictures and skills stay where they are.
+Build a [search index](hive-serve.md#search-index) from it if you use one. It holds cards and
+courses only: records, pictures and skills stay where they are.
 
 - A retired or replaced card is written with its status. `hive serve` leaves it out of search, and
   [a direct request for it](hive-serve.md#replaced-and-retired-cards) gives its text and names the
@@ -312,15 +312,15 @@ only: records, pictures and skills stay where they are.
 
 ### Import a corpus from Git
 
-`hive app import-git <repository>` adds a version for each first-parent commit that changed a card,
-with the commit's author name and time. The repository must be a full clone, and its root must be the
-corpus: `concepts/` and `clients/`, or the folders that `corpus-manifest.yaml` names.
+`hive app import-git <repository>` adds a version for each first-parent commit that changed a card or
+course, with the commit's author name and time. The repository must be a full clone with the corpus at
+its root: `concepts/` and `clients/` (or the folders `corpus-manifest.yaml` names) and `courses/`.
 
 - A second run adds only new commits.
 - A commit that deleted a card records the deletion, so the card is not exported.
 - Versions are numbered in order of time. An import that adds history older than a version that
   Hive App already holds renumbers that version.
-- The import prints each card file that it cannot read as UTF-8 text.
+- The import prints each card or course file that it cannot read as UTF-8 text.
 - Imported versions have no approval record.
 
 To move a corpus from Git to Hive App:

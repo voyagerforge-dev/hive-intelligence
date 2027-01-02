@@ -6,7 +6,8 @@ from datetime import date
 from enum import StrEnum
 
 import yaml
-from yaml.tokens import AliasToken, AnchorToken, TagToken
+
+from hive.core import plain_yaml
 
 MAX_CARD_CHARS = 64_000
 PROJECT_SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -55,23 +56,6 @@ class Draft:
     card: str
 
 
-class _HeaderLoader(yaml.SafeLoader):
-    def construct_mapping(self, node, deep=False):
-        # SafeLoader's default would silently choose the last of duplicate keys.
-        mapping = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if not isinstance(key, str) or key in mapping:
-                raise ValueError("Use unique text keys in the card header.")
-            mapping[key] = self.construct_object(value_node, deep=deep)
-        return mapping
-
-
-_HeaderLoader.yaml_implicit_resolvers = {
-    key: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
-    for key, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()}
-
-
 def _text(value: object, field: str, maximum: int) -> str:
     if (not isinstance(value, str) or not value.strip() or not value.isprintable()
             or len(value) > maximum):
@@ -97,9 +81,7 @@ def _header(text: str) -> tuple[dict, str]:
     end = lines.index("---", 1)
     source = "\n".join(lines[1:end])
     try:
-        if any(isinstance(token, (AliasToken, AnchorToken, TagToken)) for token in yaml.scan(source)):
-            raise ValueError("Use plain YAML without aliases, anchors or explicit tags.")
-        header = yaml.load(source, Loader=_HeaderLoader)
+        header = plain_yaml.load(source, place=" in the card header")
     except (yaml.YAMLError, RecursionError, OverflowError):
         raise ValueError("The card header is not valid YAML.") from None
     if not isinstance(header, dict):

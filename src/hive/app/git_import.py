@@ -1,4 +1,4 @@
-"""Read the Git history of a corpus repository into Hive's card versions."""
+"""Read the Git history of a corpus repository into Hive's card and course versions."""
 
 import os
 import re
@@ -8,13 +8,17 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
+from psycopg import Connection
+from psycopg.rows import DictRow
+
 from hive.core.corpus import CLIENTS, CONCEPTS, client_card_type
 from hive.corpus.check import HIVE_COMMIT
 from hive.corpus.manifest import MANIFEST_NAME, load_manifest
 from hive.gen.records import RECORD
 from hive.gen.records import TEXT as RECORD_TEXT
+from hive.learn.course import COURSES
 
-from . import history
+from . import courses, history
 from .db import Identity, Store
 from .review_checks import corpus_path
 
@@ -127,8 +131,75 @@ def _card_id(path: str, concepts: str, clients: str | None, present: set[str]) -
     return None
 
 
+def _course_file(path: str) -> tuple[str, str] | None:
+    """The course id and the name within its folder, or None when the path is in no course."""
+    parts = PurePosixPath(path).parts
+    if len(parts) < 4 or parts[0] != COURSES or any(part.startswith(".") for part in parts):
+        return None
+    try:
+        return courses.course_id_of(parts[1], parts[2]), "/".join(parts[3:])
+    except ValueError:
+        return None
+
+
+class _Courses:
+    """The course versions of one import. Every commit that touches a course adds its whole folder."""
+
+    def __init__(self, conn: Connection[DictRow]):
+        self.conn = conn
+        self.held: dict[str, dict[str, str]] = {}  # Each course folder as Git holds it.
+        self.reviewed = {(row["course_id"], row["origin"]): row for row in conn.execute(
+            "SELECT course_id, origin, files, published_at FROM hive_app.course_versions "
+            "WHERE source='review'")}
+        self.published: dict[str, datetime] = {row["course_id"]: row["at"] for row in conn.execute(
+            "SELECT course_id, max(published_at) AS at FROM hive_app.course_versions "
+            "WHERE source='import' GROUP BY course_id")}
+        self.standing = {row["course_id"] for row in conn.execute(
+            "SELECT DISTINCT ON (course_id) course_id, files FROM hive_app.course_versions "
+            "ORDER BY course_id, published_at DESC, version_id DESC") if row["files"] is not None}
+
+    def commit(self, commit: Commit, job: str | None, blobs: "_Blobs", skipped: set[str]) -> int:
+        touched = set()
+        for path, blob in commit.files:
+            found = _course_file(path)
+            if found is None:
+                continue
+            course_id, name = found
+            touched.add(course_id)
+            files = self.held.setdefault(course_id, {})
+            if blob is None:
+                files.pop(name, None)
+                continue
+            try:
+                text = blobs.read(blob).decode("utf-8")
+                if "\x00" in text:
+                    raise ValueError
+            except ValueError:  # Also UnicodeDecodeError.
+                skipped.add(path)
+                continue
+            files[name] = text
+        added = 0
+        for course_id in sorted(touched):
+            held = dict(self.held[course_id]) or None
+            own = self.reviewed.get((course_id, job)) if job else None
+            if own:
+                reviewed_at: datetime = own["published_at"]
+                self.published[course_id] = max(self.published.get(course_id, reviewed_at), reviewed_at)
+                if own["files"] == held:
+                    continue
+            if held is None and course_id not in self.standing:
+                continue
+            self.standing.add(course_id) if held else self.standing.discard(course_id)
+            at = max(commit.at, self.published.get(course_id, commit.at))
+            self.published[course_id] = at
+            added += courses.record(self.conn, course_id, held, changed_by=commit.author,
+                                    source="import", origin=f"git:{commit.sha}",
+                                    summary=commit.subject, published_at=at)
+        return added
+
+
 def import_git(store: Store, root: Path) -> Imported:
-    """Add one version for each commit that changed a card. A second run adds only new commits.
+    """Add one version for each commit that changed a card or course. A second run adds only new commits.
 
     All or nothing: a failure leaves the history as it was.
     """
@@ -150,12 +221,14 @@ def import_git(store: Store, root: Path) -> Imported:
                 "SELECT card_id, max(published_at) AS at FROM hive_app.card_versions "
                 "WHERE source='import' GROUP BY card_id")}
             standing = {card_id for card_id, row in history.latest(conn).items() if row["content"] is not None}
+            course_history = _Courses(conn)
             for commit in _commits(root):
                 result.commits += 1
                 for path, blob in commit.files:
                     present.add(path) if blob else present.discard(path)
                 hive = HIVE_COMMIT.fullmatch(commit.subject) or HIVE_MERGE.fullmatch(commit.subject)
                 job = JOB.search(hive[0]) if hive else None
+                result.versions += course_history.commit(commit, job[0] if job else None, blobs, skipped)
                 for path, blob in commit.files:
                     card_id = _card_id(path, concepts, clients, present)
                     if card_id is None:

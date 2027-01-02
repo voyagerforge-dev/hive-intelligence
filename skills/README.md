@@ -15,7 +15,8 @@ asks the same question, and they only do if the behaviour is defined once, here.
 | `plan-an-implementation/` | Planning a piece of work against what the corpus knows. |
 | `learn-a-topic/` | Guided reading across a subject. |
 | `contribute/` | Drafting and filing a confirmed Hive card in Notes. |
-| `review/` | Reviewing waiting Hive cards in an assistant, with decisions only on the reviewer's word. |
+| `review/` | Reviewing waiting Hive cards and courses in an assistant, with decisions only on the reviewer's word. |
+| `author-a-course/` | Making a training course from approved shared cards, or updating one, and filing it for review. |
 
 ## What lives here and what does not
 
@@ -30,10 +31,10 @@ its own marketplace entry, in a repository of its own.
 An assistant that supports the MCP Skills extension gets these skills from the connector itself,
 with no plugin to install. A plugin is still how assistants without that support get them.
 
-- The Hive App connector serves `contribute/` and `review/`. Its wheel carries byte-identical
+- The Hive App connector serves `author-a-course/`, `contribute/` and `review/`. Its wheel carries byte-identical
   copies, and a test fails when the two drift apart, so a change here is a change in both places.
   It also serves the skills in the folder its `HIVE_APP_SKILLS_DIR` names, which must not hold
-  a second `contribute/` or `review/`.
+  a second `author-a-course/`, `contribute/` or `review/`.
 - `hive-serve` serves the skills in the folder its `SKILLS_DIR` names, which a deployment keeps
   in its corpus with its own vocabulary. See [Skills](../docs/reference/hive-serve.md#skills).
 
@@ -54,8 +55,8 @@ settings, then run:
 hive corpus skills --settings skills/example-settings.yaml --out skills
 ```
 
-A test fails when these copies and the command's output differ. `contribute/` and `review/` have no
-template: edit them here and in the Hive App's copies.
+A test fails when these copies and the command's output differ. `author-a-course/`, `contribute/` and
+`review/` have no template: edit them here and in the Hive App's copies.
 
 ## Naming
 

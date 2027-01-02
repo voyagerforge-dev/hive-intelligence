@@ -107,6 +107,7 @@ parsers.
 | [Parse API specifications](docs/reference/hive-ingest.md#api-specifications) | `pip install vf-hive` | `hive apispec` |
 | [Lint, index and export cards](docs/reference/hive-gen.md) | `pip install vf-hive` | `hive cards`, `hive index generate` |
 | [Check a corpus, pin the engine and write skills](docs/reference/hive-corpus.md) | `pip install vf-hive` | `hive corpus` |
+| [Check training courses](docs/reference/hive-learn.md) made from cards | `pip install vf-hive` | `hive learn` |
 | [Snapshot the corpus store](docs/reference/corpus-store.md), generated files outside Git | `pip install vf-hive` | `hive store` |
 
 Releases after 0.12.0 ship as `vf-hive`. To install from a checkout, run `pip install ".[serve]"`
@@ -126,7 +127,7 @@ Read [docs/README.md](docs/README.md) for the full map, or pick your path:
 
 - **Evaluate Hive (5 minutes):** [Why Hive over traditional RAG](docs/concepts/why-hive-over-rag.md), [How Hive works](docs/concepts/how-hive-works.md), and [Cards and light ontology](docs/concepts/cards.md).
 - **Build and operate a corpus:** [Getting started](docs/guides/getting-started.md), [Building a corpus](docs/guides/building-a-corpus.md), [Serving cards](docs/guides/serving-cards.md), and [Evaluating a corpus](docs/guides/evaluating-a-corpus.md).
-- **Look up CLI, MCP, and config:** [Configuration](docs/reference/configuration.md), [hive ingest](docs/reference/hive-ingest.md), [hive serve](docs/reference/hive-serve.md), [hive app](docs/reference/hive-app.md), [hive-gen](docs/reference/hive-gen.md), and [hive corpus](docs/reference/hive-corpus.md).
+- **Look up CLI, MCP, and config:** [Configuration](docs/reference/configuration.md), [hive ingest](docs/reference/hive-ingest.md), [hive serve](docs/reference/hive-serve.md), [hive app](docs/reference/hive-app.md), [hive-gen](docs/reference/hive-gen.md), [hive corpus](docs/reference/hive-corpus.md), and [hive learn](docs/reference/hive-learn.md).
 - **Maintainers and contributors:** [Engine distribution](docs/architecture/engine-distribution.md), [Diagram style](docs/reference/diagram-style.md), [CONTRIBUTING.md](CONTRIBUTING.md), [ROADMAP.md](ROADMAP.md), [GOVERNANCE.md](GOVERNANCE.md), [SUPPORT.md](SUPPORT.md), and [SECURITY.md](SECURITY.md).
 
 ## Development and licence
