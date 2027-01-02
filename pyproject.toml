@@ -1,6 +1,6 @@
 [project]
 name = "vf-hive"
-version = "0.14.0"
+version = "0.15.0"
 description = "Hive Intelligence: ingest, review and serve a corpus of reviewed knowledge cards, without RAG"
 requires-python = ">=3.12"
 license = "Apache-2.0"
