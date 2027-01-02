@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from hive.recipes import RecipeError
 from hive.recipes.environments import VARIABLE, Environment
-from hive.recipes.expr import evaluate, fill
+from hive.recipes.expr import ExpressionError, evaluate, fill
 from hive.recipes.guard import names_secret, refuse_secrets
 from hive.recipes.load import Folder
 from hive.recipes.proof import label, norm, under
@@ -22,6 +22,7 @@ from hive.recipes.render import (
     Request,
     applies,
     fields_of,
+    form_context,
     requests,
     static_default,
     steps_of,
@@ -125,14 +126,42 @@ def _env_context(env: Environment) -> dict:
             "production": env.production, "data": dict(env.data), "samples": dict(env.samples)}
 
 
-def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime,
-          ids: _Ids) -> tuple[list[dict], list[set[str]]]:
-    rows = ([] if given in (None, "") else given) if given is not _MISSING else (field.get("rows") or [])
+def _cleared(kind: str, value: Any) -> bool:
+    """Whether a caller-given value deliberately clears a field or cell."""
+    if is_empty(value):
+        return True
+    if kind == "list" and isinstance(value, (str, list)):
+        return coerce("list", value) is None
+    return False
+
+
+def _has_clears(fields: list[Mapping], given: Mapping) -> bool:
+    for field in fields:
+        name = field["id"]
+        if name not in given:
+            continue
+        raw = given[name]
+        if field["kind"] == "table":
+            if raw in (None, "", []):
+                return True
+            if isinstance(raw, list):
+                columns = {c["id"]: c["kind"] for c in field["columns"]}
+                if any(isinstance(row, Mapping) and k in columns and _cleared(columns[k], v)
+                       for row in raw for k, v in row.items()):
+                    return True
+        elif _cleared(field["kind"], raw):
+            return True
+    return False
+
+
+def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime, ids: _Ids,
+          errors: list[ExpressionError] | None = None) -> list[dict]:
+    from_caller = given is not _MISSING
+    rows = ([] if given in (None, "") else given) if from_caller else (field.get("rows") or [])
     if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
         raise RecipeError(f"{field['id']} is a list of rows, each a mapping of column to value")
     known = {column["id"] for column in field["columns"]}
     out: list[dict] = []
-    given_cells: list[set[str]] = []
     for position, row in enumerate(rows):
         if unknown := set(row) - known:
             raise RecipeError(f"{field['id']}: no such column: {', '.join(sorted(map(str, unknown)))}. "
@@ -140,23 +169,33 @@ def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime,
         cells: dict[str, Any] = {}
         for column in field["columns"]:
             name = column["id"]
-            # A key present with "" or None clears the column; only an omitted key takes its default.
-            if name in row:
-                value = row[name]
-            elif column.get("new_id") and (not column.get("new_id_when")
-                                           or evaluate(column["new_id_when"], dict(scope, row=cells))):
-                value = ids.for_row(column["new_id"])
-            elif column.get("default_expr"):
-                value = evaluate(column["default_expr"],
-                                 dict(scope, row=cells, rows=out, row_number=position + 1))
-            elif column.get("now") is not None:
-                value = _instant(now, column["now"])
-            else:
-                value = column.get("default")
+            if from_caller and name in row:
+                # Store a cleared cell as "" so later column expressions join it as "" instead of
+                # "None", cleared booleans stay empty, and missing-column checks distinguish it from None.
+                cells[name] = "" if _cleared(column["kind"], row[name]) else coerce(column["kind"], row[name])
+                continue
+            value: Any
+            try:
+                if not is_empty(row.get(name)):
+                    value = row[name]
+                elif column.get("new_id") and (not column.get("new_id_when")
+                                               or evaluate(column["new_id_when"], dict(scope, row=cells))):
+                    value = ids.for_row(column["new_id"])
+                elif column.get("default_expr"):
+                    value = evaluate(column["default_expr"],
+                                     dict(scope, row=cells, rows=out, row_number=position + 1))
+                elif column.get("now") is not None:
+                    value = _instant(now, column["now"])
+                else:
+                    value = column.get("default")
+            except ExpressionError as error:
+                if errors is None:
+                    raise
+                errors.append(error)
+                value = None
             cells[name] = coerce(column["kind"], value)
         out.append(cells)
-        given_cells.append(set(row))
-    return out, given_cells
+    return out
 
 
 def _typed(field: Mapping, value: Any) -> Any:
@@ -168,12 +207,12 @@ def _typed(field: Mapping, value: Any) -> Any:
 class _Values:
     values: dict[str, Any]
     sources: dict[str, str]
-    row_given: dict[str, list[set[str]]]
     ids: _Ids
 
 
 def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, settings: Mapping,
-            counters: Mapping, now: datetime, extra: Mapping) -> _Values:
+            counters: Mapping, now: datetime, extra: Mapping,
+            errors: list[ExpressionError] | None = None) -> _Values:
     fixed = variant_of(recipe, variant).get("values") or {}
     fields = fields_of(recipe, variant)
     known = [field["id"] for field in fields if field["id"] not in fixed]
@@ -182,7 +221,6 @@ def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, set
     ids = _Ids(counters)
     values: dict[str, Any] = {}
     sources: dict[str, str] = {}
-    row_given: dict[str, list[set[str]]] = {}
     # Table rows take their ids first, so that a single new id of the same prefix follows them.
     for field in sorted(fields, key=lambda f: f["kind"] != "table"):
         name = field["id"]
@@ -190,11 +228,12 @@ def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, set
             sources[name] = "fixed"
         elif field["kind"] == "table":
             # A column may read the tables before its own.
-            values[name], row_given[name] = _rows(field, given.get(name, _MISSING), dict(extra, **values), now, ids)
+            values[name] = _rows(field, given.get(name, _MISSING), dict(extra, **values), now, ids, errors)
             sources[name] = "given" if name in given else "default"
         elif name in given:
-            # Normalize None to "" so default_expr on other fields reads cleared null and "" alike.
-            values[name], sources[name] = ("" if given[name] is None else given[name]), "given"
+            # Normalize cleared null/[] to "" so default_expr on other fields reads cleared values alike.
+            values[name] = "" if _cleared(field["kind"], given[name]) else given[name]
+            sources[name] = "given"
         else:
             values[name], sources[name] = _default(field, variant, env, settings, now, ids)
     # A computed default reads the other values, given ones included.
@@ -202,20 +241,23 @@ def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, set
         name = field["id"]
         if field.get("default_expr") and name not in given and name not in fixed:
             scope = {**extra, **{f["id"]: _typed(f, values.get(f["id"])) for f in fields}, **fixed}
-            values[name] = evaluate(field["default_expr"],
-                                    dict(scope, default=_typed(field, values.get(name))))
-    return _Values(values, sources, row_given, ids)
+            try:
+                values[name] = evaluate(field["default_expr"],
+                                        dict(scope, default=_typed(field, values.get(name))))
+            except ExpressionError as error:
+                if errors is None:
+                    raise
+                errors.append(error)
+    return _Values(values, sources, ids)
 
 
 def _probes(field: Mapping, value: Any) -> list[Any]:
     """Other values of a field, to learn whether the field reaches a request."""
     kind = field["kind"]
-    if kind == "table":
-        return [[{c["id"]: probe[0] for c in field["columns"] if (probe := _probes(c, None))}]]
     if kind == "select":
         return [option["value"] for option in field.get("options") or [] if str(option["value"]) != str(value)]
     if kind == "boolean":
-        return [not value]
+        return [True, False] if is_empty(value) else [not value]
     if kind == "number":
         return [3]
     if kind == "list":
@@ -229,16 +271,67 @@ def _shape(chain: list[Request]) -> str:
     return json.dumps([[r.step["id"], r.body, r.query] for r in chain], sort_keys=True, default=str)
 
 
+def _if_exprs(node: Any) -> list[str]:
+    if isinstance(node, dict):
+        out = [node["$if"]] if isinstance(node.get("$if"), str) else []
+        for value in node.values():
+            out.extend(_if_exprs(value))
+        return out
+    if isinstance(node, list):
+        return [expr for item in node for expr in _if_exprs(item)]
+    return []
+
+
+def _field_used(recipe: Mapping, variant: str, name: str, steps: Mapping[str, bool]) -> bool:
+    """Whether an enabled step of the variant reads `name` directly or through a derived value."""
+    token = re.compile(rf"\b{re.escape(name)}\b")
+    derived_uses = {
+        derived_name for derived_name, rule in (recipe.get("derived") or {}).items()
+        if any(ref.split(".")[0] == name for ref, _ in refs(rule))
+        or (isinstance(rule, dict) and (
+            rule.get("count") == name
+            or name in (rule.get("first") or ())
+            or rule.get("text") == name
+            or (isinstance(rule.get("expr"), str) and token.search(rule["expr"]) is not None)
+        ))
+    }
+    names = {name} | derived_uses
+    name_tokens = [re.compile(rf"\b{re.escape(item)}\b") for item in names]
+    for step in steps_of(recipe, variant, steps):
+        if step.get("each") == name:
+            return True
+        if any(ref.split(".")[0] in names
+               for part in (step.get("body"), step.get("query"))
+               for ref, _ in refs(part)):
+            return True
+        if any(attr.get("when") in names
+               or (isinstance(attr.get("value"), str)
+                   and any(ref.split(".")[0] in names for ref, _ in refs(attr["value"])))
+               for attr in step.get("attributes") or [] if applies(attr, variant)):
+            return True
+        step_exprs = [*([] if not isinstance(step.get("when"), str) else [step["when"]]),
+                      *_if_exprs(step.get("body")),
+                      *(rule["expr"] for rule in (step.get("derived") or {}).values()
+                        if isinstance(rule, dict) and isinstance(rule.get("expr"), str))]
+        if any(t.search(expr) for expr in step_exprs for t in name_tokens):
+            return True
+    return False
+
+
 def _reaches(recipe: Mapping, variant: str, field: Mapping, values: Mapping, steps: Mapping,
-             extra: Mapping, before: str) -> bool:
+             extra: Mapping, before: str, request_error: ExpressionError | None = None) -> bool:
+    if field["kind"] == "table":
+        return _field_used(recipe, variant, field["id"], steps)
     for probe in _probes(field, values.get(field["id"])):
         try:
             _, chain = requests(recipe, variant, dict(values, **{field["id"]: probe}), steps, extra)
-        except RecipeError:
+        except RecipeError as error:
+            if request_error is None or str(error) != str(request_error):
+                return True
+            continue
+        if request_error is not None or _shape(chain) != before:
             return True
-        if _shape(chain) != before:
-            return True
-    return False
+    return request_error is not None and _field_used(recipe, variant, field["id"], steps)
 
 
 def _resolve(node: Any, variables: Mapping[str, str]) -> Any:
@@ -361,18 +454,23 @@ def _names(items: list[str]) -> str:
 
 
 def _rule_checks(folder: Folder, recipe: Mapping, chain: list[Request], skipped: set[int],
-                 ctx: Mapping, incomplete: bool) -> list[dict]:
+                 ctx: Mapping, incomplete: bool, *, has_row_gaps: bool = False,
+                 has_stops: bool = False) -> list[dict]:
     every = [{"step": number, "id": r.step["id"], "method": r.step["operation"]["method"],
               "path": r.step["operation"]["path"], "body": r.body} for number, r in enumerate(chain, 1)]
     out: list[dict] = []
 
     def loop(rule: Mapping, scope: dict, loops: list, number: int | None) -> None:
-        if loops:
-            for item in evaluate(loops[0]["in"], scope) or []:
-                loop(rule, dict(scope, **{loops[0]["as"]: item}), loops[1:], number)
-        elif evaluate(rule["when"], scope):
-            out.append({"kind": rule.get("level", "stop"), "text": fill(rule["text"], scope),
-                        "step": number, "rule": rule.get("id")})
+        try:
+            if loops:
+                for item in evaluate(loops[0]["in"], scope) or []:
+                    loop(rule, dict(scope, **{loops[0]["as"]: item}), loops[1:], number)
+            elif evaluate(rule["when"], scope):
+                out.append({"kind": rule.get("level", "stop"), "text": fill(rule["text"], scope),
+                            "step": number, "rule": rule.get("id")})
+        except ExpressionError:
+            if not has_stops:
+                raise
 
     for rule in folder.rules:
         # A body with holes would be reported twice, so its rules wait for the missing values.
@@ -382,6 +480,8 @@ def _rule_checks(folder: Folder, recipe: Mapping, chain: list[Request], skipped:
             continue
         loops = list(rule.get("for") or [])
         if not rule.get("operation") and not rule.get("step"):
+            if has_row_gaps and not rule.get("always"):
+                continue
             loop(rule, dict(ctx, requests=every), loops, None)
             continue
         for number, request in enumerate(chain, 1):
@@ -448,23 +548,43 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
     extra = {"env": _env_context(env), "lookup": folder.lookup, "settings": settings}
     now = now or datetime.now(UTC)
 
-    held = _values(recipe, variant, env, given, settings, counters or {}, now, extra)
-    ctx, chain = requests(recipe, variant, held.values, steps, extra)
+    fields = fields_of(recipe, variant)
+    # Defer expression failures only when the caller cleared a value, so a cleared required field
+    # reports its stop instead of a type error while broken recipes still raise.
+    errors: list[ExpressionError] | None = [] if _has_clears(fields, given) else None
+    held = _values(recipe, variant, env, given, settings, counters or {}, now, extra, errors)
+    # Coerce uncleared booleans before rendering so omitted booleans keep False/True while cleared
+    # ones pass through as "" and stay empty.
+    render_values = {
+        field["id"]: (coerce("boolean", held.values[field["id"]])
+                      if field["kind"] == "boolean" and held.sources[field["id"]] != "given"
+                      else held.values[field["id"]])
+        for field in fields if field["id"] in held.values
+    }
+    request_error: ExpressionError | None = None
+    try:
+        ctx, chain = requests(recipe, variant, render_values, steps, extra)
+    except ExpressionError as error:
+        if errors is None:
+            raise
+        errors.append(error)
+        request_error = error
+        ctx, chain = form_context(recipe, variant, render_values, extra), []
 
     # Missing values: only a field that reaches a request can stop it.
     before = _shape(chain)
-    missing = [field for field in fields_of(recipe, variant)
-               if field.get("required") and field["kind"] != "boolean"
+    missing = [field for field in fields
+               if field.get("required")
                and held.sources[field["id"]] != "fixed"
                and (held.sources[field["id"]] == "given" and not held.values[field["id"]]
                     if field["kind"] == "table" else is_empty(ctx[field["id"]]))
-               and _reaches(recipe, variant, field, held.values, steps, extra, before)]
+               and _reaches(recipe, variant, field, render_values, steps, extra, before, request_error)]
     checks: list[dict] = []
 
     def add(kind: str, text: str, step: int | None = None, **more: Any) -> None:
         checks.append({"kind": kind, "text": text, "step": step, **more})
 
-    for field in [f for f in missing if held.sources[f["id"]] == "setting"]:
+    for field in [f for f in missing if f.get("setting") and held.sources[f["id"]] != "given"]:
         add("stop", f"Give the setting {field['setting']} ({field['label']}) for {env.label}. "
                     f"Each environment has its own value.", field=field["id"])
     unnumbered: dict[str, list[str]] = {}
@@ -480,19 +600,30 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
 
     # Rows of a table: a request of an incomplete row is not complete.
     incomplete_rows: set[int] = set()
-    for field in fields_of(recipe, variant):
+    has_row_gaps = False
+    for field in fields:
         if field["kind"] != "table":
             continue
         for position, row in enumerate(held.values[field["id"]], 1):
-            explicit = held.row_given[field["id"]][position - 1]
-            gaps = [f"{c['label']} ({c['id']})"
-                    + (f" or the counter {c['new_id']['prefix']}"
-                       if c.get("new_id") and c["id"] not in explicit else "")
-                    for c in field["columns"] if is_empty(row.get(c["id"]))
-                    and (c.get("required") or (c.get("required_when")
-                                               and evaluate(c["required_when"], dict(extra, row=row))))]
+            gaps = []
+            for column in field["columns"]:
+                if not is_empty(row.get(column["id"])):
+                    continue
+                needed = bool(column.get("required"))
+                if not needed and column.get("required_when"):
+                    try:
+                        needed = bool(evaluate(column["required_when"], dict(extra, row=row)))
+                    except ExpressionError as error:
+                        if errors is None:
+                            raise
+                        errors.append(error)
+                if needed:
+                    hint = (f" or the counter {column['new_id']['prefix']}"
+                            if column.get("new_id") and row.get(column["id"]) != "" else "")
+                    gaps.append(f"{column['label']} ({column['id']}){hint}")
             if not gaps:
                 continue
+            has_row_gaps = True
             numbers = [n for n, r in enumerate(chain, 1)
                        if r.step.get("each") == field["id"]
                        and r.scope[r.step.get("as", "row")]["row_number"] == position]
@@ -504,7 +635,13 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
             add("stop", f"{field['label']}, row {position}: give {', '.join(gaps)}.",
                 numbers[0] if numbers else None)
 
-    checks.extend(_rule_checks(folder, recipe, chain, incomplete_rows, ctx, bool(missing)))
+    required_stops = any(c["kind"] == "stop" for c in checks)
+    if errors and not required_stops:
+        raise errors[0]
+    cleared_stops = errors is not None and required_stops
+
+    checks.extend(_rule_checks(folder, recipe, chain, incomplete_rows, ctx, bool(missing),
+                               has_row_gaps=has_row_gaps and cleared_stops, has_stops=cleared_stops))
 
     addresses = [_address(folder, r.step["operation"]["path"], r.query) for r in chain]
     uses = _chain_uses(chain, addresses)

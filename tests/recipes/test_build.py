@@ -455,3 +455,227 @@ def test_clearing_a_preset_row_cell_stays_empty_while_omitted_rows_keep_defaults
                         values={"cartons": [{"quantity": ""}]}, now=NOW)
     assert cleared_req["blocked"]
     assert texts(cleared_req, "stop") == ["Cartons, row 1: give Quantity (quantity)."]
+
+
+def test_empty_cells_in_preset_rows_keep_column_defaults(folder_copy):
+    """Intent: recipes without cleared values stay byte-for-byte identical, including empty preset cells."""
+    change(folder_copy, "recipes/cartons.yaml", "rows: [{}]", 'rows: [{item_id: "", quantity: 5}]')
+    folder = load(folder_copy)
+    result = build(folder, "cartons", "loose", counters={"CTN": 7}, now=NOW)
+    assert not result["blocked"]
+    assert json.loads(result["requests"][0]["body"]) == {
+        "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 5}
+
+
+def test_required_field_with_sample_and_setting_keeps_setting_stop_unless_cleared(folder_copy):
+    """Intent: uncleared sample+setting fields keep 0.15.0 stops; clearing stops once naming the field."""
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        "  - {id: item_id, label: Item, kind: text, required: true, sample: item, default: SAMPLE-WIDGET}",
+        "  - {id: item_id, label: Item, kind: text, required: true, sample: item, setting: default_item}",
+    )
+    folder = load(folder_copy)
+
+    uncleared = shipment(folder, environment="sandbox-UAT")
+    assert uncleared["blocked"]
+    assert texts(uncleared, "stop") == [
+        "Give the setting default_item (Item) for sandbox-UAT. Each environment has its own value.",
+        "Give a value for: Item (item_id)."]
+
+    cleared = shipment(folder, environment="sandbox-QA", values={"item_id": ""})
+    assert cleared["blocked"]
+    assert texts(cleared, "stop") == ["Give a value for: Item (item_id)."]
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_clearing_a_boolean_field_or_column_omits_optional_and_stops_required(folder_copy, empty):
+    """Intent: cleared booleans stay empty instead of becoming false, while omitted or false stay false."""
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        '  - {id: note, label: Note, kind: text, default: ""}',
+        "  - {id: rush, label: Rush, kind: boolean, default: true}\n"
+        "  - {id: confirm, label: Confirm, kind: boolean, required: true, default: true}\n"
+        "  - {id: extra, label: Extra, kind: boolean}\n"
+        '  - {id: note, label: Note, kind: text, default: ""}',
+    )
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        "      Note: ${note}",
+        "      Rush: ${rush}\n      Confirm: ${confirm}\n      Extra: ${extra}\n      Note: ${note}",
+    )
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        "      - {id: fragile, label: Fragile, kind: boolean, default: true}\n"
+        "      - {id: sealed, label: Sealed, kind: boolean, required: true, default: true}\n"
+        "      - {id: serial, label: Serial number, kind: text}\n",
+    )
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "      SerialNumber: ${row.serial}",
+        "      Fragile: ${row.fragile}\n      Sealed: ${row.sealed}\n      SerialNumber: ${row.serial}",
+    )
+    folder = load(folder_copy)
+
+    # Omitted booleans keep 0.15.0 defaults (including None -> false in build, None in describe).
+    described = {f["id"]: f for f in describe(folder, "inbound-shipment", "standard", now=NOW)["fields"]}
+    assert described["extra"]["default"] is None
+    defaulted = json.loads(shipment(folder)["requests"][0]["body"])
+    assert (defaulted["Rush"], defaulted["Confirm"], defaulted["Extra"]) == (True, True, False)
+
+    # Explicit false stays false and satisfies required booleans.
+    as_false = shipment(folder, values={"rush": False, "confirm": False})
+    assert not as_false["blocked"]
+    body_false = json.loads(as_false["requests"][0]["body"])
+    assert (body_false["Rush"], body_false["Confirm"]) == (False, False)
+
+    # Clearing an optional boolean omits it; clearing a required boolean stops and names it.
+    cleared_opt = shipment(folder, values={"rush": empty})
+    assert not cleared_opt["blocked"]
+    assert "Rush" not in json.loads(cleared_opt["requests"][0]["body"])
+
+    cleared_req = shipment(folder, values={"confirm": empty})
+    assert cleared_req["blocked"]
+    assert texts(cleared_req, "stop") == ["Give a value for: Confirm (confirm)."]
+
+    # Same behavior for boolean table columns.
+    col_false = build(folder, "cartons", "loose", counters={"CTN": 7},
+                      values={"cartons": [{"fragile": False, "sealed": False}]}, now=NOW)
+    assert not col_false["blocked"]
+    assert json.loads(col_false["requests"][0]["body"])["Fragile"] is False
+    assert json.loads(col_false["requests"][0]["body"])["Sealed"] is False
+
+    col_opt = build(folder, "cartons", "loose", counters={"CTN": 7},
+                    values={"cartons": [{"fragile": empty}]}, now=NOW)
+    assert not col_opt["blocked"]
+    assert "Fragile" not in json.loads(col_opt["requests"][0]["body"])
+
+    col_req = build(folder, "cartons", "loose", counters={"CTN": 7},
+                    values={"cartons": [{"sealed": empty}]}, now=NOW)
+    assert col_req["blocked"]
+    assert texts(col_req, "stop") == ["Cartons, row 1: give Sealed (sealed)."]
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_cleared_cell_and_cleared_list_read_as_empty_string_in_expressions(folder_copy, empty):
+    """Intent: cleared cells and cleared lists do not put 'None' into later expressions."""
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        '      - {id: lot, label: Lot, kind: text, default: "L1"}\n'
+        '      - {id: tag, label: Tag, kind: text, default_expr: "\'LOT \' ~ row.lot"}\n'
+        "      - {id: serial, label: Serial number, kind: text}\n",
+    )
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "      SerialNumber: ${row.serial}",
+        "      Lot: ${row.lot}\n      Tag: ${row.tag}\n      SerialNumber: ${row.serial}",
+    )
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        '  - {id: note, label: Note, kind: text, default: ""}',
+        '  - {id: tags, label: Tags, kind: list, default: ["A"]}\n'
+        '  - {id: note, label: Note, kind: text, default_expr: "\'tags:\' ~ tags"}',
+    )
+    folder = load(folder_copy)
+
+    row_result = build(folder, "cartons", "loose", counters={"CTN": 7},
+                       values={"cartons": [{"lot": empty}]}, now=NOW)
+    assert not row_result["blocked"]
+    row_body = json.loads(row_result["requests"][0]["body"])
+    assert "Lot" not in row_body and row_body["Tag"] == "LOT "
+
+    list_result = shipment(folder, values={"tags": [] if empty is None else empty})
+    assert not list_result["blocked"]
+    assert json.loads(list_result["requests"][0]["body"])["Note"] == "tags:"
+
+
+def test_cleared_required_value_returns_field_stop_instead_of_expression_error(folder_copy):
+    """Intent: clearing a required value used in arithmetic or comparisons stops and names the field."""
+    # Column default_expr, step when, required_when, and a step-less global rule all compute with quantity.
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        '      - {id: next_qty, label: Next qty, kind: number, default_expr: "row.quantity + 1"}\n'
+        '      - {id: lot, label: Lot, kind: text, required_when: "row.quantity > 5"}\n'
+        "      - {id: serial, label: Serial number, kind: text}\n",
+    )
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "    each: cartons\n",
+        '    each: cartons\n    when: "row.quantity > 0"\n',
+    )
+    change(
+        folder_copy,
+        "checks.yaml",
+        "rules:\n",
+        "rules:\n  - {id: first-carton-positive, recipe: [cartons], "
+        'when: "cartons[0].quantity <= 0", text: First carton must be positive.}\n',
+    )
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        '{id: note, label: Note, kind: text, default: ""}',
+        '{id: note, label: Note, kind: text, default_expr: "\'next \' ~ (quantity + 1)"}',
+    )
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        "    operation: {method: POST, path: /receiving/api/shipments}\n",
+        '    operation: {method: POST, path: /receiving/api/shipments}\n    when: "quantity > 5"\n',
+    )
+    folder = load(folder_copy)
+
+    # Cleared required table column reports its stop instead of ExpressionError.
+    stopped_row = build(folder, "cartons", "loose", counters={"CTN": 7},
+                        values={"cartons": [{"quantity": ""}]}, now=NOW)
+    assert stopped_row["blocked"]
+    assert texts(stopped_row, "stop") == ["Cartons, row 1: give Quantity (quantity)."]
+
+    # Cleared required scalar field reports its stop instead of ExpressionError (even when when: quantity > 5).
+    stopped_scalar = shipment(folder, values={"quantity": ""})
+    assert stopped_scalar["blocked"]
+    assert texts(stopped_scalar, "stop") == ["Give a value for: Quantity (quantity)."]
+
+    # A broken expression when NO required value was cleared still raises RecipeError.
+    change(folder_copy, "recipes/cartons.yaml", "row.quantity + 1", "row.quantity + 'bad'")
+    with pytest.raises(RecipeError, match="failed"):
+        build(load(folder_copy), "cartons", "loose", counters={"CTN": 7},
+              values={"cartons": [{"serial": ""}]}, now=NOW)
+
+
+def test_cleared_required_table_stops_even_when_step_when_rejects_probe_row(folder_copy):
+    """Intent: a cleared required table stops whenever an enabled step uses it, regardless of when."""
+    change(folder_copy, "recipes/cartons.yaml", "    kind: table\n", "    kind: table\n    required: true\n")
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "    each: cartons\n",
+        '    each: cartons\n    when: "row.quantity > 5"\n',
+    )
+    folder = load(folder_copy)
+
+    stopped = build(folder, "cartons", "loose", counters={"CTN": 7}, values={"cartons": []}, now=NOW)
+    assert stopped["blocked"]
+    assert texts(stopped, "stop") == ["Give a value for: Cartons (cartons)."]
+
+    # If the only step using the table is an optional step turned off, clearing the table does not stop.
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        '    when: "row.quantity > 5"\n',
+        '    when: "row.quantity > 5"\n    optional: {label: Create cartons, default: true}\n',
+    )
+    skipped = build(load(folder_copy), "cartons", "loose", counters={"CTN": 7},
+                    values={"cartons": []}, steps={"carton": False}, now=NOW)
+    assert not skipped["blocked"] and skipped["requests"] == []

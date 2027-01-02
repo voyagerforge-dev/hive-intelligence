@@ -270,10 +270,10 @@ def test_a_typed_secret_gets_no_file(browser, button):
     assert "abcdefgh12345678" not in reply.text
 
 
-def test_an_emptied_cell_shows_the_value_that_is_sent_in_its_place(browser, corpus):
+def test_clearing_a_table_cell_keeps_it_empty_until_reset(browser, corpus):
     """Intent: clearing a pre-filled table cell keeps an optional cell empty and stops on a required one."""
     recipe = corpus / "clients" / "alpha" / "requests" / "recipes" / "cartons.yaml"
-    text = recipe.read_text().replace("rows: [{}]", "rows: [{quantity: 5}]").replace(
+    text = recipe.read_text().replace("rows: [{}]", 'rows: [{item_id: "", quantity: 5}]').replace(
         "      - {id: serial, label: Serial number, kind: text}\n",
         '      - {id: expiry_date, label: Expiry date, kind: date, default: "2031-12-31"}\n'
         "      - {id: serial, label: Serial number, kind: text}\n",
@@ -286,6 +286,8 @@ def test_an_emptied_cell_shows_the_value_that_is_sent_in_its_place(browser, corp
     recipe.write_text(text)
 
     page = built(browser, read(browser, CARTONS), counter__CTN="7")
+    # An empty cell in the recipe's preset row still takes its column default, even after editing another cell.
+    assert page.value("row.cartons.0.item_id") == "SAMPLE-WIDGET"
     assert page.value("row.cartons.0.quantity") == "5"
     assert page.value("row.cartons.0.expiry_date") == "2031-12-31"
 

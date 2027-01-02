@@ -38,7 +38,7 @@ from hive.recipes.export import (
 from hive.recipes.guard import refuse_secrets
 from hive.recipes.load import Folder, load
 from hive.recipes.render import applies
-from hive.recipes.template import as_text
+from hive.recipes.template import as_text, is_empty
 
 from .request_tools import project_folder
 
@@ -82,7 +82,9 @@ class Inputs:
             preset = _preset(recipe, name)
             built = []
             for row in rows:
-                cells = dict(preset[row.origin]) if row.origin is not None and row.origin < len(preset) else {}
+                # Only caller-edited cells may clear a column; empty preset cells keep column defaults.
+                cells = ({k: v for k, v in preset[row.origin].items() if not is_empty(v)}
+                         if row.origin is not None and row.origin < len(preset) else {})
                 cells.update(row.cells)
                 built.append(cells)
             out[name] = built
