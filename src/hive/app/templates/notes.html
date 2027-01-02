@@ -10,9 +10,9 @@
 </div>
 {% include 'digest_panel.html' %}
 <nav class="filters" aria-label="Filter waiting notes">
-  <a href="{{ prefix }}/notes"{% if not level and not clarification %} aria-current="true"{% endif %}>All notes</a>
-  {% for option in range(1, 5) %}<a href="{{ prefix }}/notes?level={{ option }}"{% if level == option %} aria-current="true"{% endif %}>Level {{ option }}</a>{% endfor %}
-  <a href="{{ prefix }}/notes?clarification=true"{% if clarification and not level %} aria-current="true"{% endif %}>Clarification</a>
+  <a href="{{ prefix }}/notes{% if from_learn %}?from=learn{% endif %}"{% if not level and not clarification %} aria-current="true"{% endif %}>All notes</a>
+  {% for option in range(1, 5) %}<a href="{{ prefix }}/notes?level={{ option }}{% if from_learn %}&amp;from=learn{% endif %}"{% if level == option %} aria-current="true"{% endif %}>Level {{ option }}</a>{% endfor %}
+  <a href="{{ prefix }}/notes?clarification=true{% if from_learn %}&amp;from=learn{% endif %}"{% if clarification and not level %} aria-current="true"{% endif %}>Clarification</a>
 </nav>
 <section class="report-section" aria-labelledby="waiting">
   <h2 id="waiting">Waiting for review <span class="badge">{{ waiting | length }}</span></h2>
@@ -41,4 +41,5 @@
   </ul>
 </section>
 {% endif %}
+{% if from_learn %}<p class="report-section"><a class="subtle bordered" href="{{ prefix }}/learn">{{ icon('learn', 17) }} Back to Learn</a></p>{% endif %}
 {% endblock %}

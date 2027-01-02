@@ -84,6 +84,20 @@ def current_versions(conn: Connection[DictRow]) -> list[DictRow]:
     return [row for row in conn.execute(_LATEST.format(where="")).fetchall() if row["files"] is not None]
 
 
+def new_titles(conn: Connection[DictRow], rows: Sequence[DictRow]) -> list[str]:
+    """The titles of the courses these waiting review rows would publish for the first time, one for
+    each course: a course filed twice has two rows."""
+    published = {row["course_id"] for row in current_versions(conn)}
+    titles = {}
+    for row in rows:
+        for draft in conn.execute(
+                "SELECT course_id FROM hive_app.course_drafts WHERE project_slug = %s AND draft_id = %s",
+                (row["project_slug"], row["id"])):
+            if draft["course_id"] not in published:
+                titles[draft["course_id"]] = row["title"]
+    return list(titles.values())
+
+
 def export_files(conn: Connection[DictRow]) -> dict[str, str]:
     """The current files of every published course, by corpus path."""
     return {f"{COURSES}/{row['course_id']}/{name}": text

@@ -16,8 +16,9 @@ from psycopg.rows import DictRow
 
 from hive.serve.retrieval import Corpus
 
-from . import learning
+from . import app_pages, courses, learning
 from .db import Identity, Store
+from .review import Review
 
 SECTION = ("Learn", "Courses made from reviewed cards, with progress only you can see.",
            "No courses yet", "A course appears here after a reviewer approves it.")
@@ -126,9 +127,12 @@ def register_learn_pages(app: FastAPI, store: Store, corpus: Corpus | None, *,
                 part = learning.standing(published, own, now, [slug])
                 lesson_rows[slug] = (published.course.lessons[slug], part, slug in own.lessons)
             total = learning.standing(published, own, now)
+            reviewable = [row for row in app_pages.visible_queue(Review.waiting_queue(conn))
+                          if row["proposed_type"] == "course" and row["is_reviewer"]]
             return {"tab": "course", "standing": total, "modules": modules, "lessons": lesson_rows,
                     "stop": learning.resume_stop(published, own),
-                    "new": total.questions - total.practiced}
+                    "new": total.questions - total.practiced,
+                    "drafts": courses.new_titles(conn, reviewable)}
         return on_course(request, product, course, work, "learn_course.html")
 
     def tour_page(conn, published, order: int, check: dict | None = None) -> dict:

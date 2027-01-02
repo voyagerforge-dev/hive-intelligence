@@ -419,7 +419,8 @@ def build_http_app(settings: Settings) -> FastAPI:
     def review_view(request: Request, view: str, project: str | None, *, level: int | None = None,
                     clarification: bool = False, slowest: bool = False, day: date | None = None,
                     number: int = 1, days: int = 30, person: str | None = None,
-                    prefs: Preferences | None = None, mail_error: str = "") -> Response:
+                    from_learn: bool = False, prefs: Preferences | None = None,
+                    mail_error: str = "") -> Response:
         user = identity(request)
         if not user:
             if view == "notes" and project is None:
@@ -435,7 +436,8 @@ def build_http_app(settings: Settings) -> FastAPI:
         if view == "notes":
             owner = digests.person(user) if project is None else None
             return shell(request, user, "notes.html", 422 if mail_error else 200, section="notes", **context,
-                         level=level, clarification=clarification, **app_pages.notes(store, user, project, level, clarification),
+                         level=level, clarification=clarification, from_learn=from_learn,
+                         **app_pages.notes(store, user, project, level, clarification),
                          prefs=prefs or Preferences(**(owner["digest_settings"] if owner else {})),
                          mail_enabled=bool(settings.smtp_host), mail_off=MAIL_OFF, mail_zone=settings.digest_timezone,
                          mail_error=mail_error, verified_email=bool(owner and owner["verified_email"]))
@@ -478,8 +480,10 @@ def build_http_app(settings: Settings) -> FastAPI:
     @app.get("/projects/{project}/notes")
     def notes_view(request: Request, project: str | None = None,
                    level: Annotated[int | None, Query(ge=1, le=4)] = None,
-                   clarification: bool = False) -> Response:
-        return review_view(request, "notes", project, level=level, clarification=clarification)
+                   clarification: bool = False,
+                   origin: Annotated[str, Query(alias="from", max_length=16)] = "") -> Response:
+        return review_view(request, "notes", project, level=level, clarification=clarification,
+                           from_learn=origin == "learn")
 
     @app.get("/overview")
     @app.get("/projects/{project}/overview")

@@ -243,7 +243,8 @@ p.proof { font-size: .86rem; }
 .learn-note { color: var(--muted); font-size: .85rem; margin-bottom: .75rem; }
 .learn-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; align-content: start; padding: clamp(1rem, 3vw, 1.5rem); margin-bottom: 1rem; overflow-wrap: anywhere; }
 .learn-title { font-size: 1.5rem; letter-spacing: -.03em; line-height: 1.25; }
-.panel .learn-stat, .lesson-meta { color: var(--muted); font-size: .85rem; }
+.panel .learn-stat, .lesson-meta, .catalog-line { color: var(--muted); font-size: .85rem; }
+.catalog-line { margin-top: 1rem; overflow-wrap: anywhere; }
 .learn-card { display: grid; gap: .4rem; }
 .learn-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem .75rem; }
 .bar { appearance: none; width: 100%; height: 8px; border: 0; border-radius: 8px; overflow: hidden; background: var(--line); }
