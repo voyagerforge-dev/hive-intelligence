@@ -16,6 +16,8 @@ READY, EYE, COPY, BLOCKED, BLIND = (
 )
 GROUPS = (READY, EYE, COPY, BLOCKED, BLIND)
 SHARED = {"concept", "correction"}
+# Review items that publish several files at once, and are not card files themselves.
+WHOLE = {"change", "course"}
 PRIVATE = re.compile(
     r"(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|"
     r"-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|"
@@ -117,8 +119,8 @@ def note_versions(row: DictRow, target: DictRow | None, effective: date) -> dict
 
 
 def statement_key(row: DictRow) -> bytes:
-    if row.get("proposed_type") == "change":
-        # Two changes are never copies of each other, whatever their reasons say.
+    if row.get("proposed_type") in WHOLE:
+        # Two changes or courses are never copies of each other, whatever their reasons say.
         return sha256(row["id"].encode()).digest()
     try:
         _, markdown = _header(row["body"])
@@ -129,7 +131,7 @@ def statement_key(row: DictRow) -> bytes:
 
 def private_marker(row: DictRow) -> str:
     """Names the contributed card text a reviewer cleared. Reviewer-set defaults are not part of that text."""
-    if row["proposed_type"] == "change":
+    if row["proposed_type"] in WHOLE:
         return "private_data:" + sha256(row["added"].encode()).hexdigest()
     header, markdown = _header(render_card(row))
     kept = yaml.safe_dump({key: header[key] for key in CONTRIBUTED if key in header})
@@ -138,8 +140,8 @@ def private_marker(row: DictRow) -> str:
 
 def check_card(row: DictRow, *, exact_copy: bool = False, product: str | None = None) -> list[str]:
     """Check extension point. Findings carry kinds, not matched private data."""
-    if row["proposed_type"] == "change":
-        # Each card file was checked for format when the change was filed.
+    if row["proposed_type"] in WHOLE:
+        # Each file was checked for format when it was filed.
         private = PRIVATE.search(row["added"]) and private_marker(row) not in row["cleared_findings"]
         return ["private_data"] if private else []
     findings = []
@@ -167,4 +169,4 @@ def review_group(row: DictRow, findings: list[str]) -> str:
         return BLOCKED
     if "exact_copy" in findings:
         return COPY
-    return EYE if row["proposed_type"] == "change" or row["replaces"] or row["publication_error"] else READY
+    return EYE if row["proposed_type"] in WHOLE or row["replaces"] or row["publication_error"] else READY

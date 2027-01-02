@@ -29,7 +29,8 @@ CREATE POLICY version_write ON hive_app.card_versions FOR INSERT
 ALTER TABLE hive_app.cards
     DROP CONSTRAINT IF EXISTS cards_proposed_type_check,
     ADD CONSTRAINT cards_proposed_type_check
-        CHECK (proposed_type IN ('concept', 'correction', 'dbobject', 'memory', 'issue', 'change')),
+        CHECK (proposed_type IN ('concept', 'correction', 'dbobject', 'memory', 'issue', 'change',
+                                 'course')),
     DROP CONSTRAINT IF EXISTS cards_status_check,
     ADD CONSTRAINT cards_status_check
         CHECK (status IN ('draft', 'approved', 'superseded', 'retired', 'declined', 'applied'));

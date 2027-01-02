@@ -45,9 +45,9 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("backup", help="write an encrypted snapshot of the app database")
     recovery = commands.add_parser("restore", help="restore a snapshot into an empty database")
     recovery.add_argument("source", type=Path, help="encrypted file produced by hive app backup")
-    exporting = commands.add_parser("export", help="write the current version of every card as Markdown folders")
+    exporting = commands.add_parser("export", help="write the current version of every card and course as folders")
     exporting.add_argument("folder", type=Path, help="an empty folder, or one an earlier export made")
-    importing = commands.add_parser("import-git", help="add a corpus repository's history as card versions")
+    importing = commands.add_parser("import-git", help="add a corpus repository's history as card and course versions")
     importing.add_argument("repository", type=Path, help="the root of the corpus checkout")
     proposing = commands.add_parser("propose-change",
                                     help="file the cards that differ in a folder as one change for review")
@@ -71,13 +71,13 @@ def main(argv: list[str] | None = None) -> None:
         elif args.command == "export":
             store = Store(DatabaseSettings().database_dsn.get_secret_value())
             written, removed = export.export(store, args.folder.resolve())
-            print(f"Hive export: {written} card files written, {removed} removed in {args.folder}.")
+            print(f"Hive export: {written} files written, {removed} removed in {args.folder}.")
         elif args.command == "import-git":
             store = Store(DatabaseSettings().database_dsn.get_secret_value())
             result = git_import.import_git(store, args.repository)
             print(f"Hive import: {result.versions} versions added from {result.commits} commits.")
             for path in result.skipped:
-                print(f"Skipped, not a readable card: {path}")
+                print(f"Skipped, not a readable file: {path}")
         elif args.command == "propose-change":
             settings = Settings()
             store = Store(settings.database_dsn.get_secret_value(), settings.admin_group)

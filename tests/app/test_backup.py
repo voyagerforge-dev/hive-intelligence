@@ -82,6 +82,14 @@ def populate(dsn):
                     'sample-job', 'Green kite');
             INSERT INTO hive_app.change_edits (project_slug, change_id, card_id, content, base_id)
                 SELECT 'kites', 'blue', card_id, 'Fictional newer body', version_id FROM hive_app.card_versions;
+            INSERT INTO hive_app.course_versions (course_id, files, changed_by, approvals, published_at,
+                source, origin, summary)
+                VALUES ('kites/first-flight', '{"course.yaml": "title: First flight"}', 'Sample Maker',
+                    '[{"level": 1, "name": "Sample Reviewer"}]', '2026-11-25T09:20:00Z', 'review',
+                    'sample-course-job', 'First flight');
+            INSERT INTO hive_app.course_drafts (project_slug, draft_id, course_id, files, base_id)
+                SELECT 'kites', 'blue', course_id, '{"course.yaml": "title: Second flight"}', version_id
+                FROM hive_app.course_versions;
         """)
 
 
@@ -114,6 +122,7 @@ def test_backup_restore_drill(database, empty_database, tmp_path):
         "review_sends", "review_clarifications", "seen_people", "digest_log", "digest_scheduler",
         "approver_roles", "approval_routes", "contributor_display", "sessions", "oauth_clients",
         "oauth_codes", "oauth_grants", "oauth_spent_refresh", "card_versions", "change_edits",
+        "course_versions", "course_drafts",
     }
     assert all(original.values())
     assert len(original["cards"]) == 2
@@ -157,7 +166,8 @@ def test_backup_restore_drill(database, empty_database, tmp_path):
     for groups, seen in (((), []), (("kite-makers",), [{"card_id": "clients/kites/memory/green-kite"}])):
         with store.scope(Identity("invented-author", groups)) as conn:
             assert conn.execute("SELECT card_id FROM hive_app.card_versions").fetchall() == seen
-    for statement in ("UPDATE hive_app.card_versions SET content='x'", "DELETE FROM hive_app.card_versions"):
+    for statement in ("UPDATE hive_app.card_versions SET content='x'", "DELETE FROM hive_app.card_versions",
+                      "UPDATE hive_app.course_versions SET files=NULL", "DELETE FROM hive_app.course_versions"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege), psycopg.connect(target_runtime) as db:
             db.execute(statement)
 

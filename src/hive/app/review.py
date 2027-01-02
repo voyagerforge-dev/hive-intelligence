@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from hive.serve.retrieval import Corpus
 
-from . import changes, corpus_checks
+from . import changes, corpus_checks, courses
 from .db import Identity, Store
 from .review_checks import (
     BLIND,
@@ -24,6 +24,7 @@ from .review_checks import (
     GROUPS,
     READY,
     SHARED,
+    WHOLE,
     check_card,
     note_versions,
     private_marker,
@@ -154,6 +155,8 @@ class Review:
         for row in queue:
             if row["proposed_type"] == "change":
                 changes.load(conn, row)
+            elif row["proposed_type"] == "course":
+                courses.load(conn, row)
             row["target_revision"] = revisions.get((row["project_slug"], row["replaces"]))
             row["statement_key"] = statement_key(row)
             row["rule_findings"] = check_card(row, exact_copy=(row["project_slug"], row["statement_key"]) in copies)
@@ -299,7 +302,7 @@ class Review:
                 groups[row["group"]].append({
                     "card_id": row["id"], "version": self._token(row, user, now), "project": row["project_slug"],
                     "level": row["review_level"], "kind": "audit" if row["blind_kind"] == "audit" else
-                    "change" if row["proposed_type"] == "change" else "replacement" if row["replaces"] and not row["blind_kind"] else "new card",
+                    row["proposed_type"] if row["proposed_type"] in WHOLE else "replacement" if row["replaces"] and not row["blind_kind"] else "new card",
                     "card_content_title": row["title"], "card_content_submitter": row["display_author"],
                     "age": age(now, row["entered_at"]),
                     "group_size": 1 if row["blind_kind"] else copies[self._key(row)],
@@ -355,7 +358,7 @@ class Review:
         return list(people.values())
 
     def card(self, user: Identity, card_id: str, offset: int = 0) -> dict:
-        checks = None
+        checks = draft = None
         with self._scope(user) as conn:
             now = clock(conn)
             row, peers = self._card(conn, user, card_id)
@@ -388,6 +391,9 @@ class Review:
             reply["publication_error"] = row["publication_error"]
             if row["proposed_type"] == "change":
                 reply["card_content_change"] = changes.page(conn, row, offset)
+            if row["proposed_type"] == "course":
+                reply["card_content_course"] = courses.page(conn, row, offset)
+                draft = row["course"], corpus_checks.snapshot(conn, row["project_slug"])
             if not blind and (edits := self._edits(conn, row, target, now)):
                 checks = corpus_checks.snapshot(conn, row["project_slug"]), edits, row["project_slug"]
             if output:
@@ -398,6 +404,10 @@ class Review:
                     {"card_id": r["id"], "card_content": r["body"], "card_content_submitter": r["display_author"],
                      "since": r["since"], "state": r["status"]} for r in (row, target)
                 ]
+        if draft:
+            course, versions = draft
+            reply["card_content_course"]["cards_changed_since_filing"] = courses.changed_cards(
+                course, courses.overlay(self.corpus, versions))
         if checks:
             current_cards, edits, project = checks
             reply["card_content_corpus_checks"] = corpus_checks.findings(
@@ -408,6 +418,8 @@ class Review:
     def _edits(conn: Connection[DictRow], row: DictRow, target: DictRow | None,
                now: datetime) -> dict[str, str]:
         """The card files that publishing this card would write, or none while it cannot be told."""
+        if row["proposed_type"] == "course":
+            return {}  # A course writes no card; its own checks run on its draft.
         if row["proposed_type"] == "change":
             return {edit["card_id"]: edit["content"] for edit in row["edits"]}
         try:
@@ -436,10 +448,11 @@ class Review:
     def _options(self, conn: Connection[DictRow], row: DictRow, item: Decision, roles: set[str]) -> dict:
         if row["blind_kind"] == "audit":
             raise ValueError(UNAVAILABLE)
-        if row["proposed_type"] == "change" and (
+        if row["proposed_type"] in WHOLE and (
                 item.action == "approve_and_replace"
                 or any(v is not None for v in (item.project, item.type, item.product, item.replaces))):
-            raise ValueError("Approve or decline a change. Only its private data finding can be changed.")
+            raise ValueError(f"Approve or decline a {row['proposed_type']}. Only its private data "
+                             "finding can be changed.")
         if item.action == "decline":
             if not item.reason or any(v is not None for v in (item.project, item.type, item.product, item.replaces, item.wrong_findings)):
                 raise ValueError("Decline requires exactly one fixed reason and no default changes.")
@@ -524,7 +537,7 @@ class Review:
 
     def _check_batch(self, chosen: list[tuple[DictRow, Decision, dict]], queue: list[DictRow]) -> None:
         if len({r["review_level"] for r, _, _ in chosen}) != 1 or any(
-            r["blind_kind"] or r["proposed_type"] == "change" or i.action not in ("approve", "decline") or i.project or i.type or i.product
+            r["blind_kind"] or r["proposed_type"] in WHOLE or i.action not in ("approve", "decline") or i.project or i.type or i.product
             or (i.action == "approve" and r["group"] != READY) for r, i, _ in chosen
         ):
             raise ValueError("Batch only non-blind cards at one level; only ready cards can be approved.")
@@ -545,8 +558,8 @@ class Review:
             conn.execute("""UPDATE hive_app.approval_decisions SET status='rerouted'
                          WHERE project_slug=%s AND card_id=%s AND status='applied'""", key)
         updated = dict(row, project_slug=options["project"], proposed_type=options["type"], replaces=options["replaces"])
-        # A change's body lists its edits; it is not a card file with a header to rewrite.
-        body = (row["body"] if row["proposed_type"] == "change"
+        # A change's or course's body lists its files; it is not a card file with a header.
+        body = (row["body"] if row["proposed_type"] in WHOLE
                 else render_card(updated, product=options.get("product")))
         conn.execute("""UPDATE hive_app.cards SET project_slug=%s, proposed_type=%s, replaces=%s, body=%s,
             approval_route=%s, review_level=%s, level_since=%s, first_pull_at=%s, cleared_findings=%s,

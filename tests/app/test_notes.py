@@ -45,7 +45,7 @@ def connector(settings, database, monkeypatch):
     provider = Provider(settings, monkeypatch)
     with psycopg.connect(database[0]) as conn:
         conn.execute("TRUNCATE hive_app.approval_decisions, hive_app.card_words, hive_app.retirement_requests, hive_app.cards, "
-                     "hive_app.card_versions, hive_app.projects, hive_app.hives CASCADE")
+                     "hive_app.card_versions, hive_app.course_versions, hive_app.projects, hive_app.hives CASCADE")
     store = Store(database[1])
     for slug, group, name in (("cobalt-kites", "sample-kites", "Cobalt Kites"),
                                ("plum-robots", "sample-robots", "Plum Robots")):
@@ -149,8 +149,8 @@ def modern_request(client, method, params=None, **caller):
     return mcp_request(client, method, (params or {}) | {"_meta": meta}, extra=headers, **caller)
 
 
-def test_initialize_serves_both_skills(connector):
-    """Skills over MCP (step 3 of the MCP upgrade plan): contribute and review are served as skills
+def test_initialize_serves_the_built_in_skills(connector):
+    """Skills over MCP (step 3 of the MCP upgrade plan): contribute, review and author-a-course are served as skills
     whose bytes are the repository's skills/, and every session's instructions still carry the
     filing and review rules for an assistant that cannot load skills."""
     client, _ = connector
@@ -158,6 +158,8 @@ def test_initialize_serves_both_skills(connector):
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "invented-assistant", "version": "1"}}).json()["result"]["instructions"]
     assert "skill://contribute/SKILL.md" in served and "skill://review/SKILL.md" in served
+    assert "skill://author-a-course/SKILL.md" in served
+    assert "call `submit_course` only after the person says yes" in served
     assert "Call `submit_card` only after the person says yes." in served
     assert "If anything changes after the preview, show the changed card and ask again." in served
     assert "`memory`" in served and "`issue`" in served and "`correction`" in served and "`concept`" in served
@@ -168,7 +170,8 @@ def test_initialize_serves_both_skills(connector):
     assert discovered["capabilities"]["extensions"] == {"io.modelcontextprotocol/skills": {"directoryRead": True}}
     assert discovered["instructions"] == served
     listed = modern_request(client, "skills/list").json()["result"]["skills"]
-    assert [entry["uri"] for entry in listed] == ["skill://contribute/SKILL.md", "skill://review/SKILL.md"]
+    assert [entry["uri"] for entry in listed] == [
+        "skill://author-a-course/SKILL.md", "skill://contribute/SKILL.md", "skill://review/SKILL.md"]
     for entry in listed:
         name = entry["frontmatter"]["name"]
         data = (Path(__file__).parents[2] / "skills" / name / "SKILL.md").read_bytes()
@@ -202,7 +205,7 @@ def test_legacy_connector_replays_deployed_tool_contract(connector, database, mo
     assert {t["name"] for t in description} == set(fixture["schemas"]) | {
         "submit_card", "get_project_state", "list_my_cards", "my_review_tasks", "list_review_tasks",
         "get_review_card", "decide", "decide_batch", "undo_decision", "record_clarification",
-        "propose_change", "card_history", "compare_card_versions",
+        "propose_change", "card_history", "compare_card_versions", "submit_course", "list_courses", "get_course",
     }
     for entry in description:
         if entry["name"] in fixture["schemas"]:
