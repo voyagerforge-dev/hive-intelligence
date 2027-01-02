@@ -238,6 +238,7 @@ p.proof { font-size: .86rem; }
 .nav-count { margin-left: auto; min-width: 1.4rem; padding: 0 .4rem; border-radius: 20px; background: var(--accent-surface); color: var(--accent); border: 1px solid var(--accent-line); font-size: .72rem; font-weight: 600; text-align: center; }
 .learn-tabs { border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
 .learn-tabs a[aria-current] { border-color: var(--accent-line); background: var(--accent-surface); color: var(--accent); }
+.filters .badge { align-self: center; }
 .learn-courses { margin-bottom: .75rem; }
 .learn-note { color: var(--muted); font-size: .85rem; margin-bottom: .75rem; }
 .learn-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; align-content: start; padding: clamp(1rem, 3vw, 1.5rem); margin-bottom: 1rem; overflow-wrap: anywhere; }
