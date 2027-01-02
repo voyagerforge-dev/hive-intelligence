@@ -1,0 +1,73 @@
+{% extends 'learn_base.html' %}
+{% from 'learn_parts.html' import quotes %}
+{% block learn %}
+<section class="panel learn-panel" aria-labelledby="stop-title">
+  <div class="learn-row">
+    <p class="eyebrow">Stop {{ stop.order }} of {{ tour | length }}</p>
+    <span class="badge">{{ visited | length }} of {{ tour | length }} visited</span>
+  </div>
+  <nav class="steps" aria-label="Tour stops">
+    {% for each in tour %}<a href="{{ base }}/tour?stop={{ each.order }}" data-state="{{ 'at' if each.order == stop.order else 'right' if each.title in visited else '' }}"{% if each.order == stop.order %} aria-current="step"{% endif %}><span class="visually-hidden">Stop {{ each.order }}: {{ each.title }}{% if each.title in visited %}, visited{% endif %}</span></a>{% endfor %}
+  </nav>
+  <h1 id="stop-title" class="learn-title">{{ stop.title }}</h1>
+  <p class="prose-text">{{ stop.description }}</p>
+  {% if stop.connects %}<p class="connects">{{ stop.connects }}</p>{% endif %}
+  {% if stop.takeaway %}<div class="callout"><p class="eyebrow">Key pattern</p><p>{{ stop.takeaway }}</p></div>{% endif %}
+  {% if stop.lessons %}
+  <div class="chips" aria-label="Go deeper">
+    <p class="eyebrow">Go deeper in these lessons</p>
+    {% for slug in stop.lessons %}<a class="subtle bordered" href="{{ base }}/lessons?lesson={{ slug }}">Read: {{ course.course.lessons[slug].title }}</a>{% endfor %}
+  </div>
+  {% endif %}
+  {% if question %}
+  <div class="stop-check" id="check">
+    <p class="eyebrow">Quick check on this stop</p>
+    <p class="prompt">{{ question.prompt }}</p>
+    <form method="post" action="{{ base }}/tour#check">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="stop" value="{{ stop.order }}">
+      <input type="hidden" name="seed" value="{{ check.seed }}">
+      {% for each in check.tried %}<input type="hidden" name="tried" value="{{ each }}">{% endfor %}
+      {% if question.kind == 'choice' %}
+      <div class="choices">
+        {% for id, text in choices %}
+        {% set state = 'right' if check.outcome and id == right_id else 'miss' if id in check.tried else '' %}
+        <button class="option" type="submit" name="choice" value="{{ id }}"{% if state %} data-state="{{ state }}"{% endif %}{% if check.outcome or id in check.tried %} disabled{% endif %}><span>{{ text }}</span>{% if state == 'right' %}<span class="tag">Right</span>{% elif state == 'miss' %}<span class="tag">Not this one</span>{% endif %}</button>
+        {% endfor %}
+      </div>
+      {% elif question.kind == 'exact' and not check.outcome %}
+      <div class="answer-row">
+        <label class="visually-hidden" for="typed">Your answer</label>
+        <input id="typed" name="typed" maxlength="400" autocomplete="off" required>
+        <button class="primary" type="submit">Check</button>
+      </div>
+      {% elif question.kind == 'explain' and not check.outcome %}
+      {% if check.revealed %}
+      <div class="callout"><p class="eyebrow">Model answer</p><p>{{ question.answer }}</p></div>
+      <div class="button-row">
+        <button class="primary" type="submit" name="had_it" value="yes">I had it</button>
+        <button class="subtle bordered" type="submit" name="had_it" value="no">Not yet</button>
+      </div>
+      {% else %}
+      <p class="hint">Say it in your own words, then compare.</p>
+      <button class="subtle bordered" type="submit" name="reveal" value="yes">Show the model answer</button>
+      {% endif %}
+      {% endif %}
+    </form>
+    {% if check.message %}<p class="status" role="status">{{ check.message }}</p>{% endif %}
+    {% if check.outcome %}
+    {% if question.kind != 'choice' %}<p class="answer">Answer: {{ question.answer }}</p>{% endif %}
+    {{ quotes(sources) }}
+    <p><a class="text-link" href="{{ base }}/tour?stop={{ stop.order }}#check">Try again</a></p>
+    {% endif %}
+  </div>
+  {% elif stop.check %}
+  <p class="learn-note">The quick check on this stop is paused while a card it quotes is updated.</p>
+  {% endif %}
+  <div class="learn-footer">
+    {% if stop.order > 1 %}<a class="subtle bordered" href="{{ base }}/tour?stop={{ stop.order - 1 }}">Previous stop</a>{% else %}<span></span>{% endif %}
+    {% if stop.order < tour | length %}<a class="primary" href="{{ base }}/tour?stop={{ stop.order + 1 }}">Next: {{ tour[stop.order].title }}</a>
+    {% else %}<a class="primary" href="{{ base }}/practice?focus=due">Start practice round</a>{% endif %}
+  </div>
+</section>
+{% endblock %}

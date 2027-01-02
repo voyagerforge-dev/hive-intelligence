@@ -27,7 +27,7 @@ from hive.gen.records import RecordError
 from hive.serve.resolver import client_of_id
 from hive.serve.retrieval import may_read
 
-from . import app_pages, browse, export, history, request_pages
+from . import app_pages, browse, export, history, learn_pages, learning, request_pages
 from .backup import backup_late
 from .cards import STATE_LABELS, CardState
 from .config import Settings, timezone
@@ -47,6 +47,7 @@ SECTIONS = {
                   "This Hive App serves review only. An administrator can point it at the Hive's cards."),
     "ask": ("Ask", "Search what your assistant can use.", "Search is not set up",
             "This Hive App serves review only. An administrator can point it at the Hive's cards."),
+    "learn": learn_pages.SECTION,
     "notes": ("Notes", "See what people have told their assistants.", "No notes yet",
               "Ask your assistant to draft and file a card for this project."),
     "sources": ("Sources", "See where the Hive's knowledge comes from.", "No sources yet",
@@ -253,8 +254,10 @@ def build_http_app(settings: Settings) -> FastAPI:
 
     def shell(request: Request, user: Identity, template: str, status: int = 200,
               **context: Any) -> Response:
+        with store.scope(user) as conn:
+            learn_due = learning.due_count(conn, corpus)
         return page(request, template, status, sections=sections, can_manage=is_admin(user),
-                    csrf=request.session.get("csrf"), **context)
+                    csrf=request.session.get("csrf"), learn_due=learn_due, **context)
 
     def settings_page(request: Request, user: Identity, *, status: int = 200,
                       error: str = "", form: dict[str, str] | None = None,
@@ -437,7 +440,14 @@ def build_http_app(settings: Settings) -> FastAPI:
                          mail_error=mail_error, verified_email=bool(owner and owner["verified_email"]))
         if view == "overview":
             show_alarms = project is None and is_admin(user)
+            with store.scope(user) as conn:
+                courses_now = learning.catalogue(conn, corpus)
+                flags = learning.flag_totals(conn, courses_now.courses)
             return shell(request, user, "overview.html", section="overview", **context,
+                         learn={"courses": len(courses_now.courses), "held": courses_now.held,
+                                "questions": sum(len(each.live()) for each in courses_now.courses.values()),
+                                "paused": sum(len(each.paused) for each in courses_now.courses.values()),
+                                "flags": flags},
                          digest_alarm=show_alarms and digests.alarm(),
                          backup_alarm=show_alarms and backup_late(settings.backup_dir),
                          **app_pages.overview(store, user, project))
@@ -746,6 +756,8 @@ def build_http_app(settings: Settings) -> FastAPI:
     if clients_dir:
         request_pages.register_request_pages(app, clients_dir, reader=reader, shell=shell,
                                              csrf_matches=csrf_matches)
+    learn_pages.register_learn_pages(app, store, corpus, reader=reader, shell=shell,
+                                     csrf_matches=csrf_matches)
 
     def render_section(request: Request, section: str, project: str | None) -> Response:
         if section not in SECTIONS:

@@ -79,10 +79,15 @@ def record(conn: Connection[DictRow], course_id: str, files: Mapping[str, str] |
          Jsonb(list(approvals)), published_at, source, origin, summary)).rowcount == 1
 
 
+def current_versions(conn: Connection[DictRow]) -> list[DictRow]:
+    """The latest version of every course that is still published."""
+    return [row for row in conn.execute(_LATEST.format(where="")).fetchall() if row["files"] is not None]
+
+
 def export_files(conn: Connection[DictRow]) -> dict[str, str]:
     """The current files of every published course, by corpus path."""
     return {f"{COURSES}/{row['course_id']}/{name}": text
-            for row in conn.execute(_LATEST.format(where="")).fetchall() if row["files"] is not None
+            for row in current_versions(conn)
             for name, text in row["files"].items()}
 
 
@@ -257,10 +262,10 @@ def published(store: Store, user: Identity, corpus: Corpus | None) -> list[dict]
     """Every published course with what is paused in it now, by course id."""
     with store.scope(user) as conn:
         cards = shared_cards(conn, corpus)
-        rows = conn.execute(_LATEST.format(where="")).fetchall()
+        rows = current_versions(conn)
     return [{**_summary(row["course_id"], row["files"], cards),
              "published_at": row["published_at"]}
-            for row in rows if row["files"] is not None]
+            for row in rows]
 
 
 def read(store: Store, user: Identity, course_id: str, corpus: Corpus | None,

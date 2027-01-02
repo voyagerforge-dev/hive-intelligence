@@ -114,12 +114,12 @@ uv run hive serve --stdio
 If you only want the eight read-only retrieval tools over stdio without Postgres, drop
 `LEDGER_DSN` and set `TOOL_PROFILE=retrieval`.
 
-Under `full`, MCP exposes all 18 tools:
+Under `full`, MCP exposes all 17 tools:
 
 - **Retrieval (8):** `list_concepts`, `find_concepts`, `get_card`, `resolve`, `find_db_objects`,
   `find_records`, `get_record`, `get_asset`
-- **Work ledger (6):** `start_objective`, `list_objectives`, `get_objective`, `append_entry`,
-  `set_status`, `record_quiz_result`
+- **Work ledger (5):** `start_objective`, `list_objectives`, `get_objective`, `append_entry`,
+  `set_status`
 - **Personal memory (4):** `remember`, `recall`, `forget`, `promote`
 
 Try client-scoped search through your MCP client:

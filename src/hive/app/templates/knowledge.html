@@ -7,6 +7,7 @@
   <p class="eyebrow">{{ 'Project section' if current else 'Workspace section' }}</p>
   <h1>Knowledge</h1>
   <p>Reviewed cards and records: shared ones{% if current %} and {{ current.name }}'s own{% else %} and those of your projects{% endif %}.</p>
+  <p><a class="subtle bordered" href="{{ prefix }}/learn">{{ icon('learn', 17) }} Open Learn courses</a></p>
 </div>
 <nav class="filters" aria-label="Kind of knowledge">
   <a href="{{ here }}"{% if show == 'cards' %} aria-current="true"{% endif %}>Cards</a>

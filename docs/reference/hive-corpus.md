@@ -161,9 +161,12 @@ required one. Set the others to match what the corpus serves.
 | `schema_cards: false` | No text about `find_db_objects` |
 | `assets: true` | Text about `get_asset`, for a server with `ASSETS_DIR` |
 | `regimes: <a sentence>` | The skills forbid blending configuration regimes; without it they name product and platform only |
-| `tracking: notes` | Tracked courses, and a short note on a diagnosis or a plan |
-| `tracking: courses` | Tracked courses when the connector serves the tools, and no notes |
-| `tracking: none` | A read-only connector: no courses and no notes |
+| `tracking: notes` | A short note on a diagnosis or a plan, in the work ledger |
+| `tracking: courses` | No notes |
+| `tracking: none` | A read-only connector with no work ledger: the skills say to call no objective tool |
+
+Whatever `tracking` says, `learn-a-topic` saves progress only where the connector serves the
+[study tools of Hive App](hive-learn.md#study-tools), and otherwise saves nothing.
 
 A corpus that needs more than the shared text adds it in `skills.<name>.extra`, as Markdown files
 beside the settings, and may give a skill its own `description`. Do not edit a written `SKILL.md`,

@@ -21,8 +21,8 @@ and are covered by this licence like any other file.
 
 ---
 
-The author-a-course skill (skills/author-a-course/) and the course format of `hive learn` adapt the
-guided tour, lesson writing and reading levels of Understand-Anything 2.10.1
+The author-a-course skill (skills/author-a-course/), the course format of `hive learn` and the Learn
+pages of Hive App adapt the guided tour, lesson writing and reading levels of Understand-Anything 2.10.1
 (https://github.com/Egonex-AI/Understand-Anything), under the MIT License:
 
 Copyright (c) 2026 Yuxiang Lin

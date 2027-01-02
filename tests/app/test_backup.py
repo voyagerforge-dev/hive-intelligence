@@ -90,6 +90,16 @@ def populate(dsn):
             INSERT INTO hive_app.course_drafts (project_slug, draft_id, course_id, files, base_id)
                 SELECT 'kites', 'blue', course_id, '{"course.yaml": "title: Second flight"}', version_id
                 FROM hive_app.course_versions;
+            INSERT INTO hive_app.learning_marks VALUES ('invented-reviewer', 'kites/first-flight', 'folding',
+                'sample-hash', '{"state": 2}', '2026-11-28T09:00:00Z', true, '2026-11-25T09:30:00Z');
+            INSERT INTO hive_app.learning_lessons VALUES ('invented-reviewer', 'kites/first-flight', 'paper',
+                '2026-11-25T09:31:00Z');
+            INSERT INTO hive_app.learning_tours VALUES ('invented-reviewer', 'kites/first-flight',
+                '["Choose the paper"]', 'Choose the paper');
+            INSERT INTO hive_app.learning_rounds VALUES ('invented-reviewer', 'kites/first-flight',
+                '{"index": 1}');
+            INSERT INTO hive_app.learning_flags VALUES ('invented-reviewer', 'kites/first-flight', 'lesson',
+                'paper', 'sample-hash', '2026-11-25T09:32:00Z');
         """)
 
 
@@ -122,7 +132,8 @@ def test_backup_restore_drill(database, empty_database, tmp_path):
         "review_sends", "review_clarifications", "seen_people", "digest_log", "digest_scheduler",
         "approver_roles", "approval_routes", "contributor_display", "sessions", "oauth_clients",
         "oauth_codes", "oauth_grants", "oauth_spent_refresh", "card_versions", "change_edits",
-        "course_versions", "course_drafts",
+        "course_versions", "course_drafts", "learning_marks", "learning_lessons", "learning_tours",
+        "learning_rounds", "learning_flags",
     }
     assert all(original.values())
     assert len(original["cards"]) == 2
@@ -162,6 +173,10 @@ def test_backup_restore_drill(database, empty_database, tmp_path):
     assert [row["slug"] for row in store.projects(Identity("invented-author", ("kite-makers",)))] == ["kites"]
     with psycopg.connect(empty_database) as db:
         assert db.execute("SELECT nextval('hive_app.oauth_grants_id_seq')").fetchone() == (2,)
+    # A restored study record stays private to its learner.
+    for subject, marks in (("invented-reviewer", 1), ("invented-author", 0)):
+        with store.scope(Identity(subject, ("kite-makers",))) as conn:
+            assert len(conn.execute("SELECT * FROM hive_app.learning_marks").fetchall()) == marks
     # A restored history stays private to its project and append-only.
     for groups, seen in (((), []), (("kite-makers",), [{"card_id": "clients/kites/memory/green-kite"}])):
         with store.scope(Identity("invented-author", groups)) as conn:

@@ -80,7 +80,18 @@ def test_notes_on_diagnoses_and_plans_are_their_own_setting(tracking, noted, tmp
     texts = built(tmp_path, tracking=tracking)
     assert ("## Tracking (light)" in texts["diagnose-an-issue"]) is noted
     assert ("## Tracking (light)" in texts["plan-an-implementation"]) is noted
-    assert "start_objective" in texts["learn-a-topic"]
+
+
+# Training progress is saved by the learning tools; a connector without them teaches the topic
+# and saves nothing. The work ledger no longer takes quiz results.
+@pytest.mark.parametrize("tracking", ["notes", "courses", "none"])
+def test_a_topic_is_tracked_by_the_learning_tools_or_not_at_all(tracking, tmp_path):
+    text = built(tmp_path, tracking=tracking)["learn-a-topic"]
+    for tool in ("get_learning_progress", "get_due_practice", "record_practice_mark",
+                 "record_lesson_progress"):
+        assert f"`{tool}`" in text
+    assert "nothing can be saved or resumed" in text
+    assert "start_objective" not in text and "record_quiz_result" not in text
 
 
 @pytest.mark.parametrize("settings", [

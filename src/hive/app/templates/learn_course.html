@@ -1,0 +1,35 @@
+{% extends 'learn_base.html' %}
+{% block learn %}
+<section class="panel learn-panel" aria-labelledby="course-title">
+  <p class="eyebrow">Course</p>
+  <h1 id="course-title" class="learn-title">{{ course.title }}</h1>
+  <p>{{ course.course.manifest.scope }}</p>
+  <p class="learn-stat">{{ standing.visited }} of {{ standing.stops }} tour stops · {{ standing.read }} of {{ standing.lessons }} lessons read · {{ standing.practiced }} of {{ standing.questions }} questions practiced</p>
+  <progress class="bar" max="100" value="{{ standing.percent }}" aria-label="Course progress">{{ standing.percent }}%</progress>
+  <div class="button-row">
+    <a class="primary" href="{{ base }}/tour{% if not standing.visited or standing.visited == standing.stops %}?stop=1{% endif %}">{% if not standing.visited %}Start guided tour{% elif standing.visited == standing.stops %}Replay guided tour{% else %}Resume guided tour (Stop {{ stop }} of {{ standing.stops }}){% endif %}</a>
+    {% if standing.due %}<a class="subtle bordered" href="{{ base }}/practice?focus=due">Practice {{ standing.due }} due question{{ 's' if standing.due != 1 }}</a>
+    {% elif new %}<a class="subtle bordered" href="{{ base }}/practice?focus=due">Practice new questions</a>{% endif %}
+  </div>
+  {% if course.paused %}<p class="learn-stat">{{ course.paused | length }} question{{ 's are' if course.paused | length != 1 else ' is' }} paused while a card {{ 'they quote' if course.paused | length != 1 else 'it quotes' }} is updated.</p>{% endif %}
+</section>
+<div class="module-grid">
+  {% for module, part in modules %}
+  <section class="panel learn-panel module" aria-labelledby="module-{{ module.id }}">
+    <p class="eyebrow">{{ '%02d' % loop.index }}</p>
+    <h2 id="module-{{ module.id }}">{{ module.title }}</h2>
+    <p>{{ module.summary }}</p>
+    <p class="learn-stat">{{ part.read }}/{{ part.lessons }} read · {{ part.right }}/{{ part.questions }} right</p>
+    <ul class="lesson-list">
+      {% for slug in module.lessons %}{% set lesson, mine, done = lessons[slug] %}
+      <li><a href="{{ base }}/lessons?lesson={{ slug }}">
+        <span class="dot"{% if done %} data-done{% endif %} aria-hidden="true"></span>
+        <span class="lesson-name">{{ lesson.title }}{% if done %}<span class="visually-hidden"> (read)</span>{% endif %}{% if slug in course.updating %} <span class="badge warn">Updating</span>{% endif %}</span>
+        <span class="lesson-meta">{% if lesson.minutes %}{{ lesson.minutes }} min{% endif %}{% if mine.questions %}{% if lesson.minutes %} · {% endif %}{{ mine.right }}/{{ mine.questions }} right{% endif %}</span>
+      </a></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}

@@ -42,14 +42,14 @@ RECORDS = Path(__file__).parent / "fixtures" / "records"
 RETRIEVAL_TOOLS = {"list_concepts", "find_concepts", "get_card", "resolve", "find_db_objects",
                    "find_records", "get_record", "get_asset"}
 LEDGER_TOOLS = {"start_objective", "list_objectives", "get_objective", "append_entry",
-                "set_status", "record_quiz_result", "remember", "recall", "forget", "promote"}
+                "set_status", "remember", "recall", "forget", "promote"}
 
 # The truthful label of each tool, written out by hand from what its ledger code does, and
 # never derived from the server under test. Destructive is the specification's sense: anything
 # that is not purely additive. set_status and promote overwrite a value in place and keep no
 # record of the old one; forget deletes the row. Repeating one of those three changes nothing
 # further apart from the server's own updated_at stamp, so they are idempotent, while each of
-# the additive four writes a new row every time it is called.
+# the additive three writes a new row every time it is called.
 READ_ONLY = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True,
              "openWorldHint": False}
 ADDITIVE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
@@ -61,8 +61,7 @@ EXPECTED_HINTS = {
     "resolve": READ_ONLY, "find_db_objects": READ_ONLY,
     "find_records": READ_ONLY, "get_record": READ_ONLY, "get_asset": READ_ONLY,
     "list_objectives": READ_ONLY, "get_objective": READ_ONLY, "recall": READ_ONLY,
-    "start_objective": ADDITIVE, "append_entry": ADDITIVE, "record_quiz_result": ADDITIVE,
-    "remember": ADDITIVE,
+    "start_objective": ADDITIVE, "append_entry": ADDITIVE, "remember": ADDITIVE,
     "set_status": DESTRUCTIVE, "promote": DESTRUCTIVE, "forget": DESTRUCTIVE,
 }
 
@@ -74,8 +73,6 @@ VALID_LEDGER_CALLS = {
     "get_objective": {"objective_id": "0" * 32},
     "append_entry": {"objective_id": "0" * 32, "kind": "note", "content": "c"},
     "set_status": {"objective_id": "0" * 32, "status": "done"},
-    "record_quiz_result": {"objective_id": "0" * 32,
-                           "concept_id": "widget/calibration-routine", "score": 1.0},
     "remember": {"text": "alpha calibrates tighter", "client": "alpha"},
     "recall": {},
     "forget": {"memory_id": "0" * 32},
@@ -262,13 +259,10 @@ def test_full_profile_tools_change_the_ledger_exactly_as_labelled(tmp_path, clea
             return _payload(await s.call_tool(name, args))
 
         seen: dict = {}
-        objective = await call("start_objective", {"mode": "learn", "goal": "calibration"})
+        objective = await call("start_objective", {"mode": "investigate", "goal": "calibration"})
         seen["after_start"] = _ledger_rows(clean_ledger)
         await call("append_entry", {"objective_id": objective["id"], "kind": "plan",
                                     "content": "read the calibration card"})
-        await call("record_quiz_result", {"objective_id": objective["id"],
-                                          "concept_id": "widget/calibration-routine",
-                                          "score": 0.8})
         memory = await call("remember", {"text": "alpha calibrates tighter", "client": "alpha"})
         seen["after_adds"] = _ledger_rows(clean_ledger)
 
@@ -289,7 +283,7 @@ def test_full_profile_tools_change_the_ledger_exactly_as_labelled(tmp_path, clea
     seen = _over_stdio(tmp_path, env, session_fn)
 
     assert [len(seen["after_start"][t]) for t in ("objective", "entry", "memory")] == [1, 0, 0]
-    assert [len(seen["after_adds"][t]) for t in ("objective", "entry", "memory")] == [1, 2, 1]
+    assert [len(seen["after_adds"][t]) for t in ("objective", "entry", "memory")] == [1, 1, 1]
     assert seen["after_reads"] == seen["after_adds"], "a read-only tool changed the ledger"
 
     replaced = seen["after_replaces"]

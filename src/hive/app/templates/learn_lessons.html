@@ -1,0 +1,59 @@
+{% extends 'learn_base.html' %}
+{% from 'learn_parts.html' import quotes %}
+{% block learn %}
+<form class="panel lesson-picker" method="get" action="{{ base }}/lessons">
+  {% if previous %}<a class="subtle bordered" href="{{ base }}/lessons?lesson={{ previous }}&amp;lens={{ lens }}">Prev</a>{% else %}<span class="subtle bordered" aria-disabled="true">Prev</span>{% endif %}
+  <label class="visually-hidden" for="lesson">Choose lesson</label>
+  <select id="lesson" name="lesson" data-autosubmit>
+    {% for each in course.course.manifest.modules %}
+    <optgroup label="{{ '%02d' % loop.index }}. {{ each.title }}">
+      {% for id in each.lessons %}<option value="{{ id }}"{% if id == slug %} selected{% endif %}>{% if id in done %}[Done] {% endif %}{{ course.course.lessons[id].title }}</option>{% endfor %}
+    </optgroup>
+    {% endfor %}
+  </select>
+  <input type="hidden" name="lens" value="{{ lens }}">
+  {% if next %}<a class="subtle bordered" href="{{ base }}/lessons?lesson={{ next }}&amp;lens={{ lens }}">Next</a>{% else %}<span class="subtle bordered" aria-disabled="true">Next</span>{% endif %}
+  <button class="primary" type="submit" data-autosubmit-button>Open</button>
+</form>
+<article class="panel learn-panel" aria-labelledby="lesson-title">
+  <div class="learn-row">
+    <p class="eyebrow">Module {{ '%02d' % module_number }}{% if lesson.minutes %} · {{ lesson.minutes }} min{% endif %}</p>
+    <nav class="segmented" aria-label="Reading depth">
+      {% for key, label in lenses.items() %}<a href="{{ base }}/lessons?lesson={{ slug }}&amp;lens={{ key }}"{% if lens == key %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+    </nav>
+  </div>
+  <h1 id="lesson-title" class="learn-title">{{ lesson.title }}</h1>
+  {% if slug in course.updating %}<p class="badge warn">A card this lesson quotes changed. The lesson is being updated.</p>{% endif %}
+  <div class="prose">
+    <p>{{ lesson.overview }}</p>
+    {% if lens == 'learn' %}
+    {% for section in lesson.learn %}<h2>{{ section.title }}</h2><p>{{ section.body }}</p>{% endfor %}
+    {% elif lens == 'deep' %}
+    <h2>Limits, rules, and edge cases</h2>
+    <ul>{% for item in lesson.deep %}<li>{{ item }}</li>{% endfor %}</ul>
+    {% endif %}
+  </div>
+  {% if lesson.takeaway %}<div class="callout"><p class="eyebrow">Key takeaway</p><p>{{ lesson.takeaway }}</p></div>{% endif %}
+  <div class="button-row" id="lesson-actions">
+    {% if questions %}<a class="primary" href="{{ base }}/practice?focus=lesson:{{ slug }}">Practice this lesson ({{ questions }} question{{ 's' if questions != 1 }})</a>{% endif %}
+    <form method="post" action="{{ base }}/lessons">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="lesson" value="{{ slug }}">
+      <input type="hidden" name="lens" value="{{ lens }}">
+      <button class="subtle bordered" type="submit" name="done" value="{{ 'no' if slug in done else 'yes' }}" aria-pressed="{{ 'true' if slug in done else 'false' }}">{{ 'Completed' if slug in done else 'Mark lesson complete' }}</button>
+    </form>
+    <form method="post" action="{{ base }}/flag">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="kind" value="lesson">
+      <input type="hidden" name="item" value="{{ slug }}">
+      <input type="hidden" name="lens" value="{{ lens }}">
+      <button class="subtle" type="submit" name="on" value="{{ 'no' if flagged else 'yes' }}">{{ 'Flagged for review (Undo)' if flagged else 'Flag an issue' }}</button>
+    </form>
+  </div>
+  <details class="sources">
+    <summary>Verified source excerpts</summary>
+    {{ quotes(sources) }}
+    <p class="hint">When a quoted card changes, the questions that quote it pause until the course is updated.</p>
+  </details>
+</article>
+{% endblock %}

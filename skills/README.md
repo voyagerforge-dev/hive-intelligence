@@ -13,7 +13,7 @@ asks the same question, and they only do if the behaviour is defined once, here.
 | `hive/` | The base skill. Auto-engages and answers from the corpus. |
 | `diagnose-an-issue/` | Working a reported problem back to its concepts. |
 | `plan-an-implementation/` | Planning a piece of work against what the corpus knows. |
-| `learn-a-topic/` | Guided reading across a subject. |
+| `learn-a-topic/` | Learning a subject: a course with saved progress where the connector serves the learning tools, otherwise guided study of the cards. |
 | `contribute/` | Drafting and filing a confirmed Hive card in Notes. |
 | `review/` | Reviewing waiting Hive cards and courses in an assistant, with decisions only on the reviewer's word. |
 | `author-a-course/` | Making a training course from approved shared cards, or updating one, and filing it for review. |

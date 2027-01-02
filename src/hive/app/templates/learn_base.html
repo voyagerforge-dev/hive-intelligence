@@ -1,0 +1,12 @@
+{% extends 'shell.html' %}
+{% block title %}{{ course.title }} · Learn{% endblock %}
+{% block content %}
+<nav class="filters learn-tabs" aria-label="Learn views">
+  {% for key, label in [('course', 'Course'), ('tour', 'Tour'), ('lessons', 'Lessons'), ('practice', 'Practice'), ('progress', 'Progress')] %}
+  <a href="{{ base }}{% if key != 'course' %}/{{ key }}{% endif %}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+{% if several %}<p class="breadcrumb learn-courses"><a href="{{ prefix }}/learn">All courses</a></p>{% endif %}
+{% block learn %}{% endblock %}
+<script src="/static/learn.js" defer></script>
+{% endblock %}

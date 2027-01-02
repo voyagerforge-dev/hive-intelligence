@@ -6,6 +6,7 @@
   <p class="eyebrow">{{ 'Project section' if current else 'Workspace section' }}</p>
   <h1>Ask</h1>
   <p>Search the cards and records your assistant can use{% if current %} for {{ current.name }}{% endif %}.</p>
+  <p><a class="subtle bordered" href="{{ prefix }}/learn">{{ icon('learn', 17) }} Switch to Learn</a></p>
 </div>
 <form class="search" role="search" action="{{ prefix }}/ask" method="get">
   <label class="visually-hidden" for="q">Search words</label>

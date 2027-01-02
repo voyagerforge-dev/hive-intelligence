@@ -19,6 +19,26 @@
   <a class="panel metric" href="{{ prefix }}/overview/decisions?slowest=true"><span>Time for one decision</span><strong>{{ typical | duration }}</strong><span>7-day median · {{ interrupted }} interrupted</span></a>
   <a class="panel metric" href="{{ prefix }}/notes?clarification=true"><span>Waiting for clarification</span><strong>{{ summary.waiting_for_clarification.count }}</strong><span>Oldest request: {{ summary.waiting_for_clarification.oldest_age | duration }}</span></a>
 </div>
+<section class="panel report-panel" aria-labelledby="courses-title">
+  <h2 id="courses-title">Courses</h2>
+  <p>Shared by every project. Learners' marks are private and never shown here.</p>
+  <dl class="report-facts">
+    <div><dt>Published</dt><dd>{{ learn.courses }}</dd></div>
+    <div><dt>Questions in practice</dt><dd>{{ learn.questions }}</dd></div>
+    <div><dt>Paused</dt><dd>{{ learn.paused }}</dd></div>
+    <div><dt>Flagged items</dt><dd>{{ learn.flags | length }}</dd></div>
+    {% if learn.held %}<div><dt>Being updated</dt><dd>{{ learn.held | join(', ') }}</dd></div>{% endif %}
+  </dl>
+  {% if learn.flags %}
+  <ul class="project-list">
+    {% for item in learn.flags %}
+    <li><a class="text-link" href="{{ prefix }}/learn/{{ item.course_id }}{% if item.kind == 'lesson' %}/lessons?lesson={{ item.item }}{% endif %}">{{ item.label }}</a>
+      <dl><dt>Course</dt><dd>{{ item.course }}</dd><dt>Flagged</dt><dd>{{ item.kind | capitalize }}, by {{ item.flags }} learner{{ 's' if item.flags != 1 }}</dd></dl></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <p><a class="subtle bordered" href="{{ prefix }}/learn">{{ icon('learn', 17) }} Open Learn</a></p>
+</section>
 <section class="panel report-panel" aria-labelledby="levels">
   <h2 id="levels">Review by level</h2>
   <p>Current queue and median times for the last 7 days. Wait times start when a card enters that level.</p>

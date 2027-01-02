@@ -15,7 +15,7 @@ def test_tools_registered_and_no_prompts(tmp_path, ledger_dsn):
     mcp = build_mcp(s, _factory(ledger_dsn))
     tool_names = {t.name for t in anyio.run(mcp.list_tools)}
     assert {"list_concepts", "get_card", "resolve", "find_db_objects", "get_asset",
-            "start_objective", "append_entry", "set_status", "record_quiz_result",
+            "start_objective", "append_entry", "set_status",
             "list_objectives", "get_objective",
             "remember", "recall", "forget", "promote"} <= tool_names
     assert anyio.run(mcp.list_prompts) == []   # personas ship as skills, not connector prompts

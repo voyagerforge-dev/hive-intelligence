@@ -34,7 +34,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from hive.core.mcp import tool_annotations
 from hive.serve.retrieval import Corpus, register_retrieval
 
-from . import changes, courses, history
+from . import changes, courses, history, learning
 from .cards import Draft, parse_draft
 from .changes import Edit
 from .config import Settings
@@ -369,6 +369,75 @@ def register_courses(mcp: MCPServer, settings: Settings, store: Store, corpus: C
             return {"error": "Notes is temporarily unavailable."}
 
 
+def register_learning(mcp: MCPServer, store: Store, corpus: Corpus | None) -> None:
+    """The signed-in person's own study record, the same one the Learn pages show."""
+
+    def run(ctx: Context, work: Callable[..., dict]) -> dict:
+        user = _caller(ctx)[0]
+        try:
+            with store.scope(user) as conn:
+                return work(conn)
+        except ValueError as error:
+            return {"error": str(error)}
+        except psycopg.Error:
+            return {"error": "Hive is temporarily unavailable."}
+
+    @mcp.tool(annotations=_annotations("Learning Progress", read=True))
+    def get_learning_progress(ctx: Context, course: str | None = None) -> dict:
+        """The person's own progress: every published course with where to resume, or with
+        course (product/slug) its modules and lessons too. Nobody else's progress is visible."""
+        def work(conn) -> dict:
+            now = learning.clock()
+            if course is not None:
+                return learning.summary(conn, learning.published(conn, corpus, course), now,
+                                        detail=True)
+            found = learning.catalogue(conn, corpus)
+            return {"courses": [learning.summary(conn, each, now) for each in found.courses.values()],
+                    "being_updated": found.held}
+        return run(ctx, work)
+
+    @mcp.tool(annotations=_annotations("Due Practice", read=True))
+    def get_due_practice(course: str, ctx: Context, focus: str = "due") -> dict:
+        """Questions to ask now: focus "due" (due reviews, then new questions), "module:<id>" or
+        "lesson:<slug>". Paused questions are never returned. Give the prompt and choices first;
+        keep the answer and hints back until the person has tried."""
+        def work(conn) -> dict:
+            return learning.practice_items(conn, learning.published(conn, corpus, course), focus,
+                                           learning.clock())
+        return run(ctx, work)
+
+    @mcp.tool(annotations=_annotations("Record Practice Mark", read=False))
+    def record_practice_mark(course: str, question: str,
+                             result: Literal["first_try", "with_help", "missed"],
+                             ctx: Context) -> dict:
+        """Record how the person did on a question and schedule its next review. first_try:
+        right at once; with_help: right at once after a hint; missed: any wrong try. Send only
+        this result, never the words the person answered with."""
+        def work(conn) -> dict:
+            now = learning.clock()
+            due, done = learning.record_mark(conn, learning.published(conn, corpus, course),
+                                             question, result, now)
+            return {"next_due": due.isoformat(), "next_review": learning.until(due, now),
+                    "mastered": done}
+        return run(ctx, work)
+
+    @mcp.tool(annotations=_annotations("Record Lesson Progress", read=False))
+    def record_lesson_progress(course: str, ctx: Context, lesson: str | None = None,
+                               tour_stop: int | None = None) -> dict:
+        """Mark a lesson read, a tour stop visited, or both, after the person has been through
+        it."""
+        def work(conn) -> dict:
+            found = learning.published(conn, corpus, course)
+            if lesson is None and tour_stop is None:
+                raise ValueError("Name a lesson or a tour stop.")
+            if lesson is not None:
+                learning.set_lesson(conn, found, lesson, True)
+            if tour_stop is not None:
+                learning.visit(conn, found, tour_stop)
+            return learning.summary(conn, found, learning.clock())
+        return run(ctx, work)
+
+
 def build_mcp(settings: Settings, store: Store, corpus: Corpus | None = None,
               skills: SkillCatalog = BUILT_IN_SKILLS) -> MCPServer:
     """The connector: the review tools, and with a corpus the retrieval tools beside them."""
@@ -533,6 +602,7 @@ def build_mcp(settings: Settings, store: Store, corpus: Corpus | None = None,
 
     register_history(mcp, settings, store, corpus)
     register_courses(mcp, settings, store, corpus)
+    register_learning(mcp, store, corpus)
 
     async def refusal(ctx: Context, entries: list[Decision], *, batch: bool) -> dict | None:
         """The error that refuses these decisions, checked before a reviewer is asked anything.

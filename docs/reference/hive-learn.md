@@ -2,7 +2,7 @@
 
 A course is training made from reviewed shared cards: a guided tour, lessons at three depths and
 practice questions. `hive learn` checks courses in a corpus. [Hive App](#review-and-publication-in-hive-app)
-reviews and publishes them. No model takes part in either.
+reviews, publishes and [teaches](#study-in-hive-app) them. No model takes part in any of these.
 
 | Command | What it does |
 |---|---|
@@ -148,3 +148,58 @@ Publication writes only the files that a new version adds, changes or removes, u
 `files` and, when there are any, removed files in `removed`. An import script must delete those.
 With GitHub, publication fails when a file it would change differs in the repository from Hive App's
 current version.
+
+## Study in Hive App
+
+Hive App has a **Learn** section beside Knowledge and Ask. Each published course has five views:
+
+| View | Holds |
+|---|---|
+| Course | Overall progress, the button that starts or resumes the guided tour, and each module with its lessons |
+| Tour | The stops in order, with their lessons and an optional quick check. A visit is saved; the check is not scored |
+| Lessons | One lesson at three depths, its takeaway, a completion mark, the quotes it rests on and a button to flag a problem |
+| Practice | Rounds of up to six due and new questions, or one module or lesson, with hints, the quote after an answer and a flag button |
+| Progress | Lessons read, questions mastered and due by module, a JSON export and deletion of the learner's own record |
+
+Practice questions are graded on the server. A choice or exact question closes after two wrong
+tries. For an `explain` question the learner writes a private draft that is never sent, reads the
+model answer and says whether they had it.
+
+### Scheduling
+
+[FSRS](https://github.com/open-spaced-repetition/py-fsrs) with its default settings sets each
+question's next review from the result:
+
+| Result | Meaning | FSRS rating |
+|---|---|---|
+| `first_try` | Right at once, with no hint | Good |
+| `with_help` | Right at once after a hint | Hard |
+| `missed` | Any wrong try, or "Not yet" | Again |
+
+A question counts as **mastered** when FSRS moves it into its review state. A question whose text,
+answer or options change starts again. A paused question is never asked and never due.
+
+### Study tools
+
+The Hive App connector has four tools for the same record, so the
+[learn-a-topic](../../skills/learn-a-topic/SKILL.md) skill resumes what a person began on the web.
+
+| Tool | Purpose |
+|---|---|
+| `get_learning_progress(course?)` | The caller's own progress: every published course with where to resume, or one course with its modules and lessons |
+| `get_due_practice(course, focus?)` | The questions to ask now, with their answers, hints and quotes: `due`, `module:<id>` or `lesson:<slug>` |
+| `record_practice_mark(course, question, result)` | Schedule the next review from `first_try`, `with_help` or `missed`; takes no answer text |
+| `record_lesson_progress(course, lesson?, tour_stop?)` | Mark a lesson read or a tour stop visited |
+
+### Privacy
+
+Hive App stores each learner's marks, lessons read, tour position, current round and flags under
+their sign-in, and Postgres row-level security lets each person read and change only their own
+rows. Administrators cannot read another person's progress. No typed answer is stored. A reviewer
+sees on **Overview** which lesson or question learners flagged and how many did, never who. A flag
+goes when the learner withdraws it or the flagged text changes.
+
+Courses are read from the course history of Hive App, not from the corpus folder. After an upgrade,
+run `hive app init-db` again to add the learning tables, and give your backup role read access to
+them. A [backup](hive-app.md#backup-and-restore) holds every learner's progress, so treat it with
+the same care as the database.

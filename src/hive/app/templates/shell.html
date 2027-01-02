@@ -7,7 +7,7 @@
     <nav class="sections" aria-label="Sections">
       <p class="eyebrow">Workspace</p>
       {% for key, item in sections.items() %}
-      <a href="{% if current %}/projects/{{ current.slug }}{% endif %}/{{ key }}"{% if section == key %} aria-current="page"{% endif %}>{{ icon(key, 17) }} {{ item[0] }}</a>
+      <a href="{% if current %}/projects/{{ current.slug }}{% endif %}/{{ key }}"{% if section == key %} aria-current="page"{% endif %}>{{ icon(key, 17) }} {{ item[0] }}{% if key == 'learn' and learn_due %} <span class="nav-count">{{ learn_due }}<span class="visually-hidden"> reviews due</span></span>{% endif %}</a>
       {% endfor %}
     </nav>
     <nav class="projects" aria-label="Projects">

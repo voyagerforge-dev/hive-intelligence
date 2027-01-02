@@ -38,7 +38,7 @@ def initialize(dsn: str, runtime_role: str) -> None:
     role = sql.Identifier(runtime_role)
     with psycopg.connect(dsn, connect_timeout=3) as conn:
         for migration in ("schema.sql", "phase2.sql", "review.sql", "digest.sql", "app_pages.sql",
-                          "history.sql", "courses.sql"):
+                          "history.sql", "courses.sql", "learning.sql"):
             conn.execute(files("hive.app").joinpath(migration).read_text(encoding="utf-8"))
         # Catch direct or inherited ownership before granting access to a web login.
         row = conn.execute(
@@ -58,6 +58,9 @@ def initialize(dsn: str, runtime_role: str) -> None:
             "GRANT SELECT, INSERT ON hive_app.cards TO {}",
             "GRANT SELECT, INSERT ON hive_app.card_versions, hive_app.change_edits TO {}",
             "GRANT SELECT, INSERT ON hive_app.course_versions, hive_app.course_drafts TO {}",
+            ("GRANT SELECT, INSERT, UPDATE, DELETE ON hive_app.learning_marks, "
+             "hive_app.learning_lessons, hive_app.learning_tours, hive_app.learning_rounds, "
+             "hive_app.learning_flags TO {}"),
             "GRANT INSERT ON hive_app.card_words, hive_app.retirement_requests TO {}",
             "GRANT SELECT, INSERT, DELETE ON hive_app.sessions TO {}",
             "GRANT SELECT, INSERT, UPDATE, DELETE ON hive_app.seen_people TO {}",
