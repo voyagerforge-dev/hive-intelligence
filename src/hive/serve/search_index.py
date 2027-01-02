@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 # In the file's header, so that a build never overwrites a file that is something else.
 APPLICATION_ID = 0x68697665  # "hive"
-FORMAT = "1"
+FORMAT = "2"
 DB_GROUP = 0
 # The entry count of a record version that no context of the build searched.
 NOT_INDEXED = -1
@@ -64,6 +64,8 @@ CREATE VIRTUAL TABLE card_body USING fts5 (body, content='', tokenize='ascii');
 CREATE VIRTUAL TABLE card_term USING fts5vocab (card_body, 'instance');
 CREATE TABLE card_ident (token TEXT NOT NULL, doc INTEGER NOT NULL,
                          PRIMARY KEY (token, doc)) WITHOUT ROWID;
+
+CREATE TABLE unreadable (client TEXT, id TEXT NOT NULL, reason TEXT NOT NULL);
 
 CREATE TABLE root (key TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE version (grp INTEGER PRIMARY KEY, root TEXT NOT NULL, kind TEXT NOT NULL,
@@ -268,6 +270,9 @@ class _Generation:
                 "FROM version ORDER BY grp"):
             self.versions[key].append(
                 _Version(kind, record, version, {"extracted": extracted}, grp, entries))
+        self.unreadable = [
+            resolver.UnreadableCard(card_id, client, reason) for client, card_id, reason
+            in self.conn.execute("SELECT client, id, reason FROM unreadable ORDER BY rowid")]
         self.db_entries = int(meta["db_entries"])
         self.verdicts: dict[Hashable, _Verdict] = {}
         self._hashes: dict[Path, tuple[tuple[int, int], bytes]] = {}
@@ -324,6 +329,7 @@ class _Generation:
 
         self.require(("cards", str(concepts_dir), str(clients)),
                      resolver._tree_fingerprint(concepts_dir, clients_dir), check)
+        resolver.note_unreadable(concepts_dir, clients_dir, self.unreadable)
 
     def card_rows(self) -> list[tuple[int, str | None, int, dict]]:
         if self._cards is None:

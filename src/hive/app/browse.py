@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
-from hive.core.corpus import split_card
+from hive.core.corpus import UNREADABLE, split_card
 from hive.gen.links import extract_typed_links
 from hive.gen.records import DOC, RecordError, parse_id
 from hive.serve import assets, dbobjects, records, resolver, tools
@@ -130,7 +130,10 @@ def card(corpus: Corpus, card_id: str, client: str | None) -> dict | None:
     row = rows.get(card_id)
     # The body and the fields below only: the front matter also names who filed a note, which
     # the app shows nowhere without the contributor setting.
-    fm, body = split_card(path.read_text(encoding="utf-8"))
+    try:
+        fm, body = split_card(path.read_text(encoding="utf-8"))
+    except UNREADABLE:
+        return None
     if row is None:
         # A database object is read on demand and has no row of its own. Nothing else without
         # a row is a card: an index page, a log or a stray file under a client folder.

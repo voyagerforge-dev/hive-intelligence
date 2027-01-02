@@ -28,9 +28,7 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-import yaml
-
-from hive.core.corpus import BULK_TABLE_ROWS
+from hive.core.corpus import BULK_TABLE_ROWS, UNREADABLE
 from hive.gen.exact_index import (
     ExactIdentifierIndex,
     extract_exact_identifiers,
@@ -631,7 +629,7 @@ def _resolve_card_scope(
         return None
     try:
         frontmatter = parse_frontmatter(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, *UNREADABLE):
         return None
     cited_records = cited_record_ids(frontmatter)
     if not cited_records:

@@ -2,22 +2,32 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import threading
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import MappingProxyType
 from typing import NamedTuple
 
-from hive.core.corpus import CLIENT_SCOPED_TYPES, client_card_type, split_card, within
+from hive.core.corpus import (
+    CLIENT_SCOPED_TYPES,
+    UNREADABLE,
+    client_card_type,
+    split_card,
+    unreadable_reason,
+    within,
+)
 from hive.gen.exact_index import ExactIdentifierIndex, extract_exact_identifiers
 from hive.gen.links import LINK_KIND_SET, extract_link_targets, extract_typed_links
 from hive.gen.records import RECORD, parse_id
 from hive.gen.records import TEXT as RECORD_TEXT
 from hive.serve import lifecycle
 from hive.serve.ranking import STOPWORDS, tokenize
+
+logger = logging.getLogger(__name__)
 
 _CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 
@@ -37,9 +47,20 @@ def parse_frontmatter(text: str) -> dict:
     return split_card(text)[0]
 
 
+def readable_header(path: Path) -> dict | None:
+    """The frontmatter of the card at `path`, or None when it cannot be read."""
+    try:
+        return parse_frontmatter(path.read_text())
+    except UNREADABLE:
+        return None
+
+
 def _budget_chars(card_text: str) -> int:
     """Character count applied to ``max_chars``, excluding ``links[].source`` provenance quotes."""
-    links = parse_frontmatter(card_text).get("links")
+    try:
+        links = parse_frontmatter(card_text).get("links")
+    except UNREADABLE:
+        return len(card_text)
     if not isinstance(links, list):
         return len(card_text)
     return len(card_text) - sum(
@@ -297,9 +318,64 @@ def card_files(concepts_dir, clients_dir=None) -> Iterator[CardFile]:
             yield CardFile(p, "clients/" + rel.as_posix(), rel.parts[0], kind)
 
 
+class UnreadableCard(NamedTuple):
+    """A card that the lean index holds no row for, because its header cannot be read."""
+    id: str
+    client: str | None
+    reason: str
+
+
+def log_unreadable(card: UnreadableCard) -> None:
+    logger.warning("card %s is left out of search, because its header cannot be read: %s",
+                   card.id, card.reason)
+
+
+# {the concepts or clients folder: {card id: reason}}, as its cards were last read. The health
+# answer reads this alone, so that it never waits for a corpus to be parsed.
+_UNREADABLE_CARDS: dict[str, dict[str, str]] = {}
+# The index in memory and the prebuilt one each note cards under a lock of their own.
+_UNREADABLE_LOCK = threading.Lock()
+
+
+def note_unreadable(concepts_dir, clients_dir, found: Iterable[UnreadableCard]) -> None:
+    """Keep the cards that a read of these folders left out. One is logged when it is new: both
+    doors read the shared cards, and each read would otherwise name it again."""
+    found = list(found)
+    clients = clients_base(clients_dir)
+    trees = [(str(Path(concepts_dir)), [card for card in found if card.client is None])]
+    if clients is not None:
+        trees.append((str(clients), [card for card in found if card.client is not None]))
+    new: list[UnreadableCard] = []
+    with _UNREADABLE_LOCK:
+        for tree, cards in trees:
+            before = _UNREADABLE_CARDS.get(tree, {})
+            _UNREADABLE_CARDS[tree] = {card.id: card.reason for card in cards}
+            new += [card for card in cards if before.get(card.id) != card.reason]
+    for card in new:
+        log_unreadable(card)
+
+
+def unreadable_cards(concepts_dir, clients_dir=None) -> tuple[list[str], int]:
+    """(ids of the shared cards, number of client cards) that the last read left out."""
+    clients = clients_base(clients_dir)
+    with _UNREADABLE_LOCK:
+        return (sorted(_UNREADABLE_CARDS.get(str(Path(concepts_dir)), {})),
+                0 if clients is None else len(_UNREADABLE_CARDS.get(str(clients), {})))
+
+
+def _unsearchable(fm: dict) -> str | None:
+    """Which value ranking cannot use, or None. One such value would stop the search of every card."""
+    for name in ("title", "description"):
+        if not isinstance(fm.get(name), str | None):
+            return f"{name} is not text"
+    return None if isinstance(fm.get("tags") or [], list | str | dict) else "tags is not a list"
+
+
 def card_row(card: CardFile, text: str) -> tuple[dict, list[str], frozenset[str]]:
     """A card's metadata row, its body terms in reading order and its exact identifiers."""
     fm, body = split_card(text)
+    if (flaw := _unsearchable(fm)) is not None:
+        raise ValueError(flaw)
     # An id without "clients/" in front is the default title of a client card.
     title = fm.get("title", card.id if card.client is None else card.id.removeprefix("clients/"))
     row = {"id": card.id, "title": title,
@@ -328,11 +404,24 @@ def card_row(card: CardFile, text: str) -> tuple[dict, list[str], frozenset[str]
     return row, tokenize(body), _card_exact_ids(fm, body)
 
 
+def read_row(card: CardFile) -> tuple[dict, list[str], frozenset[str]] | UnreadableCard:
+    """What `card_row` makes of the file, or why it cannot be read."""
+    try:
+        return card_row(card, card.path.read_text())
+    except UNREADABLE as error:
+        return UnreadableCard(card.id, card.client, unreadable_reason(error))
+
+
 def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
     out: list[dict] = []
+    unreadable: list[UnreadableCard] = []
     exact = ExactIdentifierIndex()
     for card in card_files(concepts_dir, clients_dir):
-        row, body_tokens, identifiers = card_row(card, card.path.read_text())
+        read = read_row(card)
+        if isinstance(read, UnreadableCard):
+            unreadable.append(read)
+            continue
+        row, body_tokens, identifiers = read
         body_counts = Counter(body_tokens)
         exact.add(card.id, identifiers)
         out.append({**row,
@@ -340,6 +429,7 @@ def _load_index_uncached(concepts_dir, clients_dir=None) -> list[dict]:
                     "_body_tf": MappingProxyType(body_counts),
                     "_body_len": len(body_tokens),
                     "_exact_index": exact})
+    note_unreadable(concepts_dir, clients_dir, unreadable)
     return out
 
 
@@ -347,14 +437,19 @@ def corrections_by_target(index: list[dict]) -> dict[str, list[str]]:
     """concept id -> active correction ids (type==correction, status==approved)."""
     out: dict[str, list[str]] = {}
     for c in index:
-        if c.get("type") == "correction" and c.get("status") == "approved" and c.get("corrects"):
-            out.setdefault(c["corrects"], []).append(c["id"])
+        target = c.get("corrects")
+        if (c.get("type") == "correction" and c.get("status") == "approved"
+                and isinstance(target, str) and target):
+            out.setdefault(target, []).append(c["id"])
     return out
 
 
 def get_card(concepts_dir, card_id: str, clients_dir=None) -> str | None:
     p = card_path(concepts_dir, card_id, clients_dir)
-    return p.read_text() if p is not None else None
+    try:
+        return p.read_text() if p is not None else None
+    except FileNotFoundError:  # removed since `card_path` found it
+        return None
 
 
 def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
@@ -364,8 +459,9 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
     """Load `ids` with the cards they link to and their corrections.
 
     A link to a replaced or retired card is not followed; one asked for by id is returned, and
-    the bundle says what replaced it. `index` is the rows of every card, read from the folders
-    when absent.
+    the bundle says what replaced it. A link to a card whose header cannot be read is not followed
+    either, and one asked for by id is returned without what it links to. `index` is the rows of
+    every card, read from the folders when absent.
     """
     day = lifecycle.today()
 
@@ -374,7 +470,7 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
 
     def cfm(cid):
         p = cpath(cid)
-        return parse_frontmatter(p.read_text()) if p is not None else {}
+        return (readable_header(p) if p is not None else None) or {}
 
     def in_scope(cid):
         cl = client_of_id(cid)
@@ -404,7 +500,9 @@ def resolve(concepts_dir, ids: list[str], *, depth: int = 1, max_cards: int = 8,
                     rp = cpath(rid)
                     if rp is None:  # tolerate broken links
                         continue
-                    rfm = parse_frontmatter(rp.read_text())
+                    rfm = readable_header(rp)
+                    if rfm is None:  # nothing says which regime it is for or whether it has ended
+                        continue
                     if parent_regime and rfm.get("regime") and parent_regime != rfm.get("regime"):
                         continue  # cross-regime auto-expansion guard (do NOT mark seen)
                     rcl = client_of_id(rid)

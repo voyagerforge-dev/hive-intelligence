@@ -6,12 +6,11 @@ from datetime import UTC, datetime, time, timedelta
 from difflib import unified_diff
 from typing import Any
 
-import yaml
 from psycopg import Connection, Cursor
 from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 
-from hive.core.corpus import split_card
+from hive.core.corpus import UNREADABLE, split_card
 from hive.serve.resolver import client_of_id
 
 from .db import Identity, Store
@@ -105,7 +104,7 @@ def recorded(conn: Connection[DictRow], card_id: str) -> bool:
 def _title(content: str | None) -> str | None:
     try:
         title = split_card(content or "")[0].get("title")
-    except yaml.YAMLError:
+    except UNREADABLE:
         return None
     return title if isinstance(title, str) else None
 

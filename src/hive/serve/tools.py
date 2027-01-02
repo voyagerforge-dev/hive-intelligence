@@ -36,6 +36,7 @@ from hive.serve.resolver import (
     load_index,
     out_of_client_scope,
     parse_frontmatter,
+    readable_header,
     resolve,
 )
 from hive.serve.search_index import SearchIndex, load_cards
@@ -223,7 +224,7 @@ def list_cards(concepts_dir, clients_dir=None, *, client: str | None = None,
     for cid in ids[:limit]:
         card = rows.get(cid)
         if card is None:
-            fm = parse_frontmatter(objects[cid].read_text())
+            fm = readable_header(objects[cid]) or {}
             card = {**fm, **browse_metadata(fm), "id": cid, "type": "dbobject", "client": None}
         page.append({"id": cid, "title": card.get("title", cid), "type": card["type"],
                      "client": client, "product": card.get("product"), "status": card.get("status"),
@@ -246,9 +247,27 @@ def get_card_text(
     records_dir=None,
     prebuilt: SearchIndex | None = None,
 ) -> str:
+    text = find_card_text(concepts_dir, card_id, clients_dir, assets_dir=assets_dir,
+                          records_dir=records_dir, prebuilt=prebuilt)
+    return no_card(card_id) if text is None else text
+
+
+def find_card_text(
+    concepts_dir,
+    card_id: str,
+    clients_dir=None,
+    *,
+    assets_dir=None,
+    records_dir=None,
+    prebuilt: SearchIndex | None = None,
+) -> str | None:
+    """The card's text with its notices, or None when there is no such card.
+
+    One read decides both, so a card whose file goes away meanwhile is either given or not there.
+    """
     text = get_card(concepts_dir, card_id, clients_dir)
     if text is None:
-        return no_card(card_id)
+        return None
     card_client = client_of_id(card_id)
     want_assets = bool(assets_dir)
     want_records = bool(records_dir or (card_client is not None and clients_dir))
@@ -263,7 +282,7 @@ def get_card_text(
         try:
             index = load_cards(concepts_dir, clients_dir, prebuilt)
             notices.append(ended_notice(frontmatter, index, card_id, day))
-        except Exception:  # a broken card elsewhere must not cost the caller this card's text
+        except Exception:  # a corpus that cannot be read must not cost the caller this card's text
             logger.warning("could not look up what replaced card %r", card_id, exc_info=True)
     if want_assets:
         try:

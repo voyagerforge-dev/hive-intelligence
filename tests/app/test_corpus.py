@@ -239,6 +239,19 @@ def shown(client, path):
     return reply.text
 
 
+def test_a_card_that_cannot_be_read_costs_no_other_card_its_page(app, corpus):
+    """One broken header made Knowledge, Ask and each card's page fail."""
+    browser = signed_in(app, "team-alpha")
+    broken = corpus / "concepts/widget/torn.md"
+    note(broken, "title: Torn card: no quotes\n", "Invented calibration text.")
+    try:
+        for path in ("/knowledge", "/ask?q=calibration", "/knowledge/card?id=widget/calibration-routine"):
+            assert "Widget Calibration Routine" in shown(browser, path), path
+        assert browser.get("/knowledge/card?id=widget/torn").status_code == 404
+    finally:
+        broken.unlink()
+
+
 def test_pages_list_and_show_the_persons_own_knowledge(app):
     browser = signed_in(app, "team-alpha")
     listing = shown(browser, "/knowledge")

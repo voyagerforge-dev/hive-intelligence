@@ -5,11 +5,10 @@ from collections.abc import Collection, Hashable, Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
 from psycopg import Connection
 from psycopg.rows import DictRow
 
-from hive.core.corpus import client_card_type, split_card
+from hive.core.corpus import UNREADABLE, client_card_type, split_card
 from hive.gen.scripts import corrections_lint, memory_lint
 from hive.serve.resolver import card_path, client_of_id
 from hive.serve.retrieval import Corpus
@@ -57,7 +56,7 @@ class Served:
         if kind is None:
             try:
                 kind = split_card(path.read_text(encoding="utf-8"))[0].get("type", "concept")
-            except (yaml.YAMLError, UnicodeDecodeError):
+            except UNREADABLE:
                 kind = "concept"
         return {"type": kind, "client": client}
 
@@ -68,12 +67,9 @@ def _listed(value: object, item: type) -> bool:
             or isinstance(value, list) and all(isinstance(entry, item) for entry in value))
 
 
-def _usable(card_id: str, header: object) -> bool:
+def _usable(card_id: str, header: dict) -> bool:
     """Whether the lints can read this header: one value they cannot use stops their whole run."""
-    if header is None:
-        return True
-    if not isinstance(header, dict) or not all(_listed(header.get(field), str)
-                                               for field in ("related", "supersedes")):
+    if not all(_listed(header.get(field), str) for field in ("related", "supersedes")):
         return False
     # Only the memory lint reads these: it puts tags in sets, and looks up client and product.
     return client_of_id(card_id) is None or (
@@ -88,12 +84,9 @@ def _write(root: Path, cards: Mapping[str, str | None]) -> set[str]:
         if content is None:
             continue
         try:
-            # Both lints read a header this way.
-            parts = content.split("---", 2)
-            header = yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
-            if not _usable(card_id, header):
+            if not _usable(card_id, split_card(content)[0]):
                 raise ValueError
-        except (yaml.YAMLError, ValueError):
+        except UNREADABLE:
             unreadable.add(card_id)
             continue
         path = root / corpus_path(card_id)

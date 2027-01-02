@@ -82,10 +82,12 @@ def changed_path_prefix(clients_dir) -> str:
 
 def score_tree(clients_dir, concepts_dir, llm):
     """(blocking, review) id-pairs for same-client memory conflicts in a checked-out tree."""
+    # Read first: the lint only reports a memory that it cannot read, and the gate must not answer
+    # success when such a memory leaves no pair to score.
+    memories = memory_lint._memories(str(clients_dir))
     _errors, candidates = memory_lint.lint(clients_dir, concepts_dir)
     if not candidates:
         return [], []
-    memories = memory_lint._memories(str(clients_dir))
     return memory_conflict_score.gate(candidates, memories, llm)
 
 

@@ -191,7 +191,9 @@ per-card or per-user access counts.
 ### Never alert on `/healthz` alone
 
 `/healthz` checks process liveness only; an empty or detached corpus mount still returns
-`{"ok":true}`. Alert on both corpus gauges using `or vector(0)` so a vanishing series still fires:
+`{"ok":true}`. When a card's header cannot be read, the answer stays status `200` and
+[names the card](../reference/hive-serve.md#cards-that-cannot-be-read), which search leaves out.
+Alert on both corpus gauges using `or vector(0)` so a vanishing series still fires:
 
 ```yaml
 - alert: HiveServeCorpusEmpty

@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from hive.gen.scripts import memory_lint
 from hive.gen.scripts import pr_conflict_gate as pcg
@@ -93,6 +94,15 @@ def test_score_tree_clears_on_low_prob(tmp_path):
     concepts, clients = _tree(tmp_path)
     blocking, review = pcg.score_tree(clients, concepts, FakeLLM(0.1))
     assert not blocking and not review
+
+
+def test_score_tree_refuses_a_memory_it_cannot_read_even_with_nothing_to_score(tmp_path):
+    """The lint goes on past such a memory. The gate must not: it would report success for a
+    change that nobody could score."""
+    concepts, clients = _tree(tmp_path)
+    (clients / "alpha/memory/m1.md").write_text("---\ntitle: [\n---\n\nm1 note\n")
+    with pytest.raises(yaml.YAMLError):
+        pcg.score_tree(clients, concepts, FakeLLM(0.1))
 
 
 def _run_gate(*args: str, cwd, gateway: bool = False) -> subprocess.CompletedProcess:
