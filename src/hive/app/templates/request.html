@@ -25,7 +25,7 @@
   {% if item.help %}<small>{{ item.help }}</small>{% endif %}
   {% if item.source and not item.given %}<small>From {{ item.source }}</small>{% endif %}
   {% if shown_name %}<input type="hidden" name="{{ shown_name }}" value="{{ item.value }}">{% endif %}
-  {% if item.given and given_name %}<input type="hidden" name="{{ 'emptied' if item.emptied else 'given' }}" value="{{ given_name }}">{% endif %}
+  {% if item.given and given_name %}<input type="hidden" name="given" value="{{ given_name }}">{% endif %}
 </div>
 {% endmacro %}
 {% block content %}

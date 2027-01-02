@@ -56,7 +56,7 @@ class Row:
     origin: int | None
     """Which row of the recipe this one started as; None for a row a person added."""
     cells: dict[str, str] = field(default_factory=dict)
-    """The cells a person filled in. The others take their defaults."""
+    """The cells a person filled in, including "" for one they cleared. The others take their defaults."""
 
 
 @dataclass
@@ -83,11 +83,7 @@ class Inputs:
             built = []
             for row in rows:
                 cells = dict(preset[row.origin]) if row.origin is not None and row.origin < len(preset) else {}
-                for column, typed in row.cells.items():
-                    if typed == "":
-                        cells.pop(column, None)
-                    else:
-                        cells[column] = typed
+                cells.update(row.cells)
                 built.append(cells)
             out[name] = built
         return out
@@ -116,9 +112,8 @@ def _counters_of(described: Mapping) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _rows(form: FormData, entry: Mapping, preset: list[dict], given: set[str]) -> list[Row]:
+def _rows(form: FormData, entry: Mapping, given: set[str]) -> list[Row]:
     table = entry["id"]
-    emptied = set(map(str, form.getlist("emptied")))
     count = _text(form, f"rows.{table}")
     rows = []
     for position in range(min(int(count), MAX_ROWS) if count.isdigit() else 0):
@@ -130,17 +125,8 @@ def _rows(form: FormData, entry: Mapping, preset: list[dict], given: set[str]) -
                 continue
             typed = _typed(form, key, column["kind"])
             path = f"{table}.{position}.{column['id']}"
-            if typed != _text(form, f"shownrow.{path}"):
+            if path in given or typed != _text(form, f"shownrow.{path}"):
                 row.cells[column["id"]] = typed
-            elif path in emptied:
-                row.cells[column["id"]] = ""
-            elif path in given:
-                row.cells[column["id"]] = typed
-            # Emptying a cell the recipe never filled changes nothing, so the cell keeps its default.
-            if row.cells.get(column["id"]) == "" and (
-                    row.origin is None or row.origin >= len(preset)
-                    or preset[row.origin].get(column["id"]) in (None, "")):
-                del row.cells[column["id"]]
         rows.append(row)
     return rows
 
@@ -153,7 +139,6 @@ def read_inputs(form: FormData, folder: Folder, recipe_id: str, variant: str) ->
     they are for a caller of the tool who leaves them out.
     """
     environments = folder.environments
-    recipe = folder.recipe(recipe_id)
     environment = _text(form, "environment") or environments.default
     described = describe(folder, recipe_id, variant, environment)
     view = _text(form, "view")
@@ -165,7 +150,7 @@ def read_inputs(form: FormData, folder: Folder, recipe_id: str, variant: str) ->
     for entry in described["fields"]:
         name = entry["id"]
         if entry["kind"] == "table":
-            parsed[name] = _rows(form, entry, _preset(recipe, name), given)
+            parsed[name] = _rows(form, entry, given)
             if name in given or any(row.cells for row in parsed[name]):
                 inputs.tables[name] = parsed[name]
         elif "setting" in entry:
@@ -208,8 +193,8 @@ def read_inputs(form: FormData, folder: Folder, recipe_id: str, variant: str) ->
                 inputs.counters[prefix] = typed
         # A new id typed by hand was sent too, so it is given up for the next one.
         for entry in described["fields"]:
-            if "counter" in entry:
-                inputs.given.pop(entry["id"], None)
+            if "counter" in entry and inputs.given.get(entry["id"]):
+                del inputs.given[entry["id"]]
             for column in entry.get("columns", []):
                 if "counter" in column:
                     for row in inputs.tables.get(entry["id"], []):
@@ -252,12 +237,12 @@ def _options(entry: Mapping, value: str) -> list[dict]:
     return options
 
 
-def _control(entry: Mapping, typed: str | None, computed: Any, *, emptied: bool = False) -> dict:
-    value = _echo(typed) if typed is not None and not emptied else _shown(computed)
+def _control(entry: Mapping, typed: str | None, computed: Any) -> dict:
+    value = _echo(typed) if typed is not None else _shown(computed)
     source = entry.get("from", "")
     out = {"id": entry["id"], "label": entry["label"], "kind": entry["kind"], "value": value,
            "required": entry["required"], "help": entry.get("help", ""), "given": typed is not None,
-           "emptied": emptied, "source": source if source in COMPUTED_FROM else "",
+           "source": source if source in COMPUTED_FROM else "",
            "lines": entry["kind"] == "list" or "\n" in value}
     if entry.get("options"):
         out["options"] = _options(entry, value)
@@ -280,11 +265,10 @@ def form_view(folder: Folder, recipe: Mapping, described: Mapping, inputs: Input
             rows = []
             for position, row in enumerate(typed_rows):
                 values = held[position] if position < len(held) else {}
-                cells = []
-                for column in entry["columns"]:
-                    typed, sent = row.cells.get(column["id"]), values.get(column["id"])
-                    cells.append(_control(column, typed, sent,
-                                          emptied=typed == "" and sent not in (None, "")))
+                cells = [
+                    _control(column, row.cells.get(column["id"]), values.get(column["id"]))
+                    for column in entry["columns"]
+                ]
                 rows.append({"origin": row.origin, "cells": cells})
             tables.append({"id": name, "label": entry["label"], "help": entry.get("help", ""),
                            "rows": rows, "given": name in inputs.tables})

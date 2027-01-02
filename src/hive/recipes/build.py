@@ -45,6 +45,7 @@ _FROM = {"sample": "a test value of the environment", "setting": "a setting you 
          "default": "the recipe"}
 # The sources whose value is worked out anew, so that it can differ from one build to the next.
 COMPUTED_FROM = (_FROM["sample"], _FROM["counter"], _FROM["now"])
+_MISSING = object()
 
 
 def _counter(value: Any, prefix: str) -> int | None:
@@ -124,12 +125,14 @@ def _env_context(env: Environment) -> dict:
             "production": env.production, "data": dict(env.data), "samples": dict(env.samples)}
 
 
-def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime, ids: _Ids) -> list[dict]:
-    rows = given if given is not None else field.get("rows") or []
+def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime,
+          ids: _Ids) -> tuple[list[dict], list[set[str]]]:
+    rows = ([] if given in (None, "") else given) if given is not _MISSING else (field.get("rows") or [])
     if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
         raise RecipeError(f"{field['id']} is a list of rows, each a mapping of column to value")
     known = {column["id"] for column in field["columns"]}
     out: list[dict] = []
+    given_cells: list[set[str]] = []
     for position, row in enumerate(rows):
         if unknown := set(row) - known:
             raise RecipeError(f"{field['id']}: no such column: {', '.join(sorted(map(str, unknown)))}. "
@@ -137,7 +140,8 @@ def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime, ids: _Ids) 
         cells: dict[str, Any] = {}
         for column in field["columns"]:
             name = column["id"]
-            if not is_empty(row.get(name)):
+            # A key present with "" or None clears the column; only an omitted key takes its default.
+            if name in row:
                 value = row[name]
             elif column.get("new_id") and (not column.get("new_id_when")
                                            or evaluate(column["new_id_when"], dict(scope, row=cells))):
@@ -151,7 +155,8 @@ def _rows(field: Mapping, given: Any, scope: Mapping, now: datetime, ids: _Ids) 
                 value = column.get("default")
             cells[name] = coerce(column["kind"], value)
         out.append(cells)
-    return out
+        given_cells.append(set(row))
+    return out, given_cells
 
 
 def _typed(field: Mapping, value: Any) -> Any:
@@ -163,6 +168,7 @@ def _typed(field: Mapping, value: Any) -> Any:
 class _Values:
     values: dict[str, Any]
     sources: dict[str, str]
+    row_given: dict[str, list[set[str]]]
     ids: _Ids
 
 
@@ -176,6 +182,7 @@ def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, set
     ids = _Ids(counters)
     values: dict[str, Any] = {}
     sources: dict[str, str] = {}
+    row_given: dict[str, list[set[str]]] = {}
     # Table rows take their ids first, so that a single new id of the same prefix follows them.
     for field in sorted(fields, key=lambda f: f["kind"] != "table"):
         name = field["id"]
@@ -183,10 +190,11 @@ def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, set
             sources[name] = "fixed"
         elif field["kind"] == "table":
             # A column may read the tables before its own.
-            values[name] = _rows(field, given.get(name), dict(extra, **values), now, ids)
+            values[name], row_given[name] = _rows(field, given.get(name, _MISSING), dict(extra, **values), now, ids)
             sources[name] = "given" if name in given else "default"
         elif name in given:
-            values[name], sources[name] = given[name], "given"
+            # Normalize None to "" so default_expr on other fields reads cleared null and "" alike.
+            values[name], sources[name] = ("" if given[name] is None else given[name]), "given"
         else:
             values[name], sources[name] = _default(field, variant, env, settings, now, ids)
     # A computed default reads the other values, given ones included.
@@ -196,12 +204,14 @@ def _values(recipe: Mapping, variant: str, env: Environment, given: Mapping, set
             scope = {**extra, **{f["id"]: _typed(f, values.get(f["id"])) for f in fields}, **fixed}
             values[name] = evaluate(field["default_expr"],
                                     dict(scope, default=_typed(field, values.get(name))))
-    return _Values(values, sources, ids)
+    return _Values(values, sources, row_given, ids)
 
 
 def _probes(field: Mapping, value: Any) -> list[Any]:
     """Other values of a field, to learn whether the field reaches a request."""
     kind = field["kind"]
+    if kind == "table":
+        return [[{c["id"]: probe[0] for c in field["columns"] if (probe := _probes(c, None))}]]
     if kind == "select":
         return [option["value"] for option in field.get("options") or [] if str(option["value"]) != str(value)]
     if kind == "boolean":
@@ -444,15 +454,17 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
     # Missing values: only a field that reaches a request can stop it.
     before = _shape(chain)
     missing = [field for field in fields_of(recipe, variant)
-               if field.get("required") and field["kind"] not in ("table", "boolean")
-               and held.sources[field["id"]] != "fixed" and is_empty(ctx[field["id"]])
+               if field.get("required") and field["kind"] != "boolean"
+               and held.sources[field["id"]] != "fixed"
+               and (held.sources[field["id"]] == "given" and not held.values[field["id"]]
+                    if field["kind"] == "table" else is_empty(ctx[field["id"]]))
                and _reaches(recipe, variant, field, held.values, steps, extra, before)]
     checks: list[dict] = []
 
     def add(kind: str, text: str, step: int | None = None, **more: Any) -> None:
         checks.append({"kind": kind, "text": text, "step": step, **more})
 
-    for field in [f for f in missing if f.get("setting")]:
+    for field in [f for f in missing if held.sources[f["id"]] == "setting"]:
         add("stop", f"Give the setting {field['setting']} ({field['label']}) for {env.label}. "
                     f"Each environment has its own value.", field=field["id"])
     unnumbered: dict[str, list[str]] = {}
@@ -472,8 +484,10 @@ def build(folder: Folder, recipe_id: str, variant: str, environment: str = "", *
         if field["kind"] != "table":
             continue
         for position, row in enumerate(held.values[field["id"]], 1):
+            explicit = held.row_given[field["id"]][position - 1]
             gaps = [f"{c['label']} ({c['id']})"
-                    + (f" or the counter {c['new_id']['prefix']}" if c.get("new_id") else "")
+                    + (f" or the counter {c['new_id']['prefix']}"
+                       if c.get("new_id") and c["id"] not in explicit else "")
                     for c in field["columns"] if is_empty(row.get(c["id"]))
                     and (c.get("required") or (c.get("required_when")
                                                and evaluate(c["required_when"], dict(extra, row=row))))]

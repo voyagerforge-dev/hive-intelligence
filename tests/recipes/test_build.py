@@ -306,3 +306,152 @@ def test_a_key_the_environment_does_not_hold_is_empty_even_when_a_dict_has_such_
            '{id: note, label: Note, kind: text, default_expr: "(env.data[\'items\'] or [])|join(\',\')"}')
     result = shipment(load(folder_copy), environment="sandbox-QA")
     assert "Note" not in json.loads(result["requests"][0]["body"])
+
+
+def _cartons_with_expiry(folder_copy):
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "      - {id: serial, label: Serial number, kind: text}\n",
+        '      - {id: expiry_date, label: Expiry date, kind: date, default: "2031-12-31"}\n'
+        '      - {id: packed_at, label: Packed at, kind: text, now: 30}\n'
+        '      - {id: note_col, label: Note, kind: text, default_expr: "\'for \' ~ row.item_id"}\n'
+        "      - {id: tag_id, label: Tag id, kind: text, new_id: {prefix: TAG, digits: 4}}\n"
+        '      - {id: lot, label: Lot, kind: text, default: "LOT-1", required_when: "row.serial"}\n'
+        "      - {id: serial, label: Serial number, kind: text}\n",
+    )
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        "      SerialNumber: ${row.serial}",
+        "      ExpiryDate: ${row.expiry_date}\n      PackedAt: ${row.packed_at}\n"
+        "      Note: ${row.note_col}\n      TagId: ${row.tag_id}\n"
+        "      Lot: ${row.lot}\n      SerialNumber: ${row.serial}",
+    )
+    return load(folder_copy)
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_clearing_an_optional_pre_filled_value_keeps_it_empty(folder_copy, empty):
+    """Intent: a deliberately empty optional value stays empty instead of refilling its default."""
+    folder = _cartons_with_expiry(folder_copy)
+    # Omitting optional pre-filled fields keeps their defaults.
+    baseline = build(folder, "cartons", "loose", counters={"CTN": 7, "TAG": 3}, now=NOW)
+    assert json.loads(baseline["requests"][0]["body"]) == {
+        "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 1,
+        "ExpiryDate": "2031-12-31", "PackedAt": "2030-03-01T08:30:00Z",
+        "Note": "for SAMPLE-WIDGET", "TagId": "TAG0003", "Lot": "LOT-1"}
+    assert baseline["next_counters"] == {"CTN": 8, "TAG": 4}
+
+    # Clearing optional table columns (default, now, default_expr, new_id) omits them without taking a counter.
+    cleared_row = build(
+        folder, "cartons", "loose", counters={"CTN": 7, "TAG": 3},
+        values={"cartons": [{"expiry_date": empty, "packed_at": empty, "note_col": empty,
+                             "tag_id": empty, "lot": empty}]},
+        now=NOW,
+    )
+    assert not cleared_row["blocked"]
+    assert json.loads(cleared_row["requests"][0]["body"]) == {
+        "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 1}
+    assert cleared_row["next_counters"] == {"CTN": 8}
+
+    # Clearing an optional pre-filled scalar field omits it.
+    cleared_scalar = shipment(folder, values={"expected_at": empty})
+    assert not cleared_scalar["blocked"]
+    assert "ExpectedAt" not in json.loads(cleared_scalar["requests"][0]["body"])
+
+    # Clearing an optional table itself yields zero rows instead of refilling its preset rows.
+    for empty_table in (empty, []):
+        cleared_table = build(folder, "cartons", "loose", counters={"CTN": 7},
+                              values={"cartons": empty_table}, now=NOW)
+        assert not cleared_table["blocked"] and cleared_table["requests"] == []
+
+
+@pytest.mark.parametrize("empty", ["", None])
+@pytest.mark.parametrize(("column", "expected_stop"), [
+    ("item_id", "Cartons, row 1: give Item (item_id)."),
+    ("quantity", "Cartons, row 1: give Quantity (quantity)."),
+    ("carton_id", "Cartons, row 1: give Carton id (carton_id)."),
+])
+def test_clearing_a_required_table_column_stops_the_build_and_names_it(sample, empty, column, expected_stop):
+    """Intent: clearing a required pre-filled table column stops the build and names the column."""
+    result = build(sample, "cartons", "loose", counters={"CTN": 7},
+                   values={"cartons": [{column: empty}]}, now=NOW)
+    assert result["blocked"]
+    assert texts(result, "stop") == [expected_stop]
+    assert [request["body"] for request in result["requests"]] == [None]
+    assert result["next_counters"] == {}
+
+
+def test_clearing_a_conditionally_required_table_column_stops_when_required(folder_copy):
+    """Intent: clearing a column with required_when stops the build only when the condition holds."""
+    folder = _cartons_with_expiry(folder_copy)
+    stopped = build(folder, "cartons", "loose", counters={"CTN": 7, "TAG": 3},
+                    values={"cartons": [{"serial": "SN-1", "lot": ""}]}, now=NOW)
+    assert stopped["blocked"]
+    assert texts(stopped, "stop") == ["Cartons, row 1: give Lot (lot)."]
+
+
+@pytest.mark.parametrize("empty", ["", None])
+def test_clearing_a_required_scalar_setting_or_table_stops_and_names_the_field(folder_copy, empty):
+    """Intent: clearing any required field stops the build once and names that field."""
+    change(folder_copy, "recipes/inbound-shipment.yaml",
+           '  - {id: customer, label: Customer, kind: text, setting: customer_id, default: ""}',
+           '  - {id: customer, label: Customer, kind: text, required: true, setting: customer_id, default: ""}')
+    change(folder_copy, "recipes/inbound-shipment.yaml",
+           '{id: note, label: Note, kind: text, default: ""}',
+           '{id: note, label: Note, kind: text, default_expr: "\'exp:\' ~ expected_at"}')
+    change(folder_copy, "recipes/cartons.yaml", "    kind: table\n", "    kind: table\n    required: true\n")
+    folder = load(folder_copy)
+
+    # Clearing a required setting field emits one stop naming the field, not a duplicate setting stop.
+    cleared_setting = shipment(folder, settings={"customer_id": "CUST-9"}, values={"customer": empty})
+    assert cleared_setting["blocked"]
+    assert texts(cleared_setting, "stop") == ["Give a value for: Customer (customer)."]
+    assert [request["body"] for request in cleared_setting["requests"]] == [None, None]
+
+    # Clearing a required scalar sample, default or counter field stops and names it.
+    for field_id, label_text in (("item_id", "Item (item_id)"), ("quantity", "Quantity (quantity)"),
+                                 ("shipment_id", "Shipment id (shipment_id)")):
+        stopped = shipment(folder, settings={"customer_id": "CUST-9"}, values={field_id: empty})
+        assert stopped["blocked"]
+        assert texts(stopped, "stop") == [f"Give a value for: {label_text}."]
+        assert stopped["next_counters"] == {}
+
+    # Clearing an optional field with None or "" feeds "" into another field's default_expr.
+    cleared_exp = shipment(folder, settings={"customer_id": "CUST-9"}, values={"expected_at": empty})
+    assert not cleared_exp["blocked"]
+    body = json.loads(cleared_exp["requests"][0]["body"])
+    assert "ExpectedAt" not in body and body["Note"] == "exp:"
+
+    # Clearing a required table stops and names the table field.
+    for empty_table in (empty, []):
+        cleared_req_table = build(folder, "cartons", "loose", counters={"CTN": 7},
+                                  values={"cartons": empty_table}, now=NOW)
+        assert cleared_req_table["blocked"]
+        assert texts(cleared_req_table, "stop") == ["Give a value for: Cartons (cartons)."]
+
+
+def test_clearing_a_preset_row_cell_stays_empty_while_omitted_rows_keep_defaults(folder_copy):
+    """Intent: recipes without cleared values stay unchanged; cleared cells override defaults."""
+    change(folder_copy, "recipes/cartons.yaml", "rows: [{}]", "rows: [{quantity: 5}]")
+    folder = _cartons_with_expiry(folder_copy)
+
+    untouched = build(folder, "cartons", "loose", counters={"CTN": 7, "TAG": 3}, now=NOW)
+    assert json.loads(untouched["requests"][0]["body"]) == {
+        "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 5,
+        "ExpiryDate": "2031-12-31", "PackedAt": "2030-03-01T08:30:00Z",
+        "Note": "for SAMPLE-WIDGET", "TagId": "TAG0003", "Lot": "LOT-1"}
+
+    cleared_opt = build(folder, "cartons", "loose", counters={"CTN": 7, "TAG": 3},
+                        values={"cartons": [{"quantity": 5, "expiry_date": ""}]}, now=NOW)
+    assert not cleared_opt["blocked"]
+    assert json.loads(cleared_opt["requests"][0]["body"]) == {
+        "CartonId": "CTN00007", "ItemId": "SAMPLE-WIDGET", "Quantity": 5,
+        "PackedAt": "2030-03-01T08:30:00Z", "Note": "for SAMPLE-WIDGET",
+        "TagId": "TAG0003", "Lot": "LOT-1"}
+
+    cleared_req = build(folder, "cartons", "loose", counters={"CTN": 7, "TAG": 3},
+                        values={"cartons": [{"quantity": ""}]}, now=NOW)
+    assert cleared_req["blocked"]
+    assert texts(cleared_req, "stop") == ["Cartons, row 1: give Quantity (quantity)."]

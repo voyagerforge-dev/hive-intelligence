@@ -113,7 +113,11 @@ def register_requests(mcp: MCPServer, clients_dir: str,
         ctx: Context, client: Client, recipe: Recipe, variant: Variant,
         environment: Environment = "",
         values: Annotated[dict[str, Any] | None, Field(
-            description="Field id to value. A table field takes a list of rows.")] = None,
+            description=(
+                'Field id to value. Omit a field or table column to use its default; pass "" or '
+                "null (or [] for a list or table) to clear a pre-filled value. A table field "
+                "takes a list of rows."
+            ))] = None,
         counters: Annotated[dict[str, int] | None, Field(
             description="Counter prefix to the next free number, for new record ids.")] = None,
         settings: Annotated[dict[str, str] | None, Field(

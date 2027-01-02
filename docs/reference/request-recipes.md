@@ -49,8 +49,8 @@ stands under "Other recipes".
 Choose a variant, an environment and your values, then copy each address, set of headers and body. The
 page builds with the same code as the connector tools, so the same input gives the same text.
 
-- A value you have not changed takes its default again on every build. "Use the default" gives up a
-  value you typed.
+- A value you have not changed takes its default again on every build. Clearing a pre-filled value
+  keeps it empty (or stops the build if it is required). "Use the default" restores the default.
 - Your browser remembers the next free numbers and the settings of each project and environment.
   Nothing else is stored, and no token is ever asked for.
 - A switch to or from a production environment clears the values you typed.
@@ -80,6 +80,10 @@ The tools appear on the [Hive App connector](hive-app.md) when `HIVE_APP_CLIENTS
 Each request carries its method, URL, headers, body text, the collection request to paste it into, a
 production warning, and how well the recipe is proven. A `view` of `variables` keeps `{{names}}` for
 the API client. A view of `values` fills them in. The token always stays a variable.
+
+Omit a field or table column from `values` to use its default. Pass `""` or `null` (or `[]` for a
+list or table) to clear a pre-filled value: an optional value stays empty and is omitted from the
+request, and a required value stops the build and names the field.
 
 Checks have three kinds: `stop`, `check` and `note`. While any `stop` check holds, every body is
 empty, so nobody sends half of a chain.
@@ -162,6 +166,10 @@ from the first of these that it has, unless the person gives one:
 has `columns` and optional starting `rows`. A column also takes `new_id_when` and `required_when`.
 A variant can fix a value with `values`, and `only` or `except` on a field, step or attribute
 names the variants it belongs to.
+
+An omitted field or table column takes its default. A field or column given as `""` or `null` (or
+`[]` for a list or table) clears its pre-filled value instead of refilling the default: an optional
+value stays empty in the request, and a required value stops the build and names the field.
 
 ### Bodies
 
