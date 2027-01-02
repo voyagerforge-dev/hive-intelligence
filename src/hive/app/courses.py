@@ -87,14 +87,18 @@ def current_versions(conn: Connection[DictRow]) -> list[DictRow]:
 def new_titles(conn: Connection[DictRow], rows: Sequence[DictRow]) -> list[str]:
     """The titles of the courses these waiting review rows would publish for the first time, one for
     each course: a course filed twice has two rows."""
-    published = {row["course_id"] for row in current_versions(conn)}
-    titles = {}
-    for row in rows:
-        for draft in conn.execute(
-                "SELECT course_id FROM hive_app.course_drafts WHERE project_slug = %s AND draft_id = %s",
-                (row["project_slug"], row["id"])):
-            if draft["course_id"] not in published:
-                titles[draft["course_id"]] = row["title"]
+    if not rows:
+        return []
+    # A course's latest version with no files records its deletion, so it counts as new again.
+    new = {(draft["project_slug"], draft["draft_id"]): draft["course_id"] for draft in conn.execute(
+        """SELECT d.project_slug, d.draft_id, d.course_id FROM hive_app.course_drafts d
+            WHERE (d.project_slug, d.draft_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))
+              AND NOT COALESCE((SELECT v.files IS NOT NULL FROM hive_app.course_versions v
+                                 WHERE v.course_id = d.course_id
+                                 ORDER BY v.published_at DESC, v.version_id DESC LIMIT 1), false)""",
+        ([row["project_slug"] for row in rows], [row["id"] for row in rows]))}
+    titles = {new[key]: row["title"] for row in rows
+              if (key := (row["project_slug"], row["id"])) in new}
     return list(titles.values())
 
 
