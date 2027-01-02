@@ -654,8 +654,8 @@ def test_cleared_required_value_returns_field_stop_instead_of_expression_error(f
               values={"cartons": [{"serial": ""}]}, now=NOW)
 
 
-def test_cleared_required_table_stops_even_when_step_when_rejects_probe_row(folder_copy):
-    """Intent: a cleared required table stops whenever an enabled step uses it, regardless of when."""
+def test_cleared_required_table_or_indirect_field_always_stops(folder_copy):
+    """Intent: any cleared required field or table stops and names the field, regardless of how steps read it."""
     change(folder_copy, "recipes/cartons.yaml", "    kind: table\n", "    kind: table\n    required: true\n")
     change(
         folder_copy,
@@ -665,17 +665,57 @@ def test_cleared_required_table_stops_even_when_step_when_rejects_probe_row(fold
     )
     folder = load(folder_copy)
 
+    # Required table stops even when step when rejects probe row.
     stopped = build(folder, "cartons", "loose", counters={"CTN": 7}, values={"cartons": []}, now=NOW)
     assert stopped["blocked"]
     assert texts(stopped, "stop") == ["Give a value for: Cartons (cartons)."]
 
-    # If the only step using the table is an optional step turned off, clearing the table does not stop.
+    # Required table stops even when its optional step is turned off.
     change(
         folder_copy,
         "recipes/cartons.yaml",
         '    when: "row.quantity > 5"\n',
         '    when: "row.quantity > 5"\n    optional: {label: Create cartons, default: true}\n',
     )
-    skipped = build(load(folder_copy), "cartons", "loose", counters={"CTN": 7},
-                    values={"cartons": []}, steps={"carton": False}, now=NOW)
-    assert not skipped["blocked"] and skipped["requests"] == []
+    stopped_off = build(load(folder_copy), "cartons", "loose", counters={"CTN": 7},
+                        values={"cartons": []}, steps={"carton": False}, now=NOW)
+    assert stopped_off["blocked"]
+    assert texts(stopped_off, "stop") == ["Give a value for: Cartons (cartons)."]
+
+    # Required table read only through a step's derived count still stops when cleared.
+    change(
+        folder_copy,
+        "recipes/cartons.yaml",
+        '    each: cartons\n    when: "row.quantity > 5"\n'
+        "    optional: {label: Create cartons, default: true}\n"
+        "    body:\n      CartonId: ${row.carton_id}\n      ItemId: ${row.item_id}\n"
+        "      Quantity: ${row.quantity}\n      SerialNumber: ${row.serial}",
+        "    derived:\n      n: {count: cartons}\n    body:\n      Count: ${n}",
+    )
+    stopped_count = build(load(folder_copy), "cartons", "loose", counters={"CTN": 7},
+                          values={"cartons": []}, now=NOW)
+    assert stopped_count["blocked"]
+    assert texts(stopped_count, "stop") == ["Give a value for: Cartons (cartons)."]
+
+    # Required field read only by another field's text default_expr stops instead of sending "Pack of ".
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        '        - {ItemId: "${item_id}", Quantity: "${quantity}"}',
+        '        - {ItemId: "${item_id}"}',
+    )
+    change(
+        folder_copy,
+        "recipes/inbound-shipment.yaml",
+        '  - {id: note, label: Note, kind: text, default: ""}',
+        '  - {id: note, label: Note, kind: text, default_expr: "\'Pack of \' ~ quantity"}',
+    )
+    stopped_text = shipment(load(folder_copy), values={"quantity": ""})
+    assert stopped_text["blocked"]
+    assert texts(stopped_text, "stop") == ["Give a value for: Quantity (quantity)."]
+
+    # Required field read only by another field's arithmetic default_expr stops instead of raising.
+    change(folder_copy, "recipes/inbound-shipment.yaml", "'Pack of ' ~ quantity", "quantity + 1")
+    stopped_math = shipment(load(folder_copy), values={"quantity": ""})
+    assert stopped_math["blocked"]
+    assert texts(stopped_math, "stop") == ["Give a value for: Quantity (quantity)."]
