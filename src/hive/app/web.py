@@ -253,9 +253,10 @@ def build_http_app(settings: Settings) -> FastAPI:
         return RedirectResponse("/login", status_code=303)
 
     def shell(request: Request, user: Identity, template: str, status: int = 200,
-              **context: Any) -> Response:
-        with store.scope(user) as conn:
-            learn_due = learning.due_count(conn, corpus)
+              learn_due: int | None = None, **context: Any) -> Response:
+        if learn_due is None:
+            with store.scope(user) as conn:
+                learn_due = learning.due_count(conn, corpus)
         return page(request, template, status, sections=sections, can_manage=is_admin(user),
                     csrf=request.session.get("csrf"), learn_due=learn_due, **context)
 
@@ -443,7 +444,9 @@ def build_http_app(settings: Settings) -> FastAPI:
             with store.scope(user) as conn:
                 courses_now = learning.catalogue(conn, corpus)
                 flags = learning.flag_totals(conn, courses_now.courses)
+                learn_due = learning.due_count(conn, corpus, courses_now)
             return shell(request, user, "overview.html", section="overview", **context,
+                         learn_due=learn_due,
                          learn={"courses": len(courses_now.courses), "held": courses_now.held,
                                 "questions": sum(len(each.live()) for each in courses_now.courses.values()),
                                 "paused": sum(len(each.paused) for each in courses_now.courses.values()),

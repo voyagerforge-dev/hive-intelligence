@@ -39,13 +39,13 @@
       <div class="answer-row">
         <label class="visually-hidden" for="typed">Your answer</label>
         <input id="typed" name="typed" maxlength="400" autocomplete="off" required>
-        <button class="primary" type="submit">Check</button>
+        <button class="subtle bordered" type="submit">Check</button>
       </div>
       {% elif question.kind == 'explain' and not check.outcome %}
       {% if check.revealed %}
       <div class="callout"><p class="eyebrow">Model answer</p><p>{{ question.answer }}</p></div>
       <div class="button-row">
-        <button class="primary" type="submit" name="had_it" value="yes">I had it</button>
+        <button class="subtle bordered" type="submit" name="had_it" value="yes">I had it</button>
         <button class="subtle bordered" type="submit" name="had_it" value="no">Not yet</button>
       </div>
       {% else %}

@@ -87,6 +87,10 @@ def press(client, action, **fields):
     return client.get(f"{PAGES}/practice")
 
 
+def status_line(page):
+    return re.search(r'role="status">([^<]*)<', page.text)[1]
+
+
 def mark(client, question, result, **caller):
     return tool(client, "record_practice_mark",
                 {"course": COURSE, "question": question, "result": result}, **caller)
@@ -138,6 +142,12 @@ def test_the_tour_lessons_and_flags_work_and_no_page_lists_the_cards(studied):
     checked = client.post(f"{PAGES}/tour", data={
         "csrf": csrf_from(tour), "stop": "1", "seed": form(tour)["seed"], "typed": "60"})
     assert "Right on the first try." in checked.text and "holds 60 widgets" in checked.text
+    # The check is not scored and has no hints, so its messages promise neither.
+    again = {"csrf": csrf_from(tour), "stop": "1", "seed": form(tour)["seed"]}
+    wrong = client.post(f"{PAGES}/tour", data=again | {"typed": "61"})
+    assert status_line(wrong) == "Not quite. Try again."
+    right = client.post(f"{PAGES}/tour", data=again | {"typed": "60", "tried": form(wrong)["tried"]})
+    assert status_line(right) == "Correct."
     assert "Resume guided tour (Stop 1 of 2)" in client.get(PAGES).text
     assert "Stop 2 of 2" in client.get(f"{PAGES}/tour?stop=2").text
     assert "Replay guided tour" in client.get(PAGES).text
@@ -159,6 +169,9 @@ def test_the_tour_lessons_and_flags_work_and_no_page_lists_the_cards(studied):
                  f"{PAGES}/progress"):
         page = client.get(path).text
         assert "widgets/intake" not in page and "widgets/drying" not in page, path
+        # A screen reader gets a section's name only from an id that is on the page.
+        for named in re.findall(r'aria-labelledby="([^"]+)"', page):
+            assert f'id="{named}"' in page, (path, named)
         assert 'href="/cards' not in page and 'href="/knowledge/' not in page, path
 
     assert client.post(f"{PAGES}/lessons", data=press_lesson | {"csrf": "forged", "done": "no"}
@@ -274,6 +287,42 @@ def test_a_question_that_quotes_a_changed_card_is_never_due(studied):
     lesson = client.get(f"{PAGES}/lessons?lesson=drying").text
     assert "The lesson is being updated." in lesson
     assert "before you pack them." not in lesson
+
+
+def test_marks_on_paused_questions_do_not_count_against_the_new_ones(studied):
+    client, database, store, outbox, _, sign_in = studied
+    mark(client, "tray-lamp", "first_try")
+    mark(client, "why-dry", "first_try")
+    publish_change(client, database, store, outbox, [{
+        "card_id": "widgets/drying", "content": text_of(
+            "widgets/drying", body="Dry widgets for 25 minutes before you pack them.\n")}])
+    sign_in()
+
+    # Nothing is due, and of the two questions that can be asked one was never practiced.
+    assert "Practice new questions" in client.get(PAGES).text
+    mark(client, "tray-count", "first_try")
+    assert "Practice new questions" not in client.get(PAGES).text
+
+
+def test_a_saved_round_with_nothing_to_ask_is_built_again(studied):
+    client, database, store, outbox, clock, sign_in = studied
+    for question in ("tray-count", "tray-lamp", "why-dry"):
+        mark(client, question, "first_try")
+    sign_in()
+    assert "Nothing to practice here now" in client.get(f"{PAGES}/practice").text
+
+    # The Practice tab names no focus, and reviews have fallen due since the empty round was saved.
+    clock.now = START + timedelta(days=1)
+    assert "Question 1 of 3" in client.get(f"{PAGES}/practice").text
+
+    assert "Question 1 of 1" in client.get(f"{PAGES}/practice?focus=lesson:drying").text
+    publish_change(client, database, store, outbox, [{
+        "card_id": "widgets/drying", "content": text_of(
+            "widgets/drying", body="Dry widgets for 25 minutes before you pack them.\n")}])
+    sign_in()
+    page = client.get(f"{PAGES}/practice").text
+    assert "These questions are paused while a card they quote is updated." in page
+    assert "right first time" not in page
 
 
 def test_running_init_db_again_adds_the_tables_to_an_existing_database(studied, settings):

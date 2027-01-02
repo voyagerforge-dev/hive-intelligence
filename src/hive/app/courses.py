@@ -236,9 +236,10 @@ def changed_cards(draft: DictRow, cards: Cards) -> dict[str, str]:
     return check(_parsed(draft["files"]), cards).stale
 
 
-def status(files: Mapping[str, str], cards: Cards) -> dict:
-    """What of a published course is held back now. A course with `problems` cannot be shown."""
-    course, errors = parse(files)
+def status(parsed: tuple[Course | None, list[str]], cards: Cards) -> dict:
+    """What of a published course, as `parse` read it, is held back now. A course with `problems`
+    cannot be shown."""
+    course, errors = parsed
     if course is None:
         return {"problems": errors, "changed_cards": {}, "paused_questions": [],
                 "updating_lessons": []}
@@ -251,8 +252,8 @@ def status(files: Mapping[str, str], cards: Cards) -> dict:
 
 
 def _summary(course_id: str, files: Mapping[str, str], cards: Cards) -> dict:
-    course, _ = parse(files)
-    held = status(files, cards)
+    course, errors = parse(files)
+    held = status((course, errors), cards)
     return {"course": course_id, "title": course.manifest.title if course else None,
             "lessons": len(course.lessons) if course else 0,
             "questions": sum(1 for _ in course.questions()) if course else 0, **held}
@@ -287,4 +288,4 @@ def read(store: Store, user: Identity, course_id: str, corpus: Corpus | None,
                           "changed_by": row["changed_by"], "approvals": row["approvals"],
                           "source": row["source"], "summary": row["summary"],
                           "deleted": row["files"] is None} for row in rows],
-            "files": files, **(status(files, cards) if files is not None else {})}
+            "files": files, **(status(parse(files), cards) if files is not None else {})}

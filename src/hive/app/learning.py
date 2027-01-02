@@ -76,8 +76,11 @@ class Catalogue:
     held: list[str]     # titles of published courses that cannot be shown now
 
 
-def catalogue(conn: Connection[DictRow], corpus: Corpus | None) -> Catalogue:
-    rows = courses.current_versions(conn)
+def catalogue(conn: Connection[DictRow], corpus: Corpus | None,
+              only: set[str] | None = None) -> Catalogue:
+    """The published courses as learners can use them now, all of them or those `only` names."""
+    rows = [row for row in courses.current_versions(conn)
+            if only is None or row["course_id"] in only]
     found: dict[str, Published] = {}
     held: list[str] = []
     if not rows:
@@ -85,8 +88,8 @@ def catalogue(conn: Connection[DictRow], corpus: Corpus | None) -> Catalogue:
     cards = courses.shared_cards(conn, corpus)
     titles = {card_id: str(card.header.get("title") or "Card") for card_id, card in cards.cards.items()}
     for row in rows:
-        status = courses.status(row["files"], cards)
-        course, _ = parse(row["files"])
+        course, errors = parse(row["files"])
+        status = courses.status((course, errors), cards)
         if course is None or status["problems"]:
             held.append(course.manifest.title if course else row["course_id"])
             continue
@@ -366,15 +369,21 @@ class Attempt:
 
 
 def attempt(question: Question, tried: list[str], hints: int, *, choice: str | None = None,
-            typed: str | None = None, had_it: bool | None = None) -> Attempt:
-    """Grade one try. A typed value is compared here and never stored."""
+            typed: str | None = None, had_it: bool | None = None, scored: bool = True) -> Attempt:
+    """Grade one try. A typed value is compared here and never stored.
+
+    A tour check is not `scored`: it records nothing and offers no hints, so its messages
+    promise neither.
+    """
     if question.kind == "explain":
         if had_it is None:
             return Attempt(tried, None, "")
         if not had_it:
-            return Attempt(tried, "missed", "This question will return soon.")
+            return Attempt(tried, "missed", "This question will return soon." if scored
+                           else "The model answer is shown below.")
+        message = "Marked as right." if not hints else "Marked as right with a hint."
         return Attempt(tried, "first_try" if not hints else "with_help",
-                       "Marked as right." if not hints else "Marked as right with a hint.")
+                       message if scored else "You had it.")
     if question.kind == "choice":
         if choice not in {option_id(text) for text in [question.answer, *question.wrong]} \
                 or choice in tried:
@@ -389,13 +398,14 @@ def attempt(question: Question, tried: list[str], hints: int, *, choice: str | N
         if not tried and not hints:
             return Attempt(tried, "first_try", "Right on the first try.")
         return Attempt(tried, "with_help" if not tried else "missed",
-                       "Correct. This question will return soon to reinforce it.")
+                       "Correct. This question will return soon to reinforce it." if scored
+                       else "Correct.")
     tried = [*tried, wrong]
     if len(tried) >= WRONG_TRIES:
         return Attempt(tried, "missed", "The verified answer is highlighted above."
                        if question.kind == "choice" else "The verified answer is shown below.")
-    return Attempt(tried, None, "Not quite. Try another choice or open a hint."
-                   if question.kind == "choice" else "Not quite. Try again or open a hint.")
+    retry = "Not quite. Try another choice" if question.kind == "choice" else "Not quite. Try again"
+    return Attempt(tried, None, f"{retry} or open a hint." if scored else f"{retry}.")
 
 
 def _shown(quote: str) -> str:
@@ -443,6 +453,12 @@ def practice_round(conn: Connection[DictRow], found: Published, focus: str | Non
     # A question paused or removed since the round began is passed over.
     while state["index"] < len(state["queue"]) and state["queue"][state["index"]] not in live:
         _advance(state, None)
+    # Nothing was answered and nothing is left: the round began empty or was paused away since.
+    if state["index"] >= len(state["queue"]) and not any(state["results"]):
+        try:
+            state = _new_round(found, progress(conn, found), state["focus"], now)
+        except ValueError:      # the focus names a module or lesson the course no longer has
+            state = _new_round(found, progress(conn, found), "due", now)
     _save_round(conn, found, state)
     return state
 
@@ -491,8 +507,10 @@ def clock() -> datetime:
     return datetime.now(UTC)
 
 
-def due_count(conn: Connection[DictRow], corpus: Corpus | None) -> int:
-    """How many reviews wait across all courses, for the navigation badge."""
+def due_count(conn: Connection[DictRow], corpus: Corpus | None,
+              known: Catalogue | None = None) -> int:
+    """How many reviews wait across all courses, for the navigation badge. `known` is the whole
+    catalogue where a page has read it already, so that no card or course is read twice."""
     now = clock()
     waiting = conn.execute(
         "SELECT course_id, question_id, item_hash FROM hive_app.learning_marks WHERE due <= %s",
@@ -500,7 +518,7 @@ def due_count(conn: Connection[DictRow], corpus: Corpus | None) -> int:
     # Reading every card is needed only when something may be due.
     if not waiting:
         return 0
-    found = catalogue(conn, corpus).courses
+    found = (known or catalogue(conn, corpus, {row["course_id"] for row in waiting})).courses
     live = {(course_id, question.id, question_hash(question))
             for course_id, each in found.items() for _, question in each.live()}
     return sum((row["course_id"], row["question_id"], row["item_hash"]) in live for row in waiting)

@@ -296,7 +296,7 @@ p.proof { font-size: .86rem; }
 .option[data-state='miss'] .tag { color: var(--warn); }
 .answer-row { display: flex; gap: .5rem; }
 .answer-row input { flex: 1; min-width: 0; }
-.answer-row .primary { flex: none; }
+.answer-row button { flex: none; }
 .panel .status { color: var(--ink); font-weight: 500; }
 .panel .hint-line { padding: .6rem .85rem; border-left: 3px solid var(--accent-line); background: var(--quiet); color: var(--ink); }
 .panel .answer { color: var(--ink); font-weight: 600; }
@@ -305,7 +305,7 @@ p.proof { font-size: .86rem; }
 .learn-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; padding-top: .85rem; border-top: 1px solid var(--line); }
 .lesson-picker { display: flex; gap: .5rem; align-items: center; padding: .65rem; margin-bottom: 1rem; }
 .lesson-picker select { flex: 1; min-width: 0; }
-.lesson-picker .primary { flex: none; }
+.lesson-picker button { flex: none; }
 .subtle[aria-disabled='true'] { opacity: .45; }
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .segmented a { display: inline-flex; align-items: center; min-height: 40px; padding: .35rem .8rem; font-size: .85rem; font-weight: 500; }

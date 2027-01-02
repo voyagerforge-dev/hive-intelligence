@@ -64,9 +64,10 @@ def register_learn_pages(app: FastAPI, store: Store, corpus: Corpus | None, *,
             if published is None:
                 return Response(status_code=404)
             result = work(conn, published)
-        if isinstance(result, Response):
-            return result
-        return render(request, user, context, template, course=published,
+            if isinstance(result, Response):
+                return result
+            learn_due = learning.due_count(conn, corpus, catalogue)
+        return render(request, user, context, template, course=published, learn_due=learn_due,
                       base=f"{context['prefix']}/learn/{published.course_id}",
                       several=len(catalogue.courses) > 1, **result)
 
@@ -86,10 +87,11 @@ def register_learn_pages(app: FastAPI, store: Store, corpus: Corpus | None, *,
             now = learning.clock()
             rows = [(each, learning.standing(each, learning.progress(conn, each), now))
                     for each in catalogue.courses.values()]
+            learn_due = learning.due_count(conn, corpus, catalogue)
         if len(rows) == 1 and not catalogue.held:
             return RedirectResponse(f"{context['prefix']}/learn/{rows[0][0].course_id}", status_code=303)
         return render(request, user, context, "learn_index.html", rows=rows, held=catalogue.held,
-                      info=SECTION)
+                      info=SECTION, learn_due=learn_due)
 
     @both("GET", "/learn/export")
     def export(request: Request) -> Response:
@@ -123,10 +125,10 @@ def register_learn_pages(app: FastAPI, store: Store, corpus: Corpus | None, *,
             for slug in published.course.lessons:
                 part = learning.standing(published, own, now, [slug])
                 lesson_rows[slug] = (published.course.lessons[slug], part, slug in own.lessons)
-            return {"tab": "course", "standing": learning.standing(published, own, now),
-                    "modules": modules, "lessons": lesson_rows,
+            total = learning.standing(published, own, now)
+            return {"tab": "course", "standing": total, "modules": modules, "lessons": lesson_rows,
                     "stop": learning.resume_stop(published, own),
-                    "new": len(published.live()) - len(own.marks)}
+                    "new": total.questions - total.practiced}
         return on_course(request, product, course, work, "learn_course.html")
 
     def tour_page(conn, published, order: int, check: dict | None = None) -> dict:
@@ -174,7 +176,8 @@ def register_learn_pages(app: FastAPI, store: Store, corpus: Corpus | None, *,
                      "revealed": question.kind == "explain" and bool(reveal or had_it)}
             if not reveal:
                 result = learning.attempt(question, wrong, 0, choice=choice, typed=typed,
-                                          had_it=None if had_it is None else had_it == "yes")
+                                          had_it=None if had_it is None else had_it == "yes",
+                                          scored=False)
                 check.update(tried=result.tried, outcome=result.outcome, message=result.message)
             return tour_page(conn, published, stop, check)
         return on_course(request, product, course, work, "learn_tour.html", csrf)

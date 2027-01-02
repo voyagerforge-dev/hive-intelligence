@@ -1,7 +1,6 @@
 {% extends 'learn_base.html' %}
 {% block learn %}
 <section class="panel learn-panel" aria-labelledby="course-title">
-  <p class="eyebrow">Course</p>
   <h1 id="course-title" class="learn-title">{{ course.title }}</h1>
   <p>{{ course.course.manifest.scope }}</p>
   <p class="learn-stat">{{ standing.visited }} of {{ standing.stops }} tour stops · {{ standing.read }} of {{ standing.lessons }} lessons read · {{ standing.practiced }} of {{ standing.questions }} questions practiced</p>
