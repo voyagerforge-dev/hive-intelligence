@@ -206,6 +206,7 @@ def test_legacy_connector_replays_deployed_tool_contract(connector, database, mo
         "submit_card", "get_project_state", "list_my_cards", "my_review_tasks", "list_review_tasks",
         "get_review_card", "decide", "decide_batch", "undo_decision", "record_clarification",
         "propose_change", "card_history", "compare_card_versions", "submit_course", "list_courses", "get_course",
+        "get_learning_progress", "get_due_practice", "record_practice_mark", "record_lesson_progress",
     }
     for entry in description:
         if entry["name"] in fixture["schemas"]:

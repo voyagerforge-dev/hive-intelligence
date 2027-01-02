@@ -35,7 +35,7 @@ Several env vars keep historical names so upgrades do not silently start with de
 | `OKF_DATA_DIR` | `./.data` | Scratch output for `run_eval` and `eval-deep` reports |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Loopback default; keep behind an authenticating TLS proxy |
 | `TRANSPORT` | `stdio` | `stdio` or HTTP via `hive serve --http` |
-| `TOOL_PROFILE` | `full` | `full` (18 tools + Postgres) or `retrieval` (8 read-only tools, no DB); invalid refuses |
+| `TOOL_PROFILE` | `full` | `full` (17 tools + Postgres) or `retrieval` (8 read-only tools, no DB); invalid refuses |
 | `IDENTITY_HEADER` | `x-forwarded-email` | Trusted (not verified) header setting ledger `owner` |
 | `OKF_DEFAULT_OWNER` | `local-operator` | Ledger owner when no identity header is present |
 | `MAX_CARDS` / `MAX_CHARS` / `RESOLVE_DEPTH` | `8` / `40000` / `1` | `resolve` bundle caps and default link depth (`MAX_CHARS` also pages `get_record`) |

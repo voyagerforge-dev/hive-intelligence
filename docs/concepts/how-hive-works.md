@@ -97,7 +97,7 @@ Hive separates durable knowledge from ephemeral work state, and exposes two dist
   memories in Postgres (`LEDGER_DSN`), keyed by caller owner. Personal notes never enter shared
   knowledge without explicit promotion and human review.
 - **Door 1 - Read door (`hive serve`):** Serves REST (shared cards only) and MCP (8 read-only
-  retrieval tools under `TOOL_PROFILE=retrieval`, or all 18 tools under `TOOL_PROFILE=full`). It
+  retrieval tools under `TOOL_PROFILE=retrieval`, or all 17 tools under `TOOL_PROFILE=full`). It
   holds no Git write credential.
 - **Door 2 - Write and review door (`hive app`):** The only supported write route. Assistants file
   drafts and corrections through `/mcp`, reviewers approve or decline them, and Hive App publishes

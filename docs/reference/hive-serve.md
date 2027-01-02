@@ -47,7 +47,7 @@ Six routes, serving **shared `concepts/` only**. REST never loads `CLIENTS_DIR` 
 
 `TOOL_PROFILE` controls which tools are registered at startup (invalid or empty values refuse):
 
-- **`full` (default):** Registers all **18 tools** and requires `LEDGER_DSN` (Postgres).
+- **`full` (default):** Registers all **17 tools** and requires `LEDGER_DSN` (Postgres).
 - **`retrieval`:** Registers only the **8 read-only retrieval tools**, opens no Postgres
   connection, and ignores `LEDGER_DSN`. Verify externally via MCP `tools/list`.
 
@@ -70,23 +70,26 @@ the signed-in person's projects limit every call, so `client` only selects among
 | `get_record` | read-only | Fetch a whole record, outline, selected `sections`, or single element by record ID |
 | `get_asset` | read-only | Fetch one verified external image (PNG/JPEG/WebP/GIF) as metadata JSON + image block |
 
-### Work ledger and personal memory tools (10 - `full` profile only)
+### Work ledger and personal memory tools (9 - `full` profile only)
 
-All ten ledger tools derive `owner` from `IDENTITY_HEADER` (never a tool parameter; defaults to
+All nine ledger tools derive `owner` from `IDENTITY_HEADER` (never a tool parameter; defaults to
 `OKF_DEFAULT_OWNER` over stdio).
 
 | Tool | Declared hint | Purpose |
 |---|---|---|
-| `start_objective` | additive write | Start an objective (`mode`: `investigate`, `implement`, `learn`) |
+| `start_objective` | additive write | Start an objective (`mode`: `investigate`, `implement`) |
 | `list_objectives` | read-only | List caller's objectives, optionally filtered by `status` |
 | `get_objective` | read-only | Load one objective with its full entry log |
-| `append_entry` | additive write | Append a `plan`, `step`, `finding`, `decision`, `quiz_result`, or `note` |
+| `append_entry` | additive write | Append a `plan`, `step`, `finding`, `decision`, or `note` |
 | `set_status` | destructive write | Replace objective status (`open`, `active`, `resolved`, `done`) |
-| `record_quiz_result` | additive write | Record a learning quiz check against an objective |
 | `remember` | additive write | Save a private personal memory (optional `client` tag) |
 | `recall` | read-only | Filter caller's personal memories by substring, tag, card, or client |
 | `forget` | destructive write | Delete one of caller's personal memories |
 | `promote` | destructive write | Mark a client-tagged personal memory `promotion_requested` for filing via Hive App |
+
+Training progress is not kept here: it is the [private record of each learner in Hive App](hive-learn.md#study-in-hive-app).
+Earlier releases also had a `record_quiz_result` tool, the mode `learn` and the entry kind
+`quiz_result`. Rows they wrote stay readable, and no tool writes new ones.
 
 ## The resolver
 

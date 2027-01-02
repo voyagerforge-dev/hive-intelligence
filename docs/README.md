@@ -45,8 +45,8 @@ than repeating them.
   assets, search, and System One contract.
 - [hive app](reference/hive-app.md) - Web UI, CLI commands, OAuth MCP connector, review workflow,
   and encrypted backups.
-- [hive learn](reference/hive-learn.md) - Training courses made from cards: the format, the checks and
-  what a changed card pauses.
+- [hive learn](reference/hive-learn.md) - Training courses made from cards: the format, the checks,
+  what a changed card pauses and how people study them in Hive App.
 - [Request recipes](reference/request-recipes.md) - The recipe folder, the request tools, and
   `hive recipes check`.
 - [hive-gen](reference/hive-gen.md) - The `hive cards` and `hive index` commands, card and link

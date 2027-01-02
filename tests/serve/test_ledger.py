@@ -10,22 +10,21 @@ def test_objective_lifecycle(conn):
     oid = o["id"]
     ledger.append_entry(c, owner="alice", objective_id=oid, kind="finding",
                         content="replen lagging", card_ids=["wave-replen"])
-    ledger.record_quiz_result(c, owner="alice", objective_id=oid, concept_id="wave-replen", score=0.8)
+    ledger.append_entry(c, owner="alice", objective_id=oid, kind="decision", content="retime it")
     done = ledger.set_status(c, owner="alice", objective_id=oid, status="resolved")
     assert done["status"] == "resolved"
     full = ledger.get_objective(c, owner="alice", objective_id=oid)
     kinds = [e["kind"] for e in full["entries"]]
-    assert kinds == ["finding", "quiz_result"]
+    assert kinds == ["finding", "decision"]
     assert full["entries"][0]["card_ids"] == ["wave-replen"]
 
 
 def test_owner_scoping(conn):
     c = conn
-    o = ledger.start_objective(c, owner="alice", mode="learn", goal="x")
+    o = ledger.start_objective(c, owner="alice", mode="implement", goal="x")
     assert ledger.get_objective(c, owner="bob", objective_id=o["id"]) is None
     assert ledger.append_entry(c, owner="bob", objective_id=o["id"], kind="note", content="x") is None
     assert ledger.set_status(c, owner="bob", objective_id=o["id"], status="done") is None
-    assert ledger.record_quiz_result(c, owner="bob", objective_id=o["id"], concept_id="x", score=1.0) is None
     assert ledger.list_objectives(c, owner="bob") == []
     assert len(ledger.list_objectives(c, owner="alice")) == 1
 
@@ -39,6 +38,32 @@ def test_validation(conn):
         ledger.append_entry(c, owner="a", objective_id=o["id"], kind="bogus", content="x")
     with pytest.raises(ValueError):
         ledger.set_status(c, owner="a", objective_id=o["id"], status="bogus")
+
+
+def test_training_rows_stay_readable_and_no_new_ones_are_written(conn):
+    # Training progress moved to Hive App: mode "learn" and quiz results are retired, and what
+    # a ledger already holds stays readable.
+    at = "2026-03-01T09:00:00+00:00"
+    result = '{"concept_id": "widgets/intake", "score": 0.8, "detail": null}'
+    conn.execute(
+        "INSERT INTO objective(id,owner,mode,goal,status,visibility,created_at,updated_at)"
+        " VALUES('old','alice','learn','the intake flow','open','private',%s,%s)", (at, at))
+    conn.execute(
+        "INSERT INTO entry(id,objective_id,kind,content,card_ids,created_at)"
+        " VALUES('e1','old','quiz_result',%s,'[\"widgets/intake\"]',%s)", (result, at))
+    conn.commit()
+
+    assert [o["id"] for o in ledger.list_objectives(conn, owner="alice")] == ["old"]
+    old = ledger.get_objective(conn, owner="alice", objective_id="old")
+    assert old["mode"] == "learn"
+    assert [(e["kind"], e["content"]) for e in old["entries"]] == [("quiz_result", result)]
+    assert ledger.set_status(conn, owner="alice", objective_id="old", status="done")["status"] == "done"
+
+    with pytest.raises(ValueError, match="bad mode: learn"):
+        ledger.start_objective(conn, owner="alice", mode="learn", goal="x")
+    with pytest.raises(ValueError, match="bad kind: quiz_result"):
+        ledger.append_entry(conn, owner="alice", objective_id="old", kind="quiz_result", content=result)
+    assert len(ledger.get_objective(conn, owner="alice", objective_id="old")["entries"]) == 1
 
 
 def test_external_ref_roundtrip(conn):

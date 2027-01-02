@@ -1,8 +1,8 @@
 # hive app
 
-Web UI and OAuth MCP connector for searching a Hive's reviewed cards and records, filing drafts
-and corrections, running multi-level human review, keeping every published version of a card and
-[course](hive-learn.md), sending daily reviewer digests, taking encrypted database backups, and
+Web UI and OAuth MCP connector for searching a Hive's reviewed cards and records, filing drafts and
+corrections, running multi-level human review, keeping every published version of a card and
+[course](hive-learn.md), teaching courses, sending reviewer digests, taking encrypted backups and
 publishing approved work to Git, an outbox or an export folder. Install `pip install "vf-hive[app]"`.
 
 Hive App is the **only supported write and review route** for a Hive corpus. It stores drafts,
@@ -61,6 +61,7 @@ claims (`HIVE_APP_OIDC_GROUP_CLAIM`, default `groups`). Register the callback
   alarms), and **Contributors** (7/30/90-day approved card counts with CSV export; toggleable in
   **Settings > Contributors**). Decisions are recorded only through the assistant connector.
   Knowledge and Ask leave out drafts, pending notes and cards that are no longer current.
+- **Learn:** [courses studied with private progress](hive-learn.md#study-in-hive-app); Overview counts them.
 - **Row-level isolation:** Only projects matching a group in the signed-in session appear; direct
   links to unauthorized projects return `404`, backed by PostgreSQL row-level security (RLS).
   `HIVE_APP_ADMIN_GROUP` manages projects and approval routes (1 to 4 levels) in **Settings** but
@@ -114,9 +115,8 @@ Enable `/mcp` using one or both sign-in paths (if neither is set, `/mcp` is disa
 `get_record` and `get_asset` are the [retrieval tools of `hive serve`](hive-serve.md#retrieval-tools-8---registered-in-retrieval-and-full),
 with the same inputs and answers, held to the caller's projects.
 
-The work ledger and personal memory tools are not served here. A skill that uses them, such as
-`learn-a-topic`, works without saved progress on this connector. They remain in `hive serve`'s
-`full` profile.
+The work ledger and personal memory tools are not served here. They remain in `hive serve`'s `full`
+profile. Four [study tools](hive-learn.md#study-tools) keep a learner's progress through courses.
 
 ### Request tools (3, with a client folder)
 

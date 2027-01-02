@@ -1,0 +1,39 @@
+{% extends 'learn_base.html' %}
+{% block learn %}
+<h1 class="visually-hidden">Progress</h1>
+<div class="callout">
+  <p class="eyebrow">Private to your sign-in</p>
+  <p>Your marks are saved in Hive App under your sign-in. Nobody else can see them in Hive, administrators included, and typed answers are never saved.</p>
+</div>
+<div class="report-grid" aria-label="Your progress">
+  <div class="panel metric"><span>Lessons read</span><strong>{{ standing.read }}/{{ standing.lessons }}</strong><span>Marked complete</span></div>
+  <div class="panel metric"><span>Mastered</span><strong>{{ standing.mastered }}/{{ standing.questions }}</strong><span>Recalled again after first learning</span></div>
+  <div class="panel metric"><span>Right first time</span><strong>{{ first_try ~ '%' if first_try is not none else 'None yet' }}</strong><span>Latest answer to each question</span></div>
+  <div class="panel metric"><span>Due now</span><strong>{{ standing.due }}</strong><span>Reviews waiting</span></div>
+</div>
+<section class="panel learn-panel" aria-labelledby="by-module">
+  <h2 id="by-module">Mastery by module</h2>
+  {% for module, part in modules %}
+  <div class="module-mastery">
+    <div class="learn-row">
+      <h3>{{ '%02d' % loop.index }}. {{ module.title }}</h3>
+      <p class="learn-row"><span class="lesson-meta">{{ part.mastered }} of {{ part.questions }}</span> <a class="subtle bordered" href="{{ base }}/practice?focus=module:{{ module.id }}" aria-label="Practice {{ module.title }}">Practice</a></p>
+    </div>
+    <progress class="bar" max="{{ part.questions or 1 }}" value="{{ part.mastered }}" aria-label="{{ module.title }} mastery">{{ part.mastered }} of {{ part.questions }}</progress>
+  </div>
+  {% endfor %}
+</section>
+<section class="panel learn-panel" aria-labelledby="your-data">
+  <h2 id="your-data">Your data</h2>
+  <p>Everything Hive saves about your learning, in every course.</p>
+  <div class="button-row"><a class="subtle bordered" href="{{ prefix }}/learn/export" download>Download JSON export</a></div>
+  <details>
+    <summary>Delete my learning data</summary>
+    <p>This removes your marks, completed lessons, tour position and flags in every course. It cannot be undone.</p>
+    <form method="post" action="{{ prefix }}/learn/delete">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="subtle bordered danger" type="submit">Delete everything</button>
+    </form>
+  </details>
+</section>
+{% endblock %}

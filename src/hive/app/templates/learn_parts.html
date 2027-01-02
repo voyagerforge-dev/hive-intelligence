@@ -1,0 +1,8 @@
+{% macro quotes(sources) %}
+{% for source in sources %}
+<figure class="quote">
+  <figcaption class="eyebrow">Verified source · {{ source.card }}</figcaption>
+  <blockquote>{{ source.quote }}</blockquote>
+</figure>
+{% endfor %}
+{% endmacro %}

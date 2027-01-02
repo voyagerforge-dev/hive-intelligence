@@ -113,7 +113,7 @@ def _register_ledger(mcp: MCPServer, settings, conn_factory) -> None:
     """The work-ledger and personal-memory tools, registered only in the full profile.
 
     Every one is owner-scoped: the owner comes from the trusted identity header, never from a
-    tool argument. Seven of the ten write.
+    tool argument. Six of the nine write.
     """
 
     def _in_ledger[R](fn: Callable[..., R], /, *args: Any, **kwargs: Any) -> R:
@@ -128,7 +128,7 @@ def _register_ledger(mcp: MCPServer, settings, conn_factory) -> None:
         ctx: Context,
         external_ref: dict | None = None,
     ) -> dict:
-        """Start a tracked objective (mode: investigate|implement|learn)."""
+        """Start a tracked objective (mode: investigate|implement)."""
         owner = owner_from_ctx(ctx, settings)
         return await run_sync(
             _in_ledger,
@@ -164,7 +164,7 @@ def _register_ledger(mcp: MCPServer, settings, conn_factory) -> None:
         ctx: Context,
         card_ids: list[str] | None = None,
     ) -> dict | None:
-        """Append an entry (plan|step|finding|decision|quiz_result|note) to an objective."""
+        """Append an entry (plan|step|finding|decision|note) to an objective."""
         owner = owner_from_ctx(ctx, settings)
         return await run_sync(
             _in_ledger,
@@ -188,27 +188,6 @@ def _register_ledger(mcp: MCPServer, settings, conn_factory) -> None:
             owner=owner,
             objective_id=objective_id,
             status=status,
-        )
-
-    @mcp.tool(**_writes("Record Quiz Result", destructive=False, idempotent=False))
-    @track_tool("record_quiz_result")
-    async def record_quiz_result(
-        objective_id: str,
-        concept_id: str,
-        score: float,
-        ctx: Context,
-        detail: str | None = None,
-    ) -> dict | None:
-        """Record a learning quiz result against an objective."""
-        owner = owner_from_ctx(ctx, settings)
-        return await run_sync(
-            _in_ledger,
-            ledger.record_quiz_result,
-            owner=owner,
-            objective_id=objective_id,
-            concept_id=concept_id,
-            score=score,
-            detail=detail,
         )
 
     @mcp.tool(**_writes("Save Personal Memory", destructive=False, idempotent=False))

@@ -145,7 +145,7 @@ flowchart LR
   `GET /find_concepts`, `GET /card/{card_id}`, `POST /resolve`). REST serves shared `concepts/`
   only and rejects a `client` field on `POST /resolve` with HTTP `422`.
 - **MCP (`mcp_app.py`):** Mounted at `/mcp` over HTTP or via `--stdio`. Under `TOOL_PROFILE=full`,
-  it registers 18 tools (8 retrieval, 6 work ledger, 4 personal memory). When a caller passes
+  it registers 17 tools (8 retrieval, 5 work ledger, 4 personal memory). When a caller passes
   `client`, retrieval scopes strictly to shared cards plus that client's `clients/<client>/` cards,
   records, and assets. Retrieval filters out other clients' material, but `get_card` takes no
   `client` and loads any known card id, so scope is not access control. See

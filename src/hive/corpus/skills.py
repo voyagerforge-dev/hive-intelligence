@@ -65,8 +65,8 @@ class Settings(Strict):
     schema_cards: bool = True
     # Diagrams and pictures that get_asset loads, which a server has only with ASSETS_DIR.
     assets: bool = False
-    # notes: tracked courses, and short notes on diagnoses and plans. courses: tracked courses
-    # when the tools are served. none: a read-only connector with no ledger.
+    # notes: short notes on diagnoses and plans. courses: no notes. none: a read-only connector
+    # with no ledger. Courses save progress wherever the connector serves the learning tools.
     tracking: Literal["notes", "courses", "none"] = "notes"
     examples: Examples = Field(default_factory=Examples)
     skills: dict[Name, SkillSettings] = Field(default_factory=dict)
@@ -114,8 +114,8 @@ def render(name: Name, settings: Settings, source: Path) -> str:
     """The SKILL.md of one skill. `source` is the settings file, beside which extras are found."""
     own = settings.skills.get(name, SkillSettings())
     flags = {"issue_journal": settings.issue_journal, "records": settings.records,
-             "schema_cards": settings.schema_cards, "tracked": settings.tracking != "none",
-             "assets": settings.assets, "regime": bool(settings.regimes.strip()),
+             "schema_cards": settings.schema_cards, "assets": settings.assets,
+             "regime": bool(settings.regimes.strip()),
              "tracking_notes": settings.tracking == "notes",
              "tracking_none": settings.tracking == "none"}
     examples = settings.examples

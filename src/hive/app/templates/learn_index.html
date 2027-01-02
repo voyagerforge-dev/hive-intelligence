@@ -1,0 +1,28 @@
+{% extends 'shell.html' %}
+{% block title %}Learn{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <p class="eyebrow">{{ 'Project section' if current else 'Workspace section' }}</p>
+  <h1>Learn</h1>
+  <p>{{ info[1] }}</p>
+</div>
+{% if rows %}
+<ul class="notes">
+  {% for course, standing in rows %}
+  <li class="panel note learn-card">
+    <h2><a class="text-link" href="{{ prefix }}/learn/{{ course.course_id }}">{{ course.title }}</a></h2>
+    <p>{{ course.course.manifest.scope }}</p>
+    <p class="learn-stat">{{ standing.read }} of {{ standing.lessons }} lessons read · {{ standing.practiced }} of {{ standing.questions }} questions practiced{% if standing.due %} · {{ standing.due }} due{% endif %}</p>
+    <progress class="bar" max="100" value="{{ standing.percent }}" aria-label="{{ course.title }} progress">{{ standing.percent }}%</progress>
+  </li>
+  {% endfor %}
+</ul>
+{% elif not held %}
+<section class="empty panel" aria-labelledby="empty-title">
+  <span class="empty-icon">{{ icon('learn', 25) }}</span>
+  <h2 id="empty-title">{{ info[2] }}</h2>
+  <p>{{ info[3] }}</p>
+</section>
+{% endif %}
+{% for title in held %}<p class="panel note">{{ title }} is being updated and will return after review.</p>{% endfor %}
+{% endblock %}

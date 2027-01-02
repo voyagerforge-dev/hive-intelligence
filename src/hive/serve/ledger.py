@@ -26,9 +26,11 @@ from datetime import UTC, datetime
 import psycopg
 from psycopg.rows import DictRow, dict_row
 
-MODES = {"investigate", "implement", "learn"}
+# Training progress lives in Hive App. Objectives of mode "learn" and entries of kind
+# "quiz_result" written before that stay readable; nothing writes new ones.
+MODES = {"investigate", "implement"}
 STATUSES = {"open", "active", "resolved", "done"}
-KINDS = {"plan", "step", "finding", "decision", "quiz_result", "note"}
+KINDS = {"plan", "step", "finding", "decision", "note"}
 MEM_VISIBILITY = {"private", "promotion_requested"}
 
 
@@ -193,12 +195,6 @@ def set_status(conn, *, owner, objective_id, status) -> dict | None:
                  (status, _now(), objective_id, owner))
     conn.commit()
     return get_objective(conn, owner=owner, objective_id=objective_id)
-
-
-def record_quiz_result(conn, *, owner, objective_id, concept_id, score, detail=None) -> dict | None:
-    content = json.dumps({"concept_id": concept_id, "score": score, "detail": detail})
-    return append_entry(conn, owner=owner, objective_id=objective_id,
-                        kind="quiz_result", content=content, card_ids=[concept_id])
 
 
 def _mem_row(r) -> dict:

@@ -39,6 +39,7 @@ app = [
     "cryptography>=50.0.0",
     "joserfc>=1.6,<2",
     "fastapi>=0.135",
+    "fsrs>=6.3,<7",
     "httpx>=0.27",
     "httpx2>=2.18.1",
     "itsdangerous>=2.2",

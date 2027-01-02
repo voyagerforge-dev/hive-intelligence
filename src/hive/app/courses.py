@@ -79,10 +79,15 @@ def record(conn: Connection[DictRow], course_id: str, files: Mapping[str, str] |
          Jsonb(list(approvals)), published_at, source, origin, summary)).rowcount == 1
 
 
+def current_versions(conn: Connection[DictRow]) -> list[DictRow]:
+    """The latest version of every course that is still published."""
+    return [row for row in conn.execute(_LATEST.format(where="")).fetchall() if row["files"] is not None]
+
+
 def export_files(conn: Connection[DictRow]) -> dict[str, str]:
     """The current files of every published course, by corpus path."""
     return {f"{COURSES}/{row['course_id']}/{name}": text
-            for row in conn.execute(_LATEST.format(where="")).fetchall() if row["files"] is not None
+            for row in current_versions(conn)
             for name, text in row["files"].items()}
 
 
@@ -231,9 +236,10 @@ def changed_cards(draft: DictRow, cards: Cards) -> dict[str, str]:
     return check(_parsed(draft["files"]), cards).stale
 
 
-def status(files: Mapping[str, str], cards: Cards) -> dict:
-    """What of a published course is held back now. A course with `problems` cannot be shown."""
-    course, errors = parse(files)
+def status(parsed: tuple[Course | None, list[str]], cards: Cards) -> dict:
+    """What of a published course, as `parse` read it, is held back now. A course with `problems`
+    cannot be shown."""
+    course, errors = parsed
     if course is None:
         return {"problems": errors, "changed_cards": {}, "paused_questions": [],
                 "updating_lessons": []}
@@ -246,8 +252,8 @@ def status(files: Mapping[str, str], cards: Cards) -> dict:
 
 
 def _summary(course_id: str, files: Mapping[str, str], cards: Cards) -> dict:
-    course, _ = parse(files)
-    held = status(files, cards)
+    course, errors = parse(files)
+    held = status((course, errors), cards)
     return {"course": course_id, "title": course.manifest.title if course else None,
             "lessons": len(course.lessons) if course else 0,
             "questions": sum(1 for _ in course.questions()) if course else 0, **held}
@@ -257,10 +263,10 @@ def published(store: Store, user: Identity, corpus: Corpus | None) -> list[dict]
     """Every published course with what is paused in it now, by course id."""
     with store.scope(user) as conn:
         cards = shared_cards(conn, corpus)
-        rows = conn.execute(_LATEST.format(where="")).fetchall()
+        rows = current_versions(conn)
     return [{**_summary(row["course_id"], row["files"], cards),
              "published_at": row["published_at"]}
-            for row in rows if row["files"] is not None]
+            for row in rows]
 
 
 def read(store: Store, user: Identity, course_id: str, corpus: Corpus | None,
@@ -282,4 +288,4 @@ def read(store: Store, user: Identity, course_id: str, corpus: Corpus | None,
                           "changed_by": row["changed_by"], "approvals": row["approvals"],
                           "source": row["source"], "summary": row["summary"],
                           "deleted": row["files"] is None} for row in rows],
-            "files": files, **(status(files, cards) if files is not None else {})}
+            "files": files, **(status(parse(files), cards) if files is not None else {})}

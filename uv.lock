@@ -784,6 +784,18 @@ wheels = [
 ]
 
 [[package]]
+name = "fsrs"
+version = "6.3.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e7/9c/3e13e3ada6a137d308652fb21b9d759c0ca1c1c878f5777cad1e40015134/fsrs-6.3.5.tar.gz", hash = "sha256:36b325b4933bc889d39700da04297abbad0745422c33581964d7a391f969c8b7", size = 34494, upload-time = "2026-12-28T11:52:12.945Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ea/c9/7531bd861c0ace78f3c6a843eb17b1ef205329413528aa3301105db9f7c7/fsrs-6.3.5-py3-none-any.whl", hash = "sha256:00a8b8e8e78f48e7c7d7c00c4ecb605979f09f9aafeb4923ee92d426dc89bdd9", size = 23100, upload-time = "2026-12-28T11:52:11.785Z" },
+]
+
+[[package]]
 name = "fsspec"
 version = "2026.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3530,6 +3542,7 @@ app = [
     { name = "authlib" },
     { name = "cryptography" },
     { name = "fastapi" },
+    { name = "fsrs" },
     { name = "httpx" },
     { name = "httpx2" },
     { name = "itsdangerous" },
@@ -3550,6 +3563,7 @@ dev = [
     { name = "boto3" },
     { name = "cryptography" },
     { name = "fastapi" },
+    { name = "fsrs" },
     { name = "hatchling" },
     { name = "httpx" },
     { name = "httpx2" },
@@ -3634,6 +3648,7 @@ requires-dist = [
     { name = "docling", marker = "extra == 'local-docling'", specifier = "==2.156.0" },
     { name = "fastapi", marker = "extra == 'app'", specifier = ">=0.135" },
     { name = "fastapi", marker = "extra == 'serve'", specifier = ">=0.135" },
+    { name = "fsrs", marker = "extra == 'app'", specifier = ">=6.3,<7" },
     { name = "hatchling", marker = "extra == 'dev'", specifier = ">=1.25" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "httpx", marker = "extra == 'app'", specifier = ">=0.27" },
