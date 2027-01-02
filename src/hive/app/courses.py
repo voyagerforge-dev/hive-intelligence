@@ -84,6 +84,24 @@ def current_versions(conn: Connection[DictRow]) -> list[DictRow]:
     return [row for row in conn.execute(_LATEST.format(where="")).fetchall() if row["files"] is not None]
 
 
+def new_titles(conn: Connection[DictRow], rows: Sequence[DictRow]) -> list[str]:
+    """The titles of the courses these waiting review rows would publish for the first time, one for
+    each course: a course filed twice has two rows."""
+    if not rows:
+        return []
+    # A course's latest version with no files records its deletion, so it counts as new again.
+    new = {(draft["project_slug"], draft["draft_id"]): draft["course_id"] for draft in conn.execute(
+        """SELECT d.project_slug, d.draft_id, d.course_id FROM hive_app.course_drafts d
+            WHERE (d.project_slug, d.draft_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))
+              AND NOT COALESCE((SELECT v.files IS NOT NULL FROM hive_app.course_versions v
+                                 WHERE v.course_id = d.course_id
+                                 ORDER BY v.published_at DESC, v.version_id DESC LIMIT 1), false)""",
+        ([row["project_slug"] for row in rows], [row["id"] for row in rows]))}
+    titles = {new[key]: row["title"] for row in rows
+              if (key := (row["project_slug"], row["id"])) in new}
+    return list(titles.values())
+
+
 def export_files(conn: Connection[DictRow]) -> dict[str, str]:
     """The current files of every published course, by corpus path."""
     return {f"{COURSES}/{row['course_id']}/{name}": text

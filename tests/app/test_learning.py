@@ -1,7 +1,9 @@
 """The Learn section of Hive App. Intent: "create training based on the information of cards":
 a person takes a published course as a guided tour, lessons and practice, on the web or through
 their assistant. Progress is private to that person, administrators included, typed answers are
-never stored, FSRS schedules reviews, and a question that quotes a changed card is never due.
+never stored, FSRS schedules reviews, and a question that quotes a changed card is never due. From the
+approved preview: the course page tells a person who may review it of a draft course in review, and
+Notes offers the way back to a person who came from Learn.
 """
 
 import re
@@ -14,9 +16,10 @@ from psycopg.conninfo import conninfo_to_dict
 
 from hive.app import learning
 from hive.app.db import Identity, Store, initialize
-from tests.app.test_courses import files, publish_course, source_cards, text_of
-from tests.app.test_history import publish_change
+from tests.app.test_courses import files, publish_course, source_cards, submit, text_of
+from tests.app.test_history import approve, publish_change
 from tests.app.test_notes import tool
+from tests.app.test_review import publish_all
 from tests.app.test_shell import csrf_from
 
 pytest_plugins = ["tests.app.test_notes", "tests.app.test_history"]
@@ -177,6 +180,65 @@ def test_the_tour_lessons_and_flags_work_and_no_page_lists_the_cards(studied):
     assert client.post(f"{PAGES}/lessons", data=press_lesson | {"csrf": "forged", "done": "no"}
                        ).status_code == 403
     assert len(rows(database)["learning_lessons"]) == 1
+
+
+def titled(title):
+    return files(lambda data: data["course.yaml"].update(title=title))
+
+
+def test_only_a_person_who_may_review_a_draft_course_is_told_of_it(studied, settings):
+    client, database, store, outbox, _, sign_in = studied
+    line = "Also in this Hive's course catalog: {} (draft waiting for human review)."
+    submit(client, titled("Dryer care"), course="dryer-care")
+    newer = submit(client, titled("Dryer upkeep"), course="dryer-care")["id"]
+    submit(client, titled("Run the widget line, again"))    # an update of the published course
+
+    def course_page(subject, *groups, path=PAGES):
+        sign_in(subject, groups)
+        page = client.get(path)
+        assert page.status_code == 200
+        return unescape(page.text)
+
+    reviewer = ("ribbon-reviewer", "sample-kites", settings.admin_group)
+    page = course_page(*reviewer)
+    assert page.count("draft waiting for human review") == 1 and line.format("Dryer upkeep") in page
+    assert line.format("Dryer upkeep") in course_page(*reviewer, path=f"/projects/cobalt-kites{PAGES}")
+
+    # A member without an approver role, and an approver who is not in the draft's project.
+    for other in (("fictional-person", "sample-kites"),
+                  ("another-person", "sample-robots", settings.admin_group)):
+        page = course_page(*other)
+        assert "Dryer" not in page and "waiting for human review" not in page
+
+    approve(client, newer)
+    publish_all(database, store, outbox)
+    # The earlier filing still waits, but its course is published now.
+    assert "waiting for human review" not in course_page(*reviewer)
+
+
+def test_notes_opened_from_learn_offers_the_way_back(studied):
+    client, _, _, _, _, sign_in = studied
+    sign_in()
+
+    def notes_link(page):
+        return re.search(r'<a href="([^"]*/notes[^"]*)"[^>]*><svg', page)[1]
+
+    def way_back(page):
+        found = re.search(r'href="([^"]+)"><svg[^>]*>(?:(?!</svg>).)*</svg> Back to Learn</a>', page, re.DOTALL)
+        return found and found[1]
+
+    for prefix in ("", "/projects/cobalt-kites"):
+        notes = client.get(notes_link(client.get(f"{prefix}{PAGES}/tour").text)).text
+        assert way_back(notes) == f"{prefix}/learn"
+        # Every filter of the Notes page keeps the way back.
+        filters = re.search(r'aria-label="Filter waiting notes">(.*?)</nav>', notes, re.DOTALL)[1]
+        links = [unescape(link) for link in re.findall(r'href="([^"]+)"', filters)]
+        assert len(links) == 6
+        for link in links:
+            assert way_back(client.get(link).text) == f"{prefix}/learn", link
+
+        elsewhere = client.get(f"{prefix}/knowledge").text
+        assert way_back(client.get(notes_link(elsewhere)).text) is None
 
 
 def test_nobody_else_reads_or_changes_a_learners_record(studied, settings):

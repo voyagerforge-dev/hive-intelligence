@@ -161,6 +161,10 @@ Hive App has a **Learn** section beside Knowledge and Ask. Each published course
 | Practice | Rounds of up to six due and new questions, or one module or lesson, with hints, the quote after an answer and a flag button |
 | Progress | Lessons read, questions mastered and due by module, a JSON export and deletion of the learner's own record |
 
+Below the modules, the Course view names each new course that waits in review, only to a person who
+holds an approver role for it in that course's project. An update to a published course is not
+listed. Notes opened from a Learn page has a **Back to Learn** button.
+
 Practice questions are graded on the server. A choice or exact question closes after two wrong
 tries. For an `explain` question the learner writes a private draft that is never sent, reads the
 model answer and says whether they had it.
